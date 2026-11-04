@@ -26,7 +26,7 @@ from ui.settings_dialog import FluentSettingsDialog
 from ui.queue_drawer import QueueDrawerWidget
 import ui.icons
 
-__version__ = "202608240-6-8"
+__version__ = "202608240-7-0"
 
 TRANSLATIONS = {
     'pl': {
@@ -46,7 +46,17 @@ TRANSLATIONS = {
         'lbl_preset': 'Profil docelowy:',
         'lbl_crop': 'Kadr obrazu:',
         'lbl_limit': 'Limit rozmiaru:',
-        'lbl_encoder': 'Silnik enkodera:',
+        'lbl_codec': 'Kodek wideo:',
+        'lbl_encoder': 'Silnik / Preset:',
+        'codecs': [
+            'H.264 (Uniwersalna zgodność)',
+            'HEVC (Wysoka kompresja)',
+            'AV1 (Nowa generacja)'
+        ],
+        'codec_compat_h264': 'Zgodność: Pełna (Discord, przeglądarki, każdy telefon i PC).',
+        'codec_compat_hevc': 'Wydajność: ~35% mniejszy plik przy tej samej jakości. Wymaga wsparcia odtwarzania HEVC u odbiorcy.',
+        'codec_compat_av1': 'Wydajność: Najwyższa jakość przy małym limicie. Odtwarzanie zależy od sprzętu odbiorcy.',
+        'codec_fallback_cpu': 'Karta GPU nie obsługuje sprzętowego {codec} — zostanie użyty procesor CPU ({enc}).',
         'btn_align_left': 'Lewo',
         'btn_align_center': 'Środek',
         'btn_align_right': 'Prawo',
@@ -129,7 +139,17 @@ TRANSLATIONS = {
         'lbl_preset': 'Target Profile:',
         'lbl_crop': 'Video Framing:',
         'lbl_limit': 'Size Limit:',
-        'lbl_encoder': 'Encoder Engine:',
+        'lbl_codec': 'Video Codec:',
+        'lbl_encoder': 'Engine / Preset:',
+        'codecs': [
+            'H.264 (Universal Compatibility)',
+            'HEVC (High Efficiency)',
+            'AV1 (Next-Gen Efficiency)'
+        ],
+        'codec_compat_h264': 'Compatibility: Universal (Discord, web browsers, all mobile and PC).',
+        'codec_compat_hevc': 'Efficiency: ~35% smaller file at equal quality. Requires HEVC playback on receiver.',
+        'codec_compat_av1': 'Efficiency: Highest quality at small size limit. Playback depends on recipient hardware.',
+        'codec_fallback_cpu': 'GPU does not support hardware {codec} — will fall back to CPU ({enc}).',
         'btn_align_left': 'Left',
         'btn_align_center': 'Center',
         'btn_align_right': 'Right',
@@ -542,7 +562,7 @@ class CutGutApp(QMainWindow):
         self.alignBox.setVisible(False)
         export_layout.addWidget(self.alignBox)
 
-        # Row 2: Limit & Encoder
+        # Row 2: Limit, Codec & Encoder Engine
         r2 = QHBoxLayout()
         r2.setSpacing(8)
 
@@ -556,15 +576,30 @@ class CutGutApp(QMainWindow):
         r2.addLayout(r2_sub1, 1)
 
         r2_sub2 = QVBoxLayout()
+        self.lblCodec = QLabel(self.t('lbl_codec'))
+        self.lblCodec.setProperty('class', 'Secondary')
+        self.codecCombo = QComboBox()
+        self.codecCombo.currentIndexChanged.connect(self.on_codec_changed)
+        r2_sub2.addWidget(self.lblCodec)
+        r2_sub2.addWidget(self.codecCombo)
+        r2.addLayout(r2_sub2, 1)
+
+        r2_sub3 = QVBoxLayout()
         self.lblEnc = QLabel(self.t('lbl_encoder'))
         self.lblEnc.setProperty('class', 'Secondary')
         self.modeCombo = QComboBox()
         self.modeCombo.currentIndexChanged.connect(self.update_live_estimate)
-        r2_sub2.addWidget(self.lblEnc)
-        r2_sub2.addWidget(self.modeCombo)
-        r2.addLayout(r2_sub2, 1)
+        r2_sub3.addWidget(self.lblEnc)
+        r2_sub3.addWidget(self.modeCombo)
+        r2.addLayout(r2_sub3, 1)
 
         export_layout.addLayout(r2)
+
+        # Compatibility & Quality Notice
+        self.lblCodecCompat = QLabel()
+        self.lblCodecCompat.setStyleSheet("font-size: 11px; color: #a1a1aa; line-height: 1.25; margin-top: 1px;")
+        self.lblCodecCompat.setWordWrap(True)
+        export_layout.addWidget(self.lblCodecCompat)
 
         # Action Buttons Row
         r_act = QHBoxLayout()
@@ -884,19 +919,21 @@ class CutGutApp(QMainWindow):
         self.limitCombo.setCurrentIndex(cur_limit_idx)
         self.limitCombo.blockSignals(False)
 
+        # Codecs
+        if hasattr(self, 'lblCodec'):
+            self.lblCodec.setText(self.t('lbl_codec'))
+        cur_codec_idx = max(self.codecCombo.currentIndex(), 0) if hasattr(self, 'codecCombo') else 0
+        if hasattr(self, 'codecCombo'):
+            self.codecCombo.blockSignals(True)
+            self.codecCombo.clear()
+            self.codecCombo.addItems(self.t('codecs'))
+            if cur_codec_idx < self.codecCombo.count():
+                self.codecCombo.setCurrentIndex(cur_codec_idx)
+            self.codecCombo.blockSignals(False)
+
         # Encoders
-        cur_mode_idx = max(self.modeCombo.currentIndex(), 0)
-        self.modeCombo.blockSignals(True)
-        self.modeCombo.clear()
-        if encoder.check_nvenc_support():
-            self.modeCombo.addItems(['NVIDIA NVENC (GPU HQ)', 'NVIDIA NVENC (GPU Fast)', 'CPU H.264 (Balanced)', 'CPU H.264 (Fast)', 'CPU H.265 (Cinematic)'])
-        elif encoder.check_amf_support():
-            self.modeCombo.addItems(['AMD AMF (GPU HQ)', 'AMD AMF (GPU Fast)', 'CPU H.264 (Balanced)', 'CPU H.264 (Fast)', 'CPU H.265 (Cinematic)'])
-        else:
-            self.modeCombo.addItems(['CPU H.264 (Balanced)', 'CPU H.264 (Fast)', 'CPU H.265 (Cinematic)'])
-        if cur_mode_idx < self.modeCombo.count():
-            self.modeCombo.setCurrentIndex(cur_mode_idx)
-        self.modeCombo.blockSignals(False)
+        self.update_mode_combo_items()
+        self.update_codec_compat_text()
 
         self.update_live_estimate()
         self.update_queue_table()
@@ -976,6 +1013,37 @@ class CutGutApp(QMainWindow):
             self.playBtn.setIcon(ui.icons.get_icon('pause', '#ffffff', 18))
             self.update_live_estimate()
 
+    def unload_video(self):
+        """Safely stops playback, unloads the source to release file locks, and resets player state."""
+        try:
+            if hasattr(self, 'mediaPlayer') and self.mediaPlayer:
+                self.mediaPlayer.stop()
+                self.mediaPlayer.setSource(QUrl())
+        except Exception:
+            pass
+
+        self.input_file = ''
+        self.video_info = None
+        self.video_fps = 60.0
+        self.start_ms = 0
+        self.end_ms = 0
+        self.lblCurrentFile.setText(self.t('no_video_selected'))
+        self.lblCurrentFile.setStyleSheet("color: #a1a1aa; font-weight: 600; font-size: 12px; margin-left: 6px;")
+        self.btnHeaderOpen.setText(self.t('btn_open_file'))
+        self.btnCompress.setEnabled(False)
+        self.btnAddToQueue.setEnabled(False)
+        self.btnTestSample.setEnabled(False)
+        self.btnScreenshot.setEnabled(False)
+        self.playBtn.setIcon(ui.icons.get_icon('play', '#ffffff', 18))
+        self.timeLabel.setText("00:00.00 / 00:00.00")
+        self.lblInTime.setText("IN: 00:00.00")
+        self.lblOutTime.setText("OUT: 00:00.00")
+        self.lblDuration.setText(self.t('lbl_duration').format(dur=0.0))
+        self.timeline.set_duration(0)
+        self.timeline.set_position(0)
+        self.update_live_estimate()
+        QApplication.processEvents()
+
     def play_pause(self):
         if self.mediaPlayer.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
             self.mediaPlayer.pause()
@@ -1029,33 +1097,44 @@ class CutGutApp(QMainWindow):
         end_s = self.end_ms / 1000.0
         dur_s = max(end_s - start_s, 0.1)
         target_mb = self.get_selected_target_mb()
-        mode = self.get_selected_encoder_mode()
-        is_hevc = (mode == 'CPU_HEVC')
+        codec = self.get_selected_codec()
+        speed, prefer_hw = self.get_selected_speed_and_hw()
         crop = self.cropCanvas.get_crop_box()
 
-        plan = encoder.calculate_plan(
-            self.video_info, start_s, end_s, target_mb, is_hevc, self.input_file, self.current_lang, crop_box=crop
-        )
-        q: encoder.QualityAssessment = plan['quality']
+        self.update_codec_compat_text()
 
-        self.qualityBadge.set_assessment(q.label, q.color)
-
-        crop_info = f" [Crop: {crop.ratio_type}]" if crop.ratio_type != "original" else ""
-
-        if plan['is_remux']:
-            self.lblPlanDetails.setText(
-                f"{self.video_info.width}×{self.video_info.height} · {self.video_fps:.0f} FPS · Remux (Direct Stream Copy) · Limit: {target_mb} MB"
+        try:
+            plan = encoder.calculate_plan(
+                self.video_info, start_s, end_s, target_mb,
+                codec=codec, speed=speed, input_path=self.input_file,
+                lang=self.current_lang, crop_box=crop
             )
-        else:
-            enc_name = self.modeCombo.currentText()
-            self.lblPlanDetails.setText(
-                f"{plan['out_width']}×{plan['out_height']}{crop_info} · {plan['out_fps']:.0f} FPS · {enc_name} · ~{plan['video_kbps']} kbps · Target: ~{plan['target_bytes']/1000000:.1f} MB (Limit: {target_mb:.1f} MB)"
-            )
+            q: encoder.QualityAssessment = plan['quality']
+            self.qualityBadge.set_assessment(q.label, q.color)
 
-        tip_text = f"<b>{q.description}</b>"
-        if q.tip:
-            tip_text += f"<br><span style='color: #60cdff;'><b>{'Wskazówka:' if self.current_lang == 'pl' else 'Tip:'}</b> {q.tip}</span>"
-        self.lblPlanTip.setText(tip_text)
+            crop_info = f" [Crop: {crop.ratio_type}]" if crop.ratio_type != "original" else ""
+
+            if plan['is_remux']:
+                self.lblPlanDetails.setText(
+                    f"{self.video_info.width}x{self.video_info.height} @ {self.video_fps:.0f} FPS | Remux (Direct Stream Copy) | Limit: {target_mb:.1f} MB"
+                )
+            else:
+                enc_name = self.modeCombo.currentText()
+                audio_str = f"audio: ~{plan['audio_kbps']} kbps" if plan['has_audio'] else "audio: brak"
+                self.lblPlanDetails.setText(
+                    f"{plan['out_width']}x{plan['out_height']}{crop_info} @ {plan['out_fps']:.0f} FPS | {enc_name} | wideo ~{plan['video_kbps']} kbps ({audio_str})\n"
+                    f"Twardy limit: {plan['hard_limit_bytes'] / 1000000:.2f} MB | Cel budżetowy: {plan['target_bytes'] / 1000000:.2f} MB"
+                )
+
+            tip_text = f"<b>{q.description}</b>"
+            if q.tip:
+                tip_text += f"<br><span style='color: #60cdff;'><b>{'Wskazówka:' if self.current_lang == 'pl' else 'Tip:'}</b> {q.tip}</span>"
+            self.lblPlanTip.setText(tip_text)
+        except encoder.EncodingError as ee:
+            self.lblPlanDetails.setText(f"Ostrzeżenie: {ee}")
+            self.lblPlanTip.setText("Zmniejsz długość klipu lub zwiększ limit MB.")
+        except Exception:
+            pass
 
     def create_sample_preview(self):
         if not self.input_file or not self.video_info:
@@ -1064,12 +1143,15 @@ class CutGutApp(QMainWindow):
         start_s = self.start_ms / 1000.0
         end_s = self.end_ms / 1000.0
         target_mb = self.get_selected_target_mb()
-        mode = self.get_selected_encoder_mode()
-        is_hevc = (mode == 'CPU_HEVC')
+        codec = self.get_selected_codec()
+        speed, prefer_hw = self.get_selected_speed_and_hw()
+        resolved = encoder.resolve_encoder(codec, speed=speed, prefer_hardware=prefer_hw)
         crop = self.cropCanvas.get_crop_box()
 
         plan = encoder.calculate_plan(
-            self.video_info, start_s, end_s, target_mb, is_hevc, self.input_file, self.current_lang, crop_box=crop
+            self.video_info, start_s, end_s, target_mb,
+            codec=codec, speed=speed, input_path=self.input_file,
+            lang=self.current_lang, crop_box=crop
         )
 
         if plan['is_remux']:
@@ -1084,14 +1166,16 @@ class CutGutApp(QMainWindow):
             input_path=self.input_file,
             center_s=cur_center_s,
             plan=plan,
-            preset_mode=mode,
-            crop_box=crop
+            preset_mode=resolved.encoder_name,
+            crop_box=crop,
+            codec=codec.value,
+            preset_speed=speed
         )
-        self.sample_worker.finished_signal.connect(lambda sp: self.on_sample_preview_finished(sp, cur_center_s, plan, mode, crop))
+        self.sample_worker.finished_signal.connect(lambda sp: self.on_sample_preview_finished(sp, cur_center_s, plan, resolved.encoder_name, crop, codec.value, speed))
         self.sample_worker.error_signal.connect(self.on_sample_preview_error)
         self.sample_worker.start()
 
-    def on_sample_preview_finished(self, sample_path: str, center_s: float, plan: dict, mode: str, crop: Optional[encoder.CropBox]):
+    def on_sample_preview_finished(self, sample_path: str, center_s: float, plan: dict, mode: str, crop: Optional[encoder.CropBox], codec: str = "h264", speed: str = "hq"):
         self.btnTestSample.setEnabled(True)
         self.statusLabel.setText(self.t('sample_done'))
         self.toast.show_toast(self.t('sample_done'), "flask", 3000)
@@ -1113,6 +1197,9 @@ class CutGutApp(QMainWindow):
             is_sample=True,
             plan=plan,
             preset_mode=mode,
+            codec=codec,
+            preset_speed=speed,
+            used_encoder=mode,
             cleanup_policy="never",
             crop_box=crop
         )
@@ -1133,9 +1220,19 @@ class CutGutApp(QMainWindow):
             self.execute_cleanup_policy(result.input_path, result.output_path, result.cleanup_policy)
 
     def execute_cleanup_policy(self, input_path: str, output_path: str, policy: str):
-        if not os.path.exists(output_path) or os.path.getsize(output_path) <= 0:
+        if not input_path or not os.path.exists(output_path) or os.path.getsize(output_path) <= 0:
             return
 
+        # Check if there are other jobs in the queue still needing this input file
+        pending_same_input = any(
+            j.input_path and os.path.abspath(j.input_path).lower() == os.path.abspath(input_path).lower()
+            and j.status in ('pending', 'running')
+            for j in self.queue
+        )
+        if pending_same_input:
+            return
+
+        target_policy = None
         if policy == encoder.SourceCleanupPolicy.ASK.value:
             res = QMessageBox.question(
                 self, self.t('ask_cleanup_title'),
@@ -1144,9 +1241,36 @@ class CutGutApp(QMainWindow):
                 QMessageBox.StandardButton.No
             )
             if res == QMessageBox.StandardButton.Yes:
-                encoder.cleanup_source_file(input_path, output_path, encoder.SourceCleanupPolicy.TRASH)
+                target_policy = encoder.SourceCleanupPolicy.TRASH
         elif policy in (encoder.SourceCleanupPolicy.TRASH.value, encoder.SourceCleanupPolicy.DELETE_PERMANENTLY.value):
-            encoder.cleanup_source_file(input_path, output_path, encoder.SourceCleanupPolicy(policy))
+            target_policy = encoder.SourceCleanupPolicy(policy)
+
+        if not target_policy:
+            return
+
+        # 1. Unload comparison dialog players if loaded
+        if hasattr(self, 'comparison_dialog') and self.comparison_dialog:
+            try:
+                self.comparison_dialog.cleanup_and_stop()
+            except Exception:
+                pass
+
+        # 2. Release main window player if it holds this file open
+        if self.input_file and os.path.abspath(self.input_file).lower() == os.path.abspath(input_path).lower():
+            self.unload_video()
+
+        # 3. Give Qt and OS time to flush and release file handles
+        QApplication.processEvents()
+        time.sleep(0.15)
+
+        # 4. Perform safe cleanup
+        success, msg = encoder.cleanup_source_file(input_path, output_path, target_policy)
+        if success:
+            self.toast.show_toast(msg, "trash", 4000)
+            self.statusLabel.setText(msg)
+        else:
+            self.toast.show_toast(msg, "cancel", 5000)
+            QMessageBox.warning(self, self.t('ask_cleanup_title'), msg)
 
     def on_limit_changed(self, idx: int):
         if idx == 4:
@@ -1169,25 +1293,129 @@ class CutGutApp(QMainWindow):
         elif idx == 3: return 500.0
         else: return self.custom_mb
 
-    def get_selected_encoder_mode(self) -> str:
-        idx = self.modeCombo.currentIndex()
-        if encoder.check_nvenc_support():
-            if idx == 0: return 'NVENC_HQ'
-            elif idx == 1: return 'NVENC_FAST'
-            elif idx == 2: return 'CPU_BALANCED'
-            elif idx == 3: return 'CPU_FAST'
-            elif idx == 4: return 'CPU_HEVC'
-        elif encoder.check_amf_support():
-            if idx == 0: return 'AMF_HQ'
-            elif idx == 1: return 'AMF_FAST'
-            elif idx == 2: return 'CPU_BALANCED'
-            elif idx == 3: return 'CPU_FAST'
-            elif idx == 4: return 'CPU_HEVC'
+    def on_codec_changed(self, idx: int):
+        self.update_mode_combo_items()
+        self.update_codec_compat_text()
+        self.update_live_estimate()
+
+    def get_selected_codec(self) -> encoder.VideoCodec:
+        idx = self.codecCombo.currentIndex() if hasattr(self, 'codecCombo') else 0
+        if idx == 1:
+            return encoder.VideoCodec.HEVC
+        elif idx == 2:
+            return encoder.VideoCodec.AV1
+        return encoder.VideoCodec.H264
+
+    def get_selected_speed_and_hw(self) -> tuple[str, bool]:
+        txt = self.modeCombo.currentText().lower() if hasattr(self, 'modeCombo') else ''
+        is_hw = ('gpu' in txt or 'nvenc' in txt or 'amf' in txt) and ('fallback' not in txt)
+        if 'szybki' in txt or 'fast' in txt:
+            speed = 'fast'
+        elif '2-pass' in txt or 'jakość' in txt or 'quality' in txt or 'hq' in txt or 'wysoka' in txt:
+            speed = 'hq'
         else:
-            if idx == 0: return 'CPU_BALANCED'
-            elif idx == 1: return 'CPU_FAST'
-            elif idx == 2: return 'CPU_HEVC'
-        return 'CPU_BALANCED'
+            speed = 'balanced'
+        return speed, is_hw
+
+    def update_codec_compat_text(self):
+        if not hasattr(self, 'lblCodecCompat'):
+            return
+        codec = self.get_selected_codec()
+        speed, prefer_hw = self.get_selected_speed_and_hw()
+        resolved = encoder.resolve_encoder(codec, speed=speed, prefer_hardware=prefer_hw)
+
+        if codec == encoder.VideoCodec.H264:
+            base_text = self.t('codec_compat_h264')
+        elif codec == encoder.VideoCodec.HEVC:
+            base_text = self.t('codec_compat_hevc')
+        else:
+            base_text = self.t('codec_compat_av1')
+
+        if resolved.is_fallback and resolved.fallback_reason:
+            notice = f"<br><span style='color: #f59e0b;'>⚠️ {resolved.fallback_reason}</span>"
+        else:
+            hw_tag = f"<span style='color: #22c55e;'>✓ {resolved.encoder_name}</span>"
+            notice = f"<br>Aktywny silnik: {hw_tag}" if self.current_lang == 'pl' else f"<br>Active engine: {hw_tag}"
+
+        self.lblCodecCompat.setText(f"{base_text}{notice}")
+
+    def update_mode_combo_items(self):
+        if not hasattr(self, 'modeCombo') or not hasattr(self, 'codecCombo'):
+            return
+        codec = self.get_selected_codec()
+        cur_idx = max(self.modeCombo.currentIndex(), 0)
+        self.modeCombo.blockSignals(True)
+        self.modeCombo.clear()
+        is_pl = (self.current_lang == 'pl')
+
+        if codec == encoder.VideoCodec.H264:
+            if encoder.check_nvenc_support():
+                items = [
+                    'NVIDIA NVENC GPU (Wysoka jakość)' if is_pl else 'NVIDIA NVENC GPU (High Quality)',
+                    'NVIDIA NVENC GPU (Szybki)' if is_pl else 'NVIDIA NVENC GPU (Fast)',
+                    'Procesor CPU (libx264 2-Pass)' if is_pl else 'CPU Software (libx264 2-Pass)',
+                    'Procesor CPU (libx264 Szybki)' if is_pl else 'CPU Software (libx264 Fast)'
+                ]
+            elif encoder.check_amf_support():
+                items = [
+                    'AMD AMF GPU (Wysoka jakość)' if is_pl else 'AMD AMF GPU (High Quality)',
+                    'AMD AMF GPU (Szybki)' if is_pl else 'AMD AMF GPU (Fast)',
+                    'Procesor CPU (libx264 2-Pass)' if is_pl else 'CPU Software (libx264 2-Pass)',
+                    'Procesor CPU (libx264 Szybki)' if is_pl else 'CPU Software (libx264 Fast)'
+                ]
+            else:
+                items = [
+                    'Procesor CPU (libx264 2-Pass)' if is_pl else 'CPU Software (libx264 2-Pass)',
+                    'Procesor CPU (libx264 Szybki)' if is_pl else 'CPU Software (libx264 Fast)'
+                ]
+
+        elif codec == encoder.VideoCodec.HEVC:
+            if encoder.check_nvenc_hevc_support():
+                items = [
+                    'NVIDIA NVENC HEVC GPU (Wysoka jakość)' if is_pl else 'NVIDIA NVENC HEVC GPU (High Quality)',
+                    'NVIDIA NVENC HEVC GPU (Szybki)' if is_pl else 'NVIDIA NVENC HEVC GPU (Fast)',
+                    'Procesor CPU (libx265 2-Pass)' if is_pl else 'CPU Software (libx265 2-Pass)',
+                    'Procesor CPU (libx265 Szybki)' if is_pl else 'CPU Software (libx265 Fast)'
+                ]
+            elif encoder.check_amf_support():
+                items = [
+                    'AMD AMF HEVC GPU (Wysoka jakość)' if is_pl else 'AMD AMF HEVC GPU (High Quality)',
+                    'AMD AMF HEVC GPU (Szybki)' if is_pl else 'AMD AMF HEVC GPU (Fast)',
+                    'Procesor CPU (libx265 2-Pass)' if is_pl else 'CPU Software (libx265 2-Pass)',
+                    'Procesor CPU (libx265 Szybki)' if is_pl else 'CPU Software (libx265 Fast)'
+                ]
+            else:
+                items = [
+                    'Procesor CPU (libx265 2-Pass)' if is_pl else 'CPU Software (libx265 2-Pass)',
+                    'Procesor CPU (libx265 Szybki)' if is_pl else 'CPU Software (libx265 Fast)'
+                ]
+
+        else: # AV1
+            if encoder.check_nvenc_av1_support():
+                items = [
+                    'NVIDIA NVENC AV1 GPU (Wysoka jakość)' if is_pl else 'NVIDIA NVENC AV1 GPU (High Quality)',
+                    'NVIDIA NVENC AV1 GPU (Szybki)' if is_pl else 'NVIDIA NVENC AV1 GPU (Fast)',
+                    'Procesor CPU (libsvtav1 Jakość)' if is_pl else 'CPU Software (libsvtav1 Quality)',
+                    'Procesor CPU (libsvtav1 Szybki)' if is_pl else 'CPU Software (libsvtav1 Fast)'
+                ]
+            else:
+                items = [
+                    'Procesor CPU (libsvtav1 Jakość - fallback)' if is_pl else 'CPU Software (libsvtav1 Quality - fallback)',
+                    'Procesor CPU (libsvtav1 Szybki)' if is_pl else 'CPU Software (libsvtav1 Fast)'
+                ]
+
+        self.modeCombo.addItems(items)
+        if cur_idx < self.modeCombo.count():
+            self.modeCombo.setCurrentIndex(cur_idx)
+        else:
+            self.modeCombo.setCurrentIndex(0)
+        self.modeCombo.blockSignals(False)
+
+    def get_selected_encoder_mode(self) -> str:
+        codec = self.get_selected_codec()
+        speed, prefer_hw = self.get_selected_speed_and_hw()
+        resolved = encoder.resolve_encoder(codec, speed=speed, prefer_hardware=prefer_hw)
+        return resolved.encoder_name
 
     def add_to_queue(self):
         start_s = self.start_ms / 1000.0
@@ -1202,6 +1430,10 @@ class CutGutApp(QMainWindow):
         crop_tag = f"_{crop.ratio_type.replace(':', '_')}" if crop.ratio_type != "original" else ""
         output_file = encoder.generate_output_filepath(output_dir=out_dir, base_name=f"{base_name}{crop_tag}")
 
+        codec = self.get_selected_codec()
+        speed, prefer_hw = self.get_selected_speed_and_hw()
+        resolved = encoder.resolve_encoder(codec, speed=speed, prefer_hardware=prefer_hw)
+
         job = encoder.EncodeJob(
             job_id=str(int(time.time() * 1000)),
             input_path=self.input_file,
@@ -1209,7 +1441,9 @@ class CutGutApp(QMainWindow):
             start_s=start_s,
             end_s=end_s,
             target_mb=self.get_selected_target_mb(),
-            preset_mode=self.get_selected_encoder_mode(),
+            preset_mode=resolved.encoder_name,
+            codec=codec.value,
+            preset_speed=speed,
             cleanup_policy=self.cleanup_policy,
             crop_box=crop
         )
@@ -1321,7 +1555,9 @@ class CutGutApp(QMainWindow):
             end_s=job.end_s,
             target_mb=job.target_mb,
             mode=job.preset_mode,
-            crop_box=job.crop_box
+            crop_box=job.crop_box,
+            codec=job.codec,
+            preset_speed=job.preset_speed
         )
         self.worker.progress_signal.connect(self.on_worker_progress)
         self.worker.finished_signal.connect(self.on_worker_finished)
@@ -1383,6 +1619,9 @@ class CutGutApp(QMainWindow):
                 is_sample=False,
                 plan=plan,
                 preset_mode=cur_job.preset_mode,
+                codec=cur_job.codec,
+                preset_speed=cur_job.preset_speed,
+                used_encoder=cur_job.preset_mode,
                 cleanup_policy=cur_job.cleanup_policy,
                 crop_box=cur_job.crop_box
             )

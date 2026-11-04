@@ -13,7 +13,11 @@ from enum import Enum
 from dataclasses import dataclass
 from typing import Optional, Callable
 
-__version__ = "202608240-6-8"
+if os.name == 'nt':
+    import ctypes
+    from ctypes import wintypes
+
+__version__ = "202608240-7-0"
 
 CREATE_NO_WINDOW = 0x08000000 if os.name == 'nt' else 0
 
@@ -182,10 +186,28 @@ class SourceCleanupPolicy(str, Enum):
     TRASH = "trash"
     DELETE_PERMANENTLY = "delete_permanently"
 
+class VideoCodec(str, Enum):
+    H264 = "h264"
+    HEVC = "hevc"
+    AV1 = "av1"
+
+class PresetSpeed(str, Enum):
+    HQ = "hq"
+    FAST = "fast"
+    BALANCED = "balanced"
+
+@dataclass
+class ResolvedEncoder:
+    encoder_name: str
+    codec: VideoCodec
+    is_hardware: bool
+    is_fallback: bool
+    fallback_reason: Optional[str] = None
+
 @dataclass
 class QualityAssessment:
     rating: str          # "great", "good", "ok", "low", "very_low"
-    label: str           # e.g. "Świetna", "Dobra", "OK do wysłania", "Niska jakość", "Bardzo niska"
+    label: str           # e.g. "Świetna ostrość", "Dobra ostrość", "OK do wysłania", "Niska ostrość", "Bardzo niska ostrość"
     color: str           # "#22c55e", "#84cc16", "#eab308", "#f97316", "#ef4444"
     bppf: float
     description: str
@@ -209,7 +231,9 @@ class EncodeJob:
     start_s: float
     end_s: float
     target_mb: float
-    preset_mode: str
+    preset_mode: str = "NVENC_HQ"
+    codec: str = "h264"
+    preset_speed: str = "hq"
     status: str = "pending"  # pending, running, finished, error, cancelled
     progress_pct: float = 0.0
     result_size: int = 0
@@ -230,12 +254,17 @@ class ExportResult:
     is_sample: bool = False
     plan: Optional[dict] = None
     preset_mode: str = ""
+    codec: str = "h264"
+    preset_speed: str = "hq"
+    used_encoder: str = ""
+    is_fallback: bool = False
+    fallback_reason: Optional[str] = None
     cleanup_policy: str = "never"
     crop_box: Optional[CropBox] = None
 
 @dataclass
 class ProgressUpdate:
-    stage: str          # e.g. 'Przebieg 1/2' lub 'Kompresja GPU'
+    stage: str          # e.g. 'Kompresja GPU (av1_nvenc)' lub 'Przebieg 1/2'
     percent: float      # 0.0 - 100.0
     speed: str          # e.g. '3.2x'
     fps: float
@@ -260,11 +289,6 @@ class CancellationToken:
 
 class EncodingError(Exception):
     pass
-
-def get_base_dir() -> str:
-    if getattr(sys, 'frozen', False):
-        return os.path.dirname(sys.executable)
-    return os.path.dirname(os.path.abspath(__file__))
 
 def get_ffmpeg_path() -> str:
     # 1. Sprawdz PATH
@@ -321,7 +345,7 @@ def ensure_ffmpeg(status_callback: Optional[Callable[[str], None]] = None) -> bo
         return os.path.exists(local_ffmpeg)
     except Exception as e:
         if status_callback:
-            status_callback(f'Blad pobierania FFmpeg: {e}')
+            status_callback(f'Błąd pobierania FFmpeg: {e}')
         return False
 
 def probe_video(file_path: str) -> VideoInfo:
@@ -391,7 +415,7 @@ def _fallback_probe(file_path: str) -> VideoInfo:
     width, height = 1920, 1080
     fps = 60.0
     codec = 'h264'
-    audio_codec = 'aac'
+    audio_codec = None
 
     for line in res.stderr.splitlines():
         if 'Duration:' in line:
@@ -407,8 +431,12 @@ def _fallback_probe(file_path: str) -> VideoInfo:
                 fps = float(m_fps.group(1))
             if 'hevc' in line.lower() or 'h265' in line.lower():
                 codec = 'hevc'
+            elif 'av1' in line.lower():
+                codec = 'av1'
             elif 'h264' in line.lower():
                 codec = 'h264'
+        if 'Stream #' in line and 'Audio:' in line:
+            audio_codec = 'aac'
 
     return VideoInfo(
         duration=duration,
@@ -420,57 +448,208 @@ def _fallback_probe(file_path: str) -> VideoInfo:
         audio_codec=audio_codec
     )
 
-@functools.lru_cache(maxsize=1)
-def check_nvenc_support() -> bool:
-    try:
-        cmd = [get_ffmpeg_path(), '-y', '-f', 'lavfi', '-i', 'testsrc=duration=0.1:size=320x240:rate=1', '-c:v', 'h264_nvenc', '-f', 'null', '-']
-        res = subprocess.run(cmd, capture_output=True, creationflags=CREATE_NO_WINDOW)
-        return res.returncode == 0
-    except Exception:
-        return False
+_ENCODER_SUPPORT_CACHE: dict[str, bool] = {}
+_NVENC_OPTS_CACHE: dict[str, list[str]] = {}
 
-@functools.lru_cache(maxsize=1)
-def check_amf_support() -> bool:
+def test_encoder_support(encoder_name: str, force_recheck: bool = False) -> bool:
+    """Weryfikuje faktyczne działanie enkodera przez krótkie testowe kodowanie 1 klatki w FFmpeg."""
+    if not force_recheck and encoder_name in _ENCODER_SUPPORT_CACHE:
+        return _ENCODER_SUPPORT_CACHE[encoder_name]
+
+    ffmpeg_bin = get_ffmpeg_path()
+    # Uzywamy min 256x256, gdyz NVENC wymaga minimalnych wymiarow klatki (> 64x64)
+    cmd = [
+        ffmpeg_bin, '-y', '-hide_banner',
+        '-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.04',
+        '-c:v', encoder_name,
+        '-f', 'null', '-'
+    ]
     try:
-        cmd = [get_ffmpeg_path(), '-y', '-f', 'lavfi', '-i', 'testsrc=duration=0.1:size=320x240:rate=1', '-c:v', 'h264_amf', '-f', 'null', '-']
         res = subprocess.run(cmd, capture_output=True, creationflags=CREATE_NO_WINDOW)
-        return res.returncode == 0
+        supported = (res.returncode == 0)
     except Exception:
-        return False
+        supported = False
+
+    _ENCODER_SUPPORT_CACHE[encoder_name] = supported
+    return supported
+
+def check_nvenc_support() -> bool:
+    """Sprawdza sprzętowy enkoder H.264 NVENC."""
+    return test_encoder_support('h264_nvenc')
+
+def check_nvenc_hevc_support() -> bool:
+    """Sprawdza sprzętowy enkoder HEVC NVENC."""
+    return test_encoder_support('hevc_nvenc')
+
+def check_nvenc_av1_support() -> bool:
+    """Sprawdza sprzętowy enkoder AV1 NVENC (Ada Lovelace RTX 40+ lub nowsze)."""
+    return test_encoder_support('av1_nvenc')
+
+def check_amf_support() -> bool:
+    """Sprawdza sprzętowy enkoder AMD AMF."""
+    return test_encoder_support('h264_amf')
+
+def get_nvenc_quality_options(encoder_name: str) -> list[str]:
+    """
+    Sprawdza, które zaawansowane flagi jakości (multipass fullres, spatial-aq, temporal-aq, rc-lookahead)
+    są faktycznie wspierane przez sterownik i architekturę GPU dla wybranego enkodera NVENC.
+    """
+    if encoder_name in _NVENC_OPTS_CACHE:
+        return _NVENC_OPTS_CACHE[encoder_name]
+
+    ffmpeg_bin = get_ffmpeg_path()
+    candidates = [
+        ['-multipass', 'fullres', '-spatial-aq', '1', '-temporal-aq', '1', '-rc-lookahead', '32'],
+        ['-multipass', 'fullres', '-spatial-aq', '1', '-rc-lookahead', '32'],
+        ['-multipass', 'fullres'],
+        []
+    ]
+    for cand in candidates:
+        cmd = [
+            ffmpeg_bin, '-y', '-hide_banner',
+            '-f', 'lavfi', '-i', 'color=c=black:s=256x256:d=0.04',
+            '-c:v', encoder_name
+        ] + cand + ['-f', 'null', '-']
+        try:
+            res = subprocess.run(cmd, capture_output=True, creationflags=CREATE_NO_WINDOW)
+            if res.returncode == 0:
+                _NVENC_OPTS_CACHE[encoder_name] = cand
+                return cand
+        except Exception:
+            pass
+
+    _NVENC_OPTS_CACHE[encoder_name] = []
+    return []
+
+def resolve_encoder(
+    codec: VideoCodec = VideoCodec.H264,
+    speed: str = "hq",
+    prefer_hardware: bool = True
+) -> ResolvedEncoder:
+    """
+    Wybiera najbardziej odpowiedni enkoder dla zadanego kodeka i szybkości.
+    W przypadku braku wsparcia sprzętowego realizuje jawny fallback do CPU z informacją zwrotną.
+    """
+    if codec == VideoCodec.AV1:
+        if prefer_hardware and test_encoder_support('av1_nvenc'):
+            return ResolvedEncoder('av1_nvenc', VideoCodec.AV1, is_hardware=True, is_fallback=False)
+        elif prefer_hardware and test_encoder_support('av1_amf'):
+            return ResolvedEncoder('av1_amf', VideoCodec.AV1, is_hardware=True, is_fallback=False)
+        elif test_encoder_support('libsvtav1'):
+            reason = "Karta GPU nie wspiera sprzętowego enkodera AV1 — użyto enkodera procesora (libsvtav1)." if prefer_hardware else None
+            return ResolvedEncoder('libsvtav1', VideoCodec.AV1, is_hardware=False, is_fallback=bool(prefer_hardware), fallback_reason=reason)
+        else:
+            # Gdy AV1 jest niedostępny w ogóle w bibliotece FFmpeg
+            if prefer_hardware and test_encoder_support('hevc_nvenc'):
+                return ResolvedEncoder('hevc_nvenc', VideoCodec.HEVC, is_hardware=True, is_fallback=True, fallback_reason="Brak enkodera AV1 w FFmpeg — przełączono na HEVC NVENC.")
+            return ResolvedEncoder('libx264', VideoCodec.H264, is_hardware=False, is_fallback=True, fallback_reason="Brak enkodera AV1 — przełączono na H.264 CPU.")
+
+    elif codec == VideoCodec.HEVC:
+        if prefer_hardware and test_encoder_support('hevc_nvenc'):
+            return ResolvedEncoder('hevc_nvenc', VideoCodec.HEVC, is_hardware=True, is_fallback=False)
+        elif prefer_hardware and test_encoder_support('hevc_amf'):
+            return ResolvedEncoder('hevc_amf', VideoCodec.HEVC, is_hardware=True, is_fallback=False)
+        elif test_encoder_support('libx265'):
+            reason = "Karta GPU nie wspiera sprzętowego enkodera HEVC — użyto enkodera procesora (libx265)." if prefer_hardware else None
+            return ResolvedEncoder('libx265', VideoCodec.HEVC, is_hardware=False, is_fallback=bool(prefer_hardware), fallback_reason=reason)
+        else:
+            return ResolvedEncoder('libx264', VideoCodec.H264, is_hardware=False, is_fallback=True, fallback_reason="Brak enkodera HEVC — przełączono na H.264 CPU.")
+
+    else: # VideoCodec.H264
+        if prefer_hardware and test_encoder_support('h264_nvenc'):
+            return ResolvedEncoder('h264_nvenc', VideoCodec.H264, is_hardware=True, is_fallback=False)
+        elif prefer_hardware and test_encoder_support('h264_amf'):
+            return ResolvedEncoder('h264_amf', VideoCodec.H264, is_hardware=True, is_fallback=False)
+        else:
+            reason = "Brak sprzętowego enkodera H.264 (NVENC/AMF) — użyto enkodera procesora (libx264)." if prefer_hardware else None
+            return ResolvedEncoder('libx264', VideoCodec.H264, is_hardware=False, is_fallback=bool(prefer_hardware), fallback_reason=reason)
 
 def get_best_available_encoder() -> str:
+    """Zwraca domyślny rekomendowany profil enkodera na danym komputerze."""
+    if check_nvenc_av1_support():
+        return 'AV1_NVENC_HQ'
     if check_nvenc_support():
         return 'NVENC_HQ'
     if check_amf_support():
         return 'AMF_HQ'
     return 'CPU_BALANCED'
 
-def calculate_target_bytes(target_mb: float) -> int:
-    # Dual-Limit Math: bezpieczenstwo dla limitow binarnych (MiB) i dziesietnych (MB)
-    # min(0.995 * N * 1024^2, 0.98 * N * 1000^2)
-    binary_limit = 0.995 * target_mb * 1024 * 1024
-    decimal_limit = 0.98 * target_mb * 1000 * 1000
-    return int(min(binary_limit, decimal_limit))
+def parse_preset_mode(preset_mode: str) -> tuple[VideoCodec, str, bool]:
+    """Zachowuje pełną kompatybilność wsteczną dla dawnych nazw preset_mode (np. NVENC_HQ, CPU_HEVC)."""
+    m = (preset_mode or '').upper()
+    if 'AV1' in m:
+        speed = 'fast' if 'FAST' in m else 'hq'
+        prefer_hw = ('NVENC' in m or 'AMF' in m or 'CPU' not in m)
+        return VideoCodec.AV1, speed, prefer_hw
+    elif 'HEVC' in m or 'H265' in m:
+        speed = 'fast' if 'FAST' in m else 'hq'
+        prefer_hw = ('NVENC' in m or 'AMF' in m or 'CPU' not in m)
+        return VideoCodec.HEVC, speed, prefer_hw
+    elif 'AMF' in m:
+        speed = 'fast' if 'FAST' in m else 'hq'
+        return VideoCodec.H264, speed, True
+    elif 'NVENC' in m:
+        speed = 'fast' if 'FAST' in m else 'hq'
+        return VideoCodec.H264, speed, True
+    elif 'CPU_FAST' in m:
+        return VideoCodec.H264, 'fast', False
+    elif 'CPU_BALANCED' in m or 'CPU' in m:
+        return VideoCodec.H264, 'balanced', False
+    return VideoCodec.H264, 'hq', True
 
-def can_stream_copy(video_info: VideoInfo, input_path: str, start_s: float, end_s: float, target_mb: float) -> bool:
-    target_bytes = calculate_target_bytes(target_mb)
+def get_hard_limit_bytes(target_mb: float) -> int:
+    """
+    Ścisły, nienaruszalny limit rozmiaru całego pliku w bajtach.
+    Definicja: 1 MB = 1 000 000 bajtów.
+    """
+    return int(target_mb * 1_000_000)
+
+def calculate_target_bytes(target_mb: float) -> int:
+    """
+    Bezpieczny cel budżetowy używany do planowania bitrate wideo (98.0% limitu twardego).
+    Pozostawia 2.0% marginesu na nagłówki kontenera MP4 i wariancję multipleksowania.
+    """
+    return int(target_mb * 1_000_000 * 0.980)
+
+def can_stream_copy(
+    video_info: VideoInfo,
+    input_path: str,
+    start_s: float,
+    end_s: float,
+    target_mb: float,
+    target_codec: Optional[VideoCodec] = None
+) -> bool:
+    """
+    Sprawdza, czy możliwy jest bezstratny Remux (kopiowanie strumieni bez reenkodowania).
+    Jeśli użytkownik jawnie zażądał innego kodeka (np. AV1 z pliku H.264), remux jest zablokowany.
+    """
+    hard_limit = get_hard_limit_bytes(target_mb)
     if not input_path or not os.path.exists(input_path):
         return False
         
+    if target_codec is not None:
+        src_codec = (video_info.codec or '').lower()
+        if target_codec == VideoCodec.AV1 and 'av1' not in src_codec:
+            return False
+        if target_codec == VideoCodec.HEVC and not ('hevc' in src_codec or 'h265' in src_codec):
+            return False
+        if target_codec == VideoCodec.H264 and not ('h264' in src_codec or 'avc' in src_codec):
+            return False
+
     total_size = os.path.getsize(input_path)
     dur_s = max(end_s - start_s, 0.1)
     
-    # 1. Caly plik
+    # 1. Cały plik
     if start_s <= 0.05 and end_s >= (video_info.duration - 0.05):
-        return total_size <= target_bytes
+        return total_size <= hard_limit
         
-    # 2. Wycinek pliku (estymata wagi z marginesem 5%)
+    # 2. Wycinek pliku (estymata wagi z marginesem 4%)
     if video_info.duration > 0 and total_size > 0:
-        est_bytes = int((dur_s / max(video_info.duration, 0.1)) * total_size * 1.05)
-        return est_bytes <= target_bytes
+        est_bytes = int((dur_s / max(video_info.duration, 0.1)) * total_size * 1.04)
+        return est_bytes <= hard_limit
     elif video_info.bitrate > 0:
-        est_bytes = int((dur_s * video_info.bitrate / 8.0) * 1.05)
-        return est_bytes <= target_bytes
+        est_bytes = int((dur_s * video_info.bitrate / 8.0) * 1.04)
+        return est_bytes <= hard_limit
         
     return False
 
@@ -482,7 +661,7 @@ def assess_quality(
     is_remux: bool = False,
     dur_s: float = 60.0,
     target_mb: float = 20.0,
-    is_hevc: bool = False,
+    codec: VideoCodec = VideoCodec.H264,
     lang: str = 'pl'
 ) -> QualityAssessment:
     if is_remux:
@@ -492,7 +671,7 @@ def assess_quality(
                 label="Błyskawiczny Remux (Oryginalna jakość)",
                 color="#22c55e",
                 bppf=0.15,
-                description="Plik mieści się w limicie bez kompresji. Zachowano 100% jakości źródłowej.",
+                description="Plik mieści się w limicie bez rekompresji. Zachowano 100% jakości źródłowej.",
                 tip="Jakość jest maksymalna — brak konieczności ponownego kodowania."
             )
         else:
@@ -509,80 +688,82 @@ def assess_quality(
     eff_h = max(height, 240)
     eff_fps = max(fps, 1.0)
     
-    # Bits per pixel frame: (kbps * 1000) / (w * h * fps)
-    # HEVC jest o ~35% wydajniejszy od AVC/H.264
+    # Heurystyka gęstości bitów na klatkę pikseli (bppf)
     bppf = (video_kbps * 1000.0) / (eff_w * eff_h * eff_fps)
-    bppf_score = bppf * (1.35 if is_hevc else 1.0)
     
-    if bppf_score >= 0.075:
+    codec_name = codec.value.upper() if isinstance(codec, VideoCodec) else str(codec).upper()
+    codec_note_pl = f" (kodek: {codec_name})"
+    codec_note_en = f" (codec: {codec_name})"
+
+    if bppf >= 0.075:
         rating = "great"
         color = "#22c55e"  # zielony
         if lang == 'pl':
-            label = "Świetna jakość"
-            desc = "Obraz pozostanie bardzo ostry; doskonałe zachowanie drobnych detali i dynamicznego ruchu."
-            tip = "Jakość jest świetna — nie musisz nic zmieniać."
+            label = "Świetna ostrość"
+            desc = f"Szacowana gęstość bitów: {bppf:.4f} bppf{codec_note_pl}. Doskonała ostrość i odwzorowanie detali."
+            tip = "Bitrate jest optymalny — nie musisz nic zmieniać."
         else:
-            label = "Great Quality"
-            desc = "Image will stay crisp with great retention of details and motion."
-            tip = "Quality is great — no changes needed."
+            label = "Great Clarity"
+            desc = f"Estimated bit density: {bppf:.4f} bppf{codec_note_en}. Excellent sharpness and detail retention."
+            tip = "Bitrate is optimal — no changes needed."
             
-    elif bppf_score >= 0.038:
+    elif bppf >= 0.038:
         rating = "good"
         color = "#84cc16"  # jasnozielony
         if lang == 'pl':
-            label = "Dobra jakość"
-            desc = "Obraz wygląda bardzo dobrze; minimalne straty mogą wystąpić jedynie przy gwałtownym ruchu."
-            tip = "Jakość jest dobra i w zupełności wystarczająca do dzielenia się klipem."
+            label = "Dobra ostrość"
+            desc = f"Szacowana gęstość bitów: {bppf:.4f} bppf{codec_note_pl}. Czysty obraz w większości scen."
+            tip = "Jakość w zupełności wystarczająca do dzielenia się klipem."
         else:
-            label = "Good Quality"
-            desc = "Video looks clean; slight softness may only appear during fast motion."
+            label = "Good Clarity"
+            desc = f"Estimated bit density: {bppf:.4f} bppf{codec_note_en}. Clean picture across most scenes."
             tip = "Quality is good and ideal for video sharing."
             
-    elif bppf_score >= 0.018:
+    elif bppf >= 0.018:
         rating = "ok"
         color = "#eab308"  # żółty
         if lang == 'pl':
             label = "OK do wysłania"
-            desc = "Na telefonie/Discordzie klip będzie czytelny; szybki ruch i efekty mogą być lekko zmiękczone."
+            desc = f"Szacowana gęstość bitów: {bppf:.4f} bppf{codec_note_pl}. Dobre na telefon/Discord; możliwa lekka miękkość przy szybkim ruchu."
             if dur_s > 30:
                 shorten_s = max(int(dur_s * 0.3), 5)
-                tip = f"Skróć klip o ~{shorten_s} s lub wybierz 50 MB (Nitro), aby podnieść ostrość."
+                tip = f"Skróć klip o ~{shorten_s} s lub wybierz 50 MB, aby podnieść ostrość."
             else:
-                tip = "Przełącz na 720p, aby obraz wyglądał czyściej przy tym samym limicie."
+                tip = "Przełącz na 720p lub kodek AV1/HEVC dla czystszego obrazu."
         else:
             label = "OK for Sharing"
-            desc = "Looks fine on Discord/mobile; fast motion or particle effects may appear slightly soft."
+            desc = f"Estimated bit density: {bppf:.4f} bppf{codec_note_en}. Suitable for mobile/Discord; slight softness in fast motion."
             if dur_s > 30:
                 shorten_s = max(int(dur_s * 0.3), 5)
-                tip = f"Shorten clip by ~{shorten_s}s or choose 50 MB (Nitro) to increase sharpness."
+                tip = f"Shorten clip by ~{shorten_s}s or choose 50 MB to increase sharpness."
             else:
-                tip = "Switch downscale to 720p for a cleaner picture at the same size limit."
+                tip = "Switch downscale to 720p or use AV1/HEVC for a cleaner picture."
                 
-    elif bppf_score >= 0.009:
+    elif bppf >= 0.009:
         rating = "low"
         color = "#f97316"  # pomarańczowy
         if lang == 'pl':
-            label = "Niska jakość"
-            desc = "Silna kompresja — obraz może być zauważalnie rozmyty lub pikselować w dynamicznych scenach."
+            label = "Niska ostrość"
+            desc = f"Szacowana gęstość bitów: {bppf:.4f} bppf{codec_note_pl}. Silna kompresja — zalecane obniżenie rozdzielczości lub skrócenie."
             shorten_s = max(int(dur_s * 0.4), 5)
-            tip = f"Zalecane: skróć klip o ~{shorten_s} s lub wybierz wyższy limit (50 MB)."
+            tip = f"Zalecane: skróć klip o ~{shorten_s} s, wybierz 50 MB lub użyj AV1."
         else:
-            label = "Low Quality"
-            desc = "Heavy compression — image will be noticeably soft or show macroblocks in fast scenes."
+            label = "Low Clarity"
+            desc = f"Estimated bit density: {bppf:.4f} bppf{codec_note_en}. Heavy compression — downscaling or trimming advised."
             shorten_s = max(int(dur_s * 0.4), 5)
-            tip = f"Recommended: shorten clip by ~{shorten_s}s or select a higher limit (50 MB)."
+            tip = f"Recommended: shorten clip by ~{shorten_s}s, select 50 MB or use AV1."
             
     else:
         rating = "very_low"
         color = "#ef4444"  # czerwony
         if lang == 'pl':
-            label = "Bardzo niska jakość"
-            desc = "Klip jest za długi dla tego limitu — obraz będzie mocno zniekształcony."
+            label = "Bardzo niska ostrość"
+            desc = f"Szacowana gęstość bitów: {bppf:.4f} bppf{codec_note_pl}. Klip jest bardzo długi w stosunku do limitu."
             shorten_s = max(int(dur_s * 0.6), 5)
             tip = f"Koniecznie skróć klip (o ~{shorten_s} s) albo wybierz większy limit rozmiaru."
         else:
-            label = "Very Low Quality"
-            desc = "Clip is too long for this limit — video will have severe visual compression artifacts."
+            label = "Very Low Clarity"
+            desc = f"Estimated bit density: {bppf:.4f} bppf{codec_note_en}. Clip is very long for this size limit."
             shorten_s = max(int(dur_s * 0.6), 5)
             tip = f"Strongly advised: shorten clip (by ~{shorten_s}s) or increase target size."
             
@@ -595,6 +776,40 @@ def assess_quality(
         tip=tip
     )
 
+def send_to_recycle_bin(path: str) -> bool:
+    """Używa Windows Shell API (SHFileOperationW) do bezpiecznego przeniesienia pliku do Kosza."""
+    if os.name != 'nt':
+        return False
+    try:
+        class SHFILEOPSTRUCTW(ctypes.Structure):
+            _fields_ = [
+                ('hwnd', wintypes.HWND),
+                ('wFunc', wintypes.UINT),
+                ('pFrom', wintypes.LPCWSTR),
+                ('pTo', wintypes.LPCWSTR),
+                ('fFlags', wintypes.WORD),
+                ('fAnyOperationsAborted', wintypes.BOOL),
+                ('hNameMappings', wintypes.LPVOID),
+                ('lpszProgressTitle', wintypes.LPCWSTR)
+            ]
+
+        FO_DELETE = 3
+        FOF_ALLOWUNDO = 0x0040
+        FOF_NOCONFIRMATION = 0x0010
+        FOF_SILENT = 0x0004
+
+        pFrom = os.path.abspath(path) + '\0\0'
+        fileop = SHFILEOPSTRUCTW()
+        fileop.hwnd = None
+        fileop.wFunc = FO_DELETE
+        fileop.pFrom = pFrom
+        fileop.pTo = None
+        fileop.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT
+        res = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(fileop))
+        return (res == 0 and not fileop.fAnyOperationsAborted and not os.path.exists(path))
+    except Exception:
+        return False
+
 def cleanup_source_file(input_path: str, output_path: str, policy: SourceCleanupPolicy) -> tuple[bool, str]:
     if policy == SourceCleanupPolicy.NEVER:
         return False, "Oryginał zachowany (polityka: Nigdy nie usuwaj)."
@@ -606,41 +821,55 @@ def cleanup_source_file(input_path: str, output_path: str, policy: SourceCleanup
         return False, "Ścieżka źródłowa jest identyczna ze ścieżką wyjściową — operacja zablokowana."
         
     if not os.path.exists(input_path):
-        return False, "Plik źródłowy nie istnieje."
+        return True, "Plik źródłowy nie istnieje lub został już usunięty."
         
     if not os.path.exists(output_path):
         return False, "Plik wyjściowy nie istnieje — anulowano usuwanie źródła."
 
-    if policy == SourceCleanupPolicy.TRASH:
-        try:
+    max_retries = 4
+    for attempt in range(max_retries):
+        if policy == SourceCleanupPolicy.TRASH:
             if os.name == 'nt':
-                # Bezpieczne przeniesienie do systemowego Kosza w Windows
-                ps_cmd = [
-                    'powershell', '-NoProfile', '-NonInteractive', '-Command',
-                    f"[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{input_path}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
-                ]
-                res = subprocess.run(ps_cmd, capture_output=True, creationflags=CREATE_NO_WINDOW)
-                if res.returncode == 0 and not os.path.exists(input_path):
+                # 1. Native Windows Shell Recycle Bin
+                if send_to_recycle_bin(input_path):
                     return True, "Plik źródłowy został bezpiecznie przeniesiony do Kosza."
-            # Fallback dla send2trash
+
+                # 2. PowerShell fallback z Add-Type Microsoft.VisualBasic
+                try:
+                    escaped_path = os.path.abspath(input_path).replace("'", "''")
+                    ps_cmd = [
+                        'powershell', '-NoProfile', '-NonInteractive', '-Command',
+                        f"Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{escaped_path}', 'OnlyErrorDialogs', 'SendToRecycleBin')"
+                    ]
+                    res = subprocess.run(ps_cmd, capture_output=True, creationflags=CREATE_NO_WINDOW)
+                    if res.returncode == 0 and not os.path.exists(input_path):
+                        return True, "Plik źródłowy został bezpiecznie przeniesiony do Kosza."
+                except Exception:
+                    pass
+
+            # 3. Fallback dla biblioteki send2trash
             try:
                 import send2trash
                 send2trash.send2trash(input_path)
-                return True, "Plik źródłowy został bezpiecznie przeniesiony do Kosza."
+                if not os.path.exists(input_path):
+                    return True, "Plik źródłowy został bezpiecznie przeniesiony do Kosza."
             except Exception:
                 pass
-            return False, "Nie udało się przenieść do Kosza."
-        except Exception as e:
-            return False, f"Nie udało się przenieść do Kosza: {e}"
 
-    elif policy == SourceCleanupPolicy.DELETE_PERMANENTLY:
-        try:
-            os.remove(input_path)
-            return True, "Plik źródłowy został trwale usunięty."
-        except Exception as e:
-            return False, f"Błąd usuwania pliku: {e}"
+        elif policy == SourceCleanupPolicy.DELETE_PERMANENTLY:
+            try:
+                os.remove(input_path)
+                return True, "Plik źródłowy został trwale usunięty."
+            except Exception as e:
+                if attempt == max_retries - 1:
+                    return False, f"Błąd usuwania pliku: {e}"
 
-    return False, "Oczekiwanie na potwierdzenie użytkownika."
+        time.sleep(0.15)
+
+    if not os.path.exists(input_path):
+        return True, "Plik źródłowy został pomyślnie usunięty."
+
+    return False, "Nie udało się usunąć pliku — plik jest nadal zablokowany przez proces w systemie Windows."
 
 def calculate_plan(
     video_info: VideoInfo,
@@ -648,27 +877,47 @@ def calculate_plan(
     end_s: float,
     target_mb: float,
     is_hevc: bool = False,
+    codec: Optional[VideoCodec] = None,
+    speed: str = 'hq',
     input_path: str = '',
     lang: str = 'pl',
     crop_box: Optional[CropBox] = None
 ):
+    if codec is None:
+        codec = VideoCodec.HEVC if is_hevc else VideoCodec.H264
+
     dur_s = max(end_s - start_s, 0.1)
     
-    # 1. Oblicz maksymalny dozwolony rozmiar oraz bezpieczny cel bajtowy
+    # 1. Oblicz maksymalny twardy limit i bezpieczny cel planowania
     target_bytes = calculate_target_bytes(target_mb)
+    hard_limit_bytes = get_hard_limit_bytes(target_mb)
     
-    # 2. Sprawdz czy mozliwy jest bezstratny i natychmiastowy Remux (Stream Copy)
+    # 2. Sprawdz czy mozliwy jest bezstratny Remux
     has_crop = crop_box is not None and crop_box.ratio_type != "original" and (crop_box.w < video_info.width or crop_box.h < video_info.height)
-    is_remux = False if has_crop else (can_stream_copy(video_info, input_path, start_s, end_s, target_mb) if input_path else False)
+    is_remux = False if has_crop else (can_stream_copy(video_info, input_path, start_s, end_s, target_mb, target_codec=codec) if input_path else False)
     
-    # 3. Narzut audio i kontenera
-    audio_bps = 96000 if is_hevc else 128000
-    overhead_bytes = 40000 + int(dur_s * 600)
-    
-    net_video_bytes = max(target_bytes - int(audio_bps * dur_s / 8) - overhead_bytes, 1000)
-    video_kbps = max(int((net_video_bytes * 8 / dur_s) / 1000), 50)
-    
-    # 4. Inteligentne skalowanie i klatkaz
+    # 3. Audio i kontener: nie rezerwuj audio, gdy zrodlo go nie ma
+    has_audio = bool(video_info.audio_codec and str(video_info.audio_codec).lower() not in ('none', ''))
+    if has_audio:
+        audio_bps = 96000 if codec in (VideoCodec.HEVC, VideoCodec.AV1) else 128000
+    else:
+        audio_bps = 0
+    audio_kbps = int(audio_bps / 1000)
+
+    overhead_bytes = 30000 + int(dur_s * 350)
+    audio_bytes = int(audio_bps * dur_s / 8) if has_audio else 0
+    net_video_bytes = target_bytes - audio_bytes - overhead_bytes
+
+    # Weryfikacja nierealnego limitu
+    if net_video_bytes <= 0 or (net_video_bytes * 8 / dur_s) < 30000:
+        raise EncodingError(
+            f"Docelowy limit rozmiaru ({target_mb:.1f} MB) jest zbyt mały dla klipu o długości {dur_s:.1f} s. "
+            f"Obliczony bitrate wideo (< 30 kbps) jest nierealny. Skróć klip lub wybierz wyższy limit (np. 50 MB)."
+        )
+
+    video_kbps = max(int((net_video_bytes * 8 / dur_s) / 1000), 30)
+
+    # 4. Inteligentne skalowanie i klatkaż
     filters = []
     if has_crop:
         filters.append(crop_box.to_filter())
@@ -702,8 +951,8 @@ def calculate_plan(
             out_fps = 30.0
             
     filter_str = ','.join(filters) if filters else None
-    
-    # 5. Ocena jakości bitrate (bppf)
+
+    # 5. Ocena jakosci bitrate
     quality = assess_quality(
         video_kbps=video_kbps,
         width=out_width,
@@ -712,15 +961,18 @@ def calculate_plan(
         is_remux=is_remux,
         dur_s=dur_s,
         target_mb=target_mb,
-        is_hevc=is_hevc,
+        codec=codec,
         lang=lang
     )
-    
+
     return {
         'duration_s': dur_s,
         'target_bytes': target_bytes,
+        'hard_limit_bytes': hard_limit_bytes,
         'video_kbps': video_kbps,
-        'audio_kbps': int(audio_bps / 1000),
+        'audio_kbps': audio_kbps,
+        'has_audio': has_audio,
+        'codec': codec.value,
         'filter_str': filter_str,
         'is_remux': is_remux,
         'out_width': out_width,
@@ -730,47 +982,218 @@ def calculate_plan(
         'crop_box': crop_box
     }
 
+def build_audio_stream_args(has_audio: bool, a_kbps: int) -> list[str]:
+    """Zapewnia jawny i bezpieczny dobór strumieni audio (-map 0:v:0 oraz opcjonalnie -map 0:a:0?)."""
+    if has_audio and a_kbps > 0:
+        return ['-map', '0:v:0', '-map', '0:a:0?', '-c:a', 'aac', '-b:a', f'{a_kbps}k']
+    else:
+        return ['-map', '0:v:0', '-an']
+
+def build_encoder_video_args(
+    encoder_name: str,
+    v_kbps: int,
+    speed: str = "hq",
+    pass_num: int = 0,
+    stats_file: Optional[str] = None,
+    is_retry: bool = False
+) -> list[str]:
+    """
+    Wspólny generator parametrów kodowania wideo używany zarówno przez pełny eksport,
+    jak i podgląd próbki jakości (Sample Preview), gwarantujący identyczność kodeka, presetu i flag.
+    """
+    enc = encoder_name.lower()
+    
+    # 1. Enkodery sprzętowe NVIDIA NVENC (H.264, HEVC, AV1)
+    if 'nvenc' in enc:
+        nv_preset = 'p6' if speed == 'hq' else ('p3' if speed == 'fast' else 'p4')
+        if is_retry:
+            # W trakcie korekty przekroczenia rozmiaru wymuszamy CBR do rygorystycznego trzymania bitrate
+            return [
+                '-c:v', encoder_name,
+                '-preset', nv_preset,
+                '-tune', 'hq',
+                '-rc:v', 'cbr',
+                '-b:v', f'{v_kbps}k',
+                '-maxrate', f'{v_kbps}k',
+                '-bufsize', f'{v_kbps}k',
+                '-pix_fmt', 'yuv420p'
+            ]
+        else:
+            opts = get_nvenc_quality_options(encoder_name)
+            return [
+                '-c:v', encoder_name,
+                '-preset', nv_preset,
+                '-tune', 'hq',
+                '-rc:v', 'vbr',
+                '-b:v', f'{v_kbps}k',
+                '-maxrate', f'{v_kbps}k',
+                '-bufsize', f'{v_kbps}k'
+            ] + opts + ['-pix_fmt', 'yuv420p']
+
+    # 2. Enkodery sprzętowe AMD AMF
+    elif 'amf' in enc:
+        quality_mode = 'quality' if speed == 'hq' else 'speed'
+        if is_retry:
+            return [
+                '-c:v', encoder_name,
+                '-usage', 'transcoding',
+                '-rc', 'cbr',
+                '-b:v', f'{v_kbps}k',
+                '-maxrate', f'{v_kbps}k',
+                '-bufsize', f'{v_kbps}k',
+                '-pix_fmt', 'yuv420p'
+            ]
+        else:
+            return [
+                '-c:v', encoder_name,
+                '-usage', 'transcoding',
+                '-quality', quality_mode,
+                '-rc', 'vbr_peak',
+                '-b:v', f'{v_kbps}k',
+                '-maxrate', f'{v_kbps}k',
+                '-bufsize', f'{v_kbps}k',
+                '-pix_fmt', 'yuv420p'
+            ]
+
+    # 3. Enkoder programowy CPU libx264
+    elif 'x264' in enc:
+        cpu_preset = 'slow' if speed == 'hq' else ('veryfast' if speed == 'fast' else 'medium')
+        if pass_num == 1:
+            return [
+                '-c:v', 'libx264',
+                '-b:v', f'{v_kbps}k',
+                '-preset', cpu_preset,
+                '-pass', '1',
+                '-passlogfile', stats_file or 'passlog'
+            ]
+        elif pass_num == 2:
+            maxrate = v_kbps if is_retry else int(v_kbps * 1.05)
+            bufsize = v_kbps if is_retry else int(v_kbps * 1.15)
+            return [
+                '-c:v', 'libx264',
+                '-b:v', f'{v_kbps}k',
+                '-maxrate', f'{maxrate}k',
+                '-bufsize', f'{bufsize}k',
+                '-preset', cpu_preset,
+                '-pass', '2',
+                '-passlogfile', stats_file or 'passlog',
+                '-pix_fmt', 'yuv420p'
+            ]
+        else:
+            return [
+                '-c:v', 'libx264',
+                '-b:v', f'{v_kbps}k',
+                '-maxrate', f'{v_kbps}k',
+                '-bufsize', f'{v_kbps}k',
+                '-preset', cpu_preset,
+                '-pix_fmt', 'yuv420p'
+            ]
+
+    # 4. Enkoder programowy CPU libx265
+    elif 'x265' in enc:
+        cpu_preset = 'slow' if speed == 'hq' else ('fast' if speed == 'fast' else 'medium')
+        stats_opt = (stats_file or 'stats').replace('\\', '/')
+        if pass_num == 1:
+            return [
+                '-c:v', 'libx265',
+                '-b:v', f'{v_kbps}k',
+                '-preset', cpu_preset,
+                '-x265-params', f'pass=1:stats={stats_opt}'
+            ]
+        elif pass_num == 2:
+            maxrate = v_kbps if is_retry else int(v_kbps * 1.05)
+            bufsize = v_kbps if is_retry else int(v_kbps * 1.15)
+            return [
+                '-c:v', 'libx265',
+                '-b:v', f'{v_kbps}k',
+                '-maxrate', f'{maxrate}k',
+                '-bufsize', f'{bufsize}k',
+                '-preset', cpu_preset,
+                '-x265-params', f'pass=2:stats={stats_opt}',
+                '-pix_fmt', 'yuv420p'
+            ]
+        else:
+            return [
+                '-c:v', 'libx265',
+                '-b:v', f'{v_kbps}k',
+                '-preset', cpu_preset,
+                '-pix_fmt', 'yuv420p'
+            ]
+
+    # 5. Enkoder programowy CPU libsvtav1
+    elif 'svtav1' in enc:
+        svt_preset = '5' if speed == 'hq' else ('8' if speed == 'fast' else '6')
+        return [
+            '-c:v', 'libsvtav1',
+            '-b:v', f'{v_kbps}k',
+            '-preset', svt_preset,
+            '-pix_fmt', 'yuv420p'
+        ]
+
+    # Domyślny fallback
+    return [
+        '-c:v', 'libx264',
+        '-b:v', f'{v_kbps}k',
+        '-preset', 'medium',
+        '-pix_fmt', 'yuv420p'
+    ]
+
 def encode_video(
     input_path: str,
     output_path: str,
     start_s: float,
     end_s: float,
     target_mb: float = 20.0,
-    preset_mode: str = 'NVENC_HQ',  # 'NVENC_HQ', 'NVENC_FAST', 'CPU_BALANCED', 'CPU_FAST', 'CPU_HEVC'
+    preset_mode: str = 'NVENC_HQ',
+    codec: Optional[VideoCodec] = None,
+    speed: str = 'hq',
     progress_callback: Optional[Callable[[ProgressUpdate], None]] = None,
     cancel_token: Optional[CancellationToken] = None,
     crop_box: Optional[CropBox] = None
 ) -> str:
     if not os.path.exists(input_path):
-        raise FileNotFoundError(f'Nie znaleziono pliku wejsciowego: {input_path}')
+        raise FileNotFoundError(f'Nie znaleziono pliku wejściowego: {input_path}')
 
     if end_s <= start_s:
-        raise ValueError('Czas konca musi byc wiekszy niz czas poczatku!')
+        raise ValueError('Czas końca musi być większy niż czas początku!')
 
     os.makedirs(os.path.dirname(os.path.abspath(output_path)), exist_ok=True)
     video_info = probe_video(input_path)
-    is_hevc = (preset_mode == 'CPU_HEVC')
-    
-    # Auto-fallback sprzetowy (NVENC -> AMF -> CPU)
-    if preset_mode in ('NVENC_HQ', 'NVENC_FAST') and not check_nvenc_support():
-        preset_mode = 'AMF_HQ' if check_amf_support() else 'CPU_BALANCED'
-    elif preset_mode in ('AMF_HQ', 'AMF_FAST') and not check_amf_support():
-        preset_mode = 'NVENC_HQ' if check_nvenc_support() else 'CPU_BALANCED'
 
-    plan = calculate_plan(video_info, start_s, end_s, target_mb, is_hevc, input_path, crop_box=crop_box)
+    # Rozstrzygnięcie parametrów kodeka i szybkości
+    if codec is None:
+        parsed_codec, parsed_speed, prefer_hw = parse_preset_mode(preset_mode)
+        codec = parsed_codec
+        speed = parsed_speed
+    else:
+        prefer_hw = (speed in ('hq', 'fast')) and ('CPU' not in preset_mode.upper())
+
+    # Rozwiązanie enkodera sprzętowego z automatycznym, jawnym fallbackiem
+    resolved = resolve_encoder(codec, speed, prefer_hardware=prefer_hw)
+    encoder_name = resolved.encoder_name
+    actual_codec = resolved.codec
+
+    # Obliczenie planu dla faktycznie wybranego kodeka
+    plan = calculate_plan(video_info, start_s, end_s, target_mb, codec=actual_codec, speed=speed, input_path=input_path, crop_box=crop_box)
     dur_s = plan['duration_s']
     v_kbps = plan['video_kbps']
     a_kbps = plan['audio_kbps']
+    has_audio = plan['has_audio']
     filter_str = plan['filter_str']
-    max_allowed = plan['target_bytes']
+    hard_limit_bytes = plan['hard_limit_bytes']
     ffmpeg_bin = get_ffmpeg_path()
-    
-    # 0. Szybka sciezka Remux (Stream Copy), jesli sie miesci
+
+    temp_dir = get_temp_dir()
+    unique_tag = f"{int(time.time() * 1000)}_{os.getpid()}"
+    temp_output = os.path.join(temp_dir, f"cg_export_{unique_tag}_{os.path.basename(output_path)}")
+    stats_file = os.path.join(temp_dir, f"cg_stats_{unique_tag}")
+
+    # Szybka ścieżka: bezstratny Remux (Stream Copy), jeśli spełnia wszystkie warunki
     if plan['is_remux']:
         try:
             if progress_callback:
                 progress_callback(ProgressUpdate(
-                    stage='Błyskawiczny Remux (Kopiowanie)',
+                    stage='Błyskawiczny Remux (Kopiowanie strumieni)',
                     percent=30.0,
                     speed='Direct',
                     fps=0.0,
@@ -785,13 +1208,13 @@ def encode_video(
                 '-i', input_path,
                 '-c', 'copy',
                 '-movflags', '+faststart',
-                output_path
+                temp_output
             ]
             res = subprocess.run(cmd_remux, capture_output=True, creationflags=CREATE_NO_WINDOW)
             
-            if res.returncode == 0 and os.path.exists(output_path):
-                remux_size = os.path.getsize(output_path)
-                if 1000 < remux_size <= max_allowed:
+            if res.returncode == 0 and os.path.exists(temp_output):
+                remux_size = os.path.getsize(temp_output)
+                if 1000 < remux_size <= hard_limit_bytes:
                     if progress_callback:
                         progress_callback(ProgressUpdate(
                             stage='Ukończono',
@@ -801,200 +1224,161 @@ def encode_video(
                             eta_s=0.0,
                             elapsed_s=0.2
                         ))
+                    if os.path.exists(output_path):
+                        try: os.remove(output_path)
+                        except Exception: pass
+                    shutil.move(temp_output, output_path)
                     return output_path
-            # Jesli remux przekroczyl limit lub zawiodl - usun niepelny plik i przejdz do kompresji
-            if os.path.exists(output_path):
-                try: os.remove(output_path)
+
+            # W razie niespełnienia limitu rozmiaru przez remux, usuwamy plik i przechodzimy do ponownego kodowania
+            if os.path.exists(temp_output):
+                try: os.remove(temp_output)
                 except Exception: pass
         except Exception:
-            if os.path.exists(output_path):
-                try: os.remove(output_path)
+            if os.path.exists(temp_output):
+                try: os.remove(temp_output)
                 except Exception: pass
 
-    unique_id = int(time.time() * 1000)
-    base_dir = get_base_dir()
-    stats_file = os.path.join(base_dir, f'ffmpeg2pass_{unique_id}')
-    stats_file_hevc = stats_file.replace('\\', '/')
-
-    # Klatkowa dokladnosc: -i przed -ss / -to
     common_args = ['-i', input_path, '-ss', str(start_s), '-to', str(end_s)]
     vf_args = ['-vf', filter_str] if filter_str else []
-    
+    audio_args = build_audio_stream_args(has_audio, a_kbps)
+
+    current_vkbps = v_kbps
+    max_attempts = 3
+    attempt = 1
+
     try:
-        if preset_mode in ('NVENC_HQ', 'NVENC_FAST'):
-            nv_preset = 'p6' if preset_mode == 'NVENC_HQ' else 'p3'
-            cmd = [
-                ffmpeg_bin, '-y', '-hide_banner',
-                '-progress', 'pipe:1'
-            ] + common_args + vf_args + [
-                '-c:v', 'h264_nvenc',
-                '-b:v', f'{v_kbps}k',
-                '-maxrate', f'{int(v_kbps * 1.25)}k',
-                '-bufsize', f'{int(v_kbps * 2.0)}k',
-                '-preset', nv_preset,
-                '-tune', 'hq',
-                '-rc:v', 'vbr',
-                '-multipass', 'fullres',
-                '-pix_fmt', 'yuv420p',
-                '-c:a', 'aac',
-                '-b:a', f'{a_kbps}k',
-                '-movflags', '+faststart',
-                output_path
-            ]
-            _run_ffmpeg_with_progress(cmd, dur_s, 'Kompresja GPU (NVIDIA NVENC)', progress_callback, cancel_token)
-
-        elif preset_mode in ('AMF_HQ', 'AMF_FAST'):
-            quality_mode = 'quality' if preset_mode == 'AMF_HQ' else 'speed'
-            cmd = [
-                ffmpeg_bin, '-y', '-hide_banner',
-                '-progress', 'pipe:1'
-            ] + common_args + vf_args + [
-                '-c:v', 'h264_amf',
-                '-usage', 'transcoding',
-                '-quality', quality_mode,
-                '-rc', 'vbr_peak',
-                '-b:v', f'{v_kbps}k',
-                '-maxrate', f'{int(v_kbps * 1.25)}k',
-                '-bufsize', f'{int(v_kbps * 2.0)}k',
-                '-pix_fmt', 'yuv420p',
-                '-c:a', 'aac',
-                '-b:a', f'{a_kbps}k',
-                '-movflags', '+faststart',
-                output_path
-            ]
-            _run_ffmpeg_with_progress(cmd, dur_s, 'Kompresja GPU (AMD AMF)', progress_callback, cancel_token)
-
-        elif preset_mode == 'CPU_HEVC':
-            # Dedykowany 2-pass x265 przez -x265-params
-            # Pass 1
-            cmd_pass1 = [
-                ffmpeg_bin, '-y', '-hide_banner',
-                '-progress', 'pipe:1'
-            ] + common_args + vf_args + [
-                '-c:v', 'libx265',
-                '-b:v', f'{v_kbps}k',
-                '-preset', 'slow',
-                '-x265-params', f'pass=1:stats={stats_file_hevc}',
-                '-an',
-                '-f', 'null',
-                '-'
-            ]
-            _run_ffmpeg_with_progress(cmd_pass1, dur_s, 'Analiza HEVC (Przebieg 1/2)', progress_callback, cancel_token, stage_weight=0.35, stage_offset=0.0)
-
+        while attempt <= max_attempts:
             if cancel_token and cancel_token.cancelled:
-                raise EncodingError('Anulowano przez uzytkownika.')
+                raise EncodingError('Operacja anulowana przez użytkownika.')
 
-            # Pass 2
-            cmd_pass2 = [
-                ffmpeg_bin, '-y', '-hide_banner',
-                '-progress', 'pipe:1'
-            ] + common_args + vf_args + [
-                '-c:v', 'libx265',
-                '-b:v', f'{v_kbps}k',
-                '-preset', 'slow',
-                '-x265-params', f'pass=2:stats={stats_file_hevc}',
-                '-pix_fmt', 'yuv420p',
-                '-c:a', 'aac',
-                '-b:a', f'{a_kbps}k',
-                '-movflags', '+faststart',
-                output_path
-            ]
-            _run_ffmpeg_with_progress(cmd_pass2, dur_s, 'Finalna kompresja HEVC (Przebieg 2/2)', progress_callback, cancel_token, stage_weight=0.65, stage_offset=35.0)
+            is_retry = (attempt > 1)
+            if is_retry:
+                stage_prefix = f"Korekta rozmiaru (próba {attempt}/{max_attempts}) - {encoder_name}"
+            else:
+                hw_desc = f"NVIDIA NVENC {actual_codec.value.upper()}" if 'nvenc' in encoder_name else (
+                    f"AMD AMF {actual_codec.value.upper()}" if 'amf' in encoder_name else f"CPU {actual_codec.value.upper()}"
+                )
+                stage_prefix = f"Kompresja {hw_desc}"
 
-        else:
-            # CPU H.264 2-pass
-            cpu_preset = 'veryfast' if preset_mode == 'CPU_FAST' else 'slow'
+            # Czy kodowanie CPU w 2 przebiegach?
+            is_cpu_2pass = ('x264' in encoder_name or 'x265' in encoder_name) and speed == 'hq'
 
-            # Pass 1
-            cmd_pass1 = [
-                ffmpeg_bin, '-y', '-hide_banner',
-                '-progress', 'pipe:1'
-            ] + common_args + vf_args + [
-                '-c:v', 'libx264',
-                '-b:v', f'{v_kbps}k',
-                '-preset', cpu_preset,
-                '-pass', '1',
-                '-passlogfile', stats_file,
-                '-an',
-                '-f', 'null',
-                '-'
-            ]
-            _run_ffmpeg_with_progress(cmd_pass1, dur_s, 'Analiza H.264 (Przebieg 1/2)', progress_callback, cancel_token, stage_weight=0.35, stage_offset=0.0)
-
-            if cancel_token and cancel_token.cancelled:
-                raise EncodingError('Anulowano przez uzytkownika.')
-
-            # Pass 2
-            cmd_pass2 = [
-                ffmpeg_bin, '-y', '-hide_banner',
-                '-progress', 'pipe:1'
-            ] + common_args + vf_args + [
-                '-c:v', 'libx264',
-                '-b:v', f'{v_kbps}k',
-                '-maxrate', f'{int(v_kbps * 1.3)}k',
-                '-bufsize', f'{int(v_kbps * 2.0)}k',
-                '-preset', cpu_preset,
-                '-pass', '2',
-                '-passlogfile', stats_file,
-                '-pix_fmt', 'yuv420p',
-                '-c:a', 'aac',
-                '-b:a', f'{a_kbps}k',
-                '-movflags', '+faststart',
-                output_path
-            ]
-            _run_ffmpeg_with_progress(cmd_pass2, dur_s, 'Finalna kompresja H.264 (Przebieg 2/2)', progress_callback, cancel_token, stage_weight=0.65, stage_offset=35.0)
-
-        # Weryfikacja rozmiaru pliku (Retry loop w razie przekroczenia)
-        if os.path.exists(output_path):
-            actual_size = os.path.getsize(output_path)
-            max_allowed = plan['target_bytes']
-            
-            if actual_size > max_allowed:
-                corrected_kbps = int(v_kbps * (max_allowed / actual_size) * 0.94)
-                corrected_kbps = max(corrected_kbps, 40)
-                
-                cmd_retry = [
+            if is_cpu_2pass:
+                # Pass 1
+                pass1_video_args = build_encoder_video_args(encoder_name, current_vkbps, speed=speed, pass_num=1, stats_file=stats_file, is_retry=is_retry)
+                cmd_pass1 = [
                     ffmpeg_bin, '-y', '-hide_banner',
                     '-progress', 'pipe:1'
-                ] + common_args + vf_args + [
-                    '-c:v', 'libx264',
-                    '-b:v', f'{corrected_kbps}k',
-                    '-preset', 'veryfast',
-                    '-pix_fmt', 'yuv420p',
-                    '-c:a', 'aac',
-                    '-b:a', f'{a_kbps}k',
-                    '-movflags', '+faststart',
-                    output_path
-                ]
-                _run_ffmpeg_with_progress(cmd_retry, dur_s, 'Korekta rozmiaru...', progress_callback, cancel_token)
+                ] + common_args + vf_args + pass1_video_args + ['-an', '-f', 'null', '-']
                 
-                # Ostateczna weryfikacja po probie korekty
-                final_size = os.path.getsize(output_path)
-                if final_size > max_allowed:
+                _run_ffmpeg_with_progress(
+                    cmd_pass1, dur_s,
+                    f"{stage_prefix} [Przebieg 1/2]",
+                    progress_callback, cancel_token,
+                    stage_weight=0.35, stage_offset=0.0
+                )
+
+                if cancel_token and cancel_token.cancelled:
+                    raise EncodingError('Operacja anulowana przez użytkownika.')
+
+                # Pass 2
+                pass2_video_args = build_encoder_video_args(encoder_name, current_vkbps, speed=speed, pass_num=2, stats_file=stats_file, is_retry=is_retry)
+                cmd_pass2 = [
+                    ffmpeg_bin, '-y', '-hide_banner',
+                    '-progress', 'pipe:1'
+                ] + common_args + vf_args + pass2_video_args + audio_args + [
+                    '-movflags', '+faststart',
+                    temp_output
+                ]
+                _run_ffmpeg_with_progress(
+                    cmd_pass2, dur_s,
+                    f"{stage_prefix} [Przebieg 2/2]",
+                    progress_callback, cancel_token,
+                    stage_weight=0.65, stage_offset=35.0
+                )
+            else:
+                # 1 przebieg (NVENC / AMF / SVT-AV1 / Fast CPU)
+                single_video_args = build_encoder_video_args(encoder_name, current_vkbps, speed=speed, pass_num=0, is_retry=is_retry)
+                cmd_encode = [
+                    ffmpeg_bin, '-y', '-hide_banner',
+                    '-progress', 'pipe:1'
+                ] + common_args + vf_args + single_video_args + audio_args + [
+                    '-movflags', '+faststart',
+                    temp_output
+                ]
+                _run_ffmpeg_with_progress(
+                    cmd_encode, dur_s,
+                    stage_prefix,
+                    progress_callback, cancel_token,
+                    stage_weight=1.0, stage_offset=0.0
+                )
+
+            # Weryfikacja pliku po zakończeniu kodowania
+            if not os.path.exists(temp_output):
+                raise EncodingError("Błąd kodowania: plik wyjściowy nie został utworzony.")
+
+            actual_size = os.path.getsize(temp_output)
+            if actual_size <= hard_limit_bytes:
+                # Gwarancja spełniona: rzeczywisty rozmiar <= twardego limitu w bajtach!
+                if actual_size < 1000:
+                    raise EncodingError("Błąd kodowania: wygenerowany plik jest uszkodzony lub pusty.")
+                
+                # Bezpieczne przeniesienie na docelową ścieżkę
+                if os.path.exists(output_path):
+                    try: os.remove(output_path)
+                    except Exception: pass
+                shutil.move(temp_output, output_path)
+                return output_path
+            else:
+                # Rozmiar przekroczył limit: ponowienie Z ORYGINALNEGO ŹRÓDŁA z zachowaniem kodeka i filtrów
+                if attempt < max_attempts:
+                    ratio = hard_limit_bytes / float(actual_size)
+                    safety = 0.98 if attempt == 1 else 0.96
+                    current_vkbps = max(int(current_vkbps * ratio * safety), 25)
+                    try: os.remove(temp_output)
+                    except Exception: pass
+                    attempt += 1
+                else:
+                    try: os.remove(temp_output)
+                    except Exception: pass
                     raise EncodingError(
-                        f'Plik wyjsciowy ({final_size / 1000000:.2f} MB) przekracza dopuszczalny limit {target_mb} MB '
-                        f'(maksimum: {max_allowed / 1000000:.2f} MB) pomimo proby korekty.'
+                        f"Plik wyjściowy ({actual_size / 1_000_000:.2f} MB) przekracza dopuszczalny limit {target_mb:.2f} MB "
+                        f"(maksimum: {hard_limit_bytes / 1_000_000:.2f} MB) po {max_attempts} próbach z kodekiem {actual_codec.value.upper()}. "
+                        f"Zalecane: skróć klip o kilka sekund lub wybierz wyższy limit (np. 50 MB)."
                     )
 
         return output_path
 
     finally:
-        for f in os.listdir(base_dir):
-            if f'ffmpeg2pass_{unique_id}' in f:
-                try: os.remove(os.path.join(base_dir, f))
-                except Exception: pass
+        # Sprzątanie plików tymczasowych
+        if temp_output and os.path.exists(temp_output):
+            try: os.remove(temp_output)
+            except Exception: pass
+
+        for d in (temp_dir, get_base_dir()):
+            try:
+                for f in os.listdir(d):
+                    if unique_tag in f:
+                        try: os.remove(os.path.join(d, f))
+                        except Exception: pass
+            except Exception:
+                pass
 
 def create_quality_preview(
     input_path: str,
     center_s: float,
     plan: dict,
-    preset_mode: str,
+    preset_mode: str = 'NVENC_HQ',
+    codec: Optional[VideoCodec] = None,
+    speed: str = 'hq',
     sample_dur_s: float = 6.0,
     progress_callback: Optional[Callable[[ProgressUpdate], None]] = None,
     cancel_token: Optional[CancellationToken] = None
 ) -> str:
     """
-    Tworzy krótki (5-8s) wycinek wideo w folderze temp z identycznymi parametrami jakości planu.
+    Tworzy krótki wycinek wideo (5-6s) w folderze temp z DOKŁADNIE IDENTYCZNYMI parametrami jakości,
+    kodekiem, presetem i filtrami, jakie zostaną użyte w pełnym eksporcie.
     """
     if not input_path or not os.path.exists(input_path):
         raise EncodingError("Brak pliku źródłowego do utworzenia próbki jakości.")
@@ -1007,10 +1391,22 @@ def create_quality_preview(
     end_s = start_s + sample_dur_s
     dur_s = sample_dur_s
     
-    sample_output = os.path.join(temp_dir, f"CutGut_sample_{int(time.time()*1000)}.mp4")
+    unique_tag = f"{int(time.time() * 1000)}_{os.getpid()}"
+    sample_output = os.path.join(temp_dir, f"CutGut_sample_{unique_tag}.mp4")
     
+    if codec is None:
+        parsed_codec, parsed_speed, prefer_hw = parse_preset_mode(preset_mode)
+        codec = parsed_codec
+        speed = parsed_speed
+    else:
+        prefer_hw = (speed in ('hq', 'fast')) and ('CPU' not in preset_mode.upper())
+
+    resolved = resolve_encoder(codec, speed, prefer_hardware=prefer_hw)
+    encoder_name = resolved.encoder_name
+
     v_kbps = plan['video_kbps']
     a_kbps = plan['audio_kbps']
+    has_audio = plan.get('has_audio', True)
     vf_filter = plan.get('filter_str')
     
     common_args = ['-ss', f"{start_s:.2f}", '-to', f"{end_s:.2f}", '-i', input_path]
@@ -1029,57 +1425,19 @@ def create_quality_preview(
         if res.returncode == 0 and os.path.exists(sample_output):
             return sample_output
 
-    if preset_mode in ('NVENC_HQ', 'NVENC_FAST') and check_nvenc_support():
-        preset_val = 'p3' if preset_mode == 'NVENC_FAST' else 'p6'
-        cmd = [
-            ffmpeg_bin, '-y', '-hide_banner',
-            '-progress', 'pipe:1'
-        ] + common_args + vf_args + [
-            '-c:v', 'h264_nvenc',
-            '-preset', preset_val,
-            '-b:v', f"{v_kbps}k",
-            '-maxrate', f"{int(v_kbps * 1.25)}k",
-            '-bufsize', f"{int(v_kbps * 2.0)}k",
-            '-tune', 'hq',
-            '-pix_fmt', 'yuv420p',
-            '-c:a', 'aac',
-            '-b:a', f"{a_kbps}k",
-            '-movflags', '+faststart',
-            sample_output
-        ]
-    elif preset_mode in ('AMF_HQ', 'AMF_FAST') and check_amf_support():
-        quality_mode = 'quality' if preset_mode == 'AMF_HQ' else 'speed'
-        cmd = [
-            ffmpeg_bin, '-y', '-hide_banner',
-            '-progress', 'pipe:1'
-        ] + common_args + vf_args + [
-            '-c:v', 'h264_amf',
-            '-quality', quality_mode,
-            '-b:v', f"{v_kbps}k",
-            '-maxrate', f"{int(v_kbps * 1.25)}k",
-            '-bufsize', f"{int(v_kbps * 2.0)}k",
-            '-pix_fmt', 'yuv420p',
-            '-c:a', 'aac',
-            '-b:a', f"{a_kbps}k",
-            '-movflags', '+faststart',
-            sample_output
-        ]
-    else:
-        cmd = [
-            ffmpeg_bin, '-y', '-hide_banner',
-            '-progress', 'pipe:1'
-        ] + common_args + vf_args + [
-            '-c:v', 'libx264',
-            '-preset', 'veryfast',
-            '-b:v', f"{v_kbps}k",
-            '-pix_fmt', 'yuv420p',
-            '-c:a', 'aac',
-            '-b:a', f"{a_kbps}k",
-            '-movflags', '+faststart',
-            sample_output
-        ]
+    # Użycie dokładnie tej samej funkcji budującej argumenty co w eksporcie
+    video_args = build_encoder_video_args(encoder_name, v_kbps, speed=speed, pass_num=0)
+    audio_args = build_audio_stream_args(has_audio, a_kbps)
 
-    _run_ffmpeg_with_progress(cmd, dur_s, 'Tworzenie próbki jakości', progress_callback, cancel_token)
+    cmd = [
+        ffmpeg_bin, '-y', '-hide_banner',
+        '-progress', 'pipe:1'
+    ] + common_args + vf_args + video_args + audio_args + [
+        '-movflags', '+faststart',
+        sample_output
+    ]
+
+    _run_ffmpeg_with_progress(cmd, dur_s, f'Generowanie próbki jakości ({encoder_name})', progress_callback, cancel_token)
     if os.path.exists(sample_output):
         return sample_output
     raise EncodingError("Nie udało się wygenerować próbki jakości.")
@@ -1130,7 +1488,7 @@ def _run_ffmpeg_with_progress(
         while True:
             if cancel_token and cancel_token.cancelled:
                 proc.terminate()
-                raise EncodingError('Operacja anulowana przez uzytkownika.')
+                raise EncodingError('Operacja anulowana przez użytkownika.')
 
             line = proc.stdout.readline()
             if not line and proc.poll() is not None:
@@ -1181,7 +1539,7 @@ def _run_ffmpeg_with_progress(
             err_msg = "".join(stderr_lines)
             if cancel_token and cancel_token.cancelled:
                 raise EncodingError('Operacja anulowana.')
-            raise EncodingError(f'Blad FFmpeg (kod {ret}): {err_msg[-300:]}')
+            raise EncodingError(f'Błąd FFmpeg (kod {ret}): {err_msg[-300:]}')
 
     finally:
         if cancel_token and cancel_token.current_process == proc:
