@@ -11,6 +11,40 @@ use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
 use crate::process::Process;
 
+#[cfg(windows)]
+#[link(name = "winmm")]
+unsafe extern "system" {
+    fn timeBeginPeriod(period: u32) -> u32;
+    fn timeEndPeriod(period: u32) -> u32;
+}
+
+/// Switches the system timer to 1 ms for as long as it is alive.
+///
+/// Frames are paced with `park_timeout`, and Windows rounds those waits up to the
+/// current timer tick — 15.6 ms by default, which is more than a whole frame at
+/// 60 fps. Without this the preview judders no matter how fast the decoder is.
+/// The resolution is restored when the guard is dropped.
+pub struct TimerResolution(());
+
+impl TimerResolution {
+    pub fn raise() -> Self {
+        #[cfg(windows)]
+        unsafe {
+            timeBeginPeriod(1);
+        }
+        Self(())
+    }
+}
+
+impl Drop for TimerResolution {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        unsafe {
+            timeEndPeriod(1);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PlaybackRate {
     Tenth,

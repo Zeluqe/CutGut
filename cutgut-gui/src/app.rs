@@ -24,6 +24,8 @@ use crate::theme::{self, Palette};
 use crate::widgets::{self, BtnKind, Volume};
 
 const LIMIT_VALUES: [f64; 5] = [10.0, 20.0, 50.0, 500.0, 0.0];
+/// Quiet period before a settings change is written to disk.
+const SETTINGS_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 const FORMATS: [&str; 5] = ["mp4", "mkv", "m4a", "opus", "mp3"];
 
 struct VideoState {
@@ -128,6 +130,10 @@ pub struct CutGutApp {
     logo: TextureHandle,
     background: theme::Background,
     settings: Settings,
+    /// Set when the settings file needs rewriting; the write is deferred so that
+    /// dragging a slider does not rewrite `settings.ini` on every frame.
+    settings_dirty: bool,
+    settings_changed_at: Option<Instant>,
 
     video: Option<VideoState>,
     position: f64,
@@ -259,6 +265,8 @@ impl CutGutApp {
             gallery,
             toast: None,
             settings,
+            settings_dirty: false,
+            settings_changed_at: None,
             screenshot_path: None,
             screenshot_at: Instant::now(),
             screenshot_requested: false,
@@ -559,6 +567,34 @@ impl CutGutApp {
         }
     }
 
+    /// Marks the settings file as stale. Writing is deferred: a slider drag
+    /// changes the value on every frame, and an atomic rewrite per frame would
+    /// hammer the disk for nothing.
+    fn queue_settings_save(&mut self) {
+        self.settings_dirty = true;
+        self.settings_changed_at = Some(Instant::now());
+    }
+
+    /// Writes the deferred settings once the user stopped tweaking, or straight
+    /// away when the window is closing.
+    fn flush_settings(&mut self, ctx: &egui::Context) {
+        if !self.settings_dirty {
+            return;
+        }
+        let closing = ctx.input(|input| input.viewport().close_requested());
+        let waited = self
+            .settings_changed_at
+            .map(|changed| changed.elapsed())
+            .unwrap_or_default();
+        if closing || waited >= SETTINGS_SAVE_DELAY {
+            self.settings.save();
+            self.settings_dirty = false;
+            self.settings_changed_at = None;
+        } else {
+            ctx.request_repaint_after(SETTINGS_SAVE_DELAY - waited);
+        }
+    }
+
     /// Volume picked by the user in the editor or the gallery becomes the shared
     /// default for every clip (and survives restarts).
     fn save_volume(&mut self, percent: f32) {
@@ -570,7 +606,7 @@ impl CutGutApp {
         self.volume.set_percent(percent);
         self.player.set_volume(percent);
         self.gallery.set_volume(percent);
-        self.settings.save();
+        self.queue_settings_save();
     }
 
     fn start_playback(&mut self, mode: Playback, start: f64, end: f64) {
@@ -1054,6 +1090,7 @@ impl eframe::App for CutGutApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.flush_settings(ctx);
         self.poll_theme(ctx);
         self.poll_plan();
         self.poll_encoding();
@@ -1258,7 +1295,7 @@ impl CutGutApp {
                         }
                         if widgets::language_picker(ui, &mut self.lang) {
                             self.settings.lang = self.lang;
-                            self.settings.save();
+                            self.queue_settings_save();
                             cutgut::i18n::set_lang(self.lang.code());
                             self.request_plan();
                         }
@@ -1346,7 +1383,7 @@ impl CutGutApp {
             self.settings.dark_theme,
             !self.settings.background_theme.is_empty(),
         );
-        self.settings.save();
+        self.queue_settings_save();
         ctx.request_repaint();
     }
 
@@ -2088,7 +2125,7 @@ impl CutGutApp {
             }
 
             if changed {
-                self.settings.save();
+                self.queue_settings_save();
                 self.request_plan();
             }
         });
@@ -2702,7 +2739,7 @@ impl CutGutApp {
             if glass != had_glass {
                 theme::configure(ctx, self.settings.dark_theme, glass);
             }
-            self.settings.save();
+            self.queue_settings_save();
             if self.lang != lang || self.plan_error.is_some() {
                 self.request_plan();
             }

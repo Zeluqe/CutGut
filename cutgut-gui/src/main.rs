@@ -29,6 +29,9 @@ pub(crate) fn app_icon() -> eframe::egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    // Frame pacing and `waveOut` both round their waits to the system timer
+    // tick; at the Windows default (15.6 ms) that is a whole frame of judder.
+    let _timer = player::TimerResolution::raise();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 860.0])

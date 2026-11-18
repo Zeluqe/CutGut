@@ -870,7 +870,12 @@ impl Background {
             self.built_in_loop = None;
         }
         let mut mix = 0.0;
-        if ctx.input(|input| input.viewport().minimized.unwrap_or(false)) {
+        // Nothing is watching while the window is minimized or in the background,
+        // yet the animated background would keep decoding frames and repainting
+        // at full speed. Stopping the loop lets the app go idle instead.
+        let inactive =
+            ctx.input(|input| input.viewport().minimized.unwrap_or(false) || !input.focused);
+        if inactive {
             self.stop_motion();
         } else if let Some((path, _)) = &self.motion_file {
             let interpolate = self.built_in_loop.is_some();

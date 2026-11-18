@@ -2,9 +2,10 @@
 //! frosted-style preview modal with inline playback and file actions.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -112,6 +113,14 @@ struct ScanUpdate {
 
 type GameCache = BTreeMap<PathBuf, (u64, u64, Option<String>)>;
 
+/// How many thumbnail textures may live on the GPU at once.
+///
+/// Textures are a few hundred kilobytes each, so scrolling a long gallery used to
+/// keep every thumbnail it ever showed resident (~1 GB of VRAM after a few
+/// thousand clips). Dropped thumbnails come back from the on-disk JPG cache in a
+/// frame or two, which is why the budget can be this small.
+const TEXTURE_BUDGET: usize = 200;
+
 /// Probed durations keyed by path, with the (mtime, size) they were probed at.
 type DurationCache = BTreeMap<PathBuf, (u64, u64, f64)>;
 
@@ -136,6 +145,8 @@ pub struct Gallery {
     scroll_pending: f32,
     reset_scroll: bool,
     textures: HashMap<String, TextureHandle>,
+    /// Insertion order of `textures`, oldest first, used to pick eviction victims.
+    texture_order: VecDeque<String>,
     thumb_requests: mpsc::Sender<Clip>,
     thumb_results: Receiver<ThumbMsg>,
     thumb_pending: HashSet<(PathBuf, u64, u64)>,
@@ -153,6 +164,10 @@ pub struct Gallery {
     duration_cache_dirty: bool,
     scanned: bool,
     scan: Option<Receiver<ScanUpdate>>,
+    /// Set when a scan is superseded (folder change, refresh, window closing) so
+    /// its worker threads stop spawning ffprobe processes for a folder nobody is
+    /// looking at any more.
+    scan_cancel: Arc<AtomicBool>,
     ctx: egui::Context,
     open_on_scan: bool,
     play_on_probe: bool,
@@ -222,6 +237,7 @@ impl Gallery {
             scroll_pending: 0.0,
             reset_scroll: false,
             textures: HashMap::new(),
+            texture_order: VecDeque::new(),
             thumb_requests,
             thumb_results,
             thumb_pending: HashSet::new(),
@@ -237,6 +253,7 @@ impl Gallery {
             duration_cache_dirty: false,
             scanned: false,
             scan: None,
+            scan_cancel: Arc::new(AtomicBool::new(false)),
             ctx: ctx.clone(),
             open_on_scan: false,
             play_on_probe: false,
@@ -568,6 +585,11 @@ impl Gallery {
     }
 
     fn start_scan(&mut self) {
+        // Stop the previous scan: its threads would otherwise keep probing files
+        // of the folder the user already left.
+        self.scan_cancel.store(true, Ordering::Relaxed);
+        self.scan_cancel = Arc::new(AtomicBool::new(false));
+        let cancel = Arc::clone(&self.scan_cancel);
         let dir = self.dir.clone();
         let output_dir = self.output_dir.clone();
         let export_games = self.library.export_games.clone();
@@ -581,12 +603,13 @@ impl Gallery {
                 &output_dir,
                 &export_games,
                 &cache_dir,
+                &cancel,
                 |result, finished| {
                     let delivered = tx.send(ScanUpdate { result, finished }).is_ok();
                     if delivered {
                         ctx.request_repaint();
                     }
-                    delivered
+                    delivered && !cancel.load(Ordering::Relaxed)
                 },
             );
         });
@@ -759,10 +782,34 @@ impl Gallery {
                 .insert(path.clone(), (clip.mtime, clip.size));
             if let Some(image) = image {
                 let texture = ctx.load_texture(&path, image, egui::TextureOptions::LINEAR);
-                self.textures.insert(path, texture);
+                self.textures.insert(path.clone(), texture);
+                self.texture_order.push_back(path);
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Keeps the GPU texture set bounded while never dropping a thumbnail that is
+    /// on screen this frame. Evicted entries forget their version too, so the
+    /// card asks for the thumbnail again and it is reloaded from the JPG cache.
+    fn trim_textures(&mut self, visible: &[String]) {
+        let visible: HashSet<&str> = visible.iter().map(String::as_str).collect();
+        let excess = self.textures.len().saturating_sub(TEXTURE_BUDGET);
+        let mut evicted = 0;
+        let mut kept = VecDeque::with_capacity(self.texture_order.len());
+        for key in std::mem::take(&mut self.texture_order) {
+            if !self.textures.contains_key(&key) {
+                continue;
+            }
+            if evicted < excess && !visible.contains(key.as_str()) {
+                self.textures.remove(&key);
+                self.thumb_versions.remove(&key);
+                evicted += 1;
+            } else {
+                kept.push_back(key);
+            }
+        }
+        self.texture_order = kept;
     }
 
     fn poll_player(&mut self, ctx: &egui::Context) {
@@ -937,6 +984,8 @@ impl Gallery {
         let mut dismiss_highlight = false;
         let mut visible_without_thumbnail = Vec::new();
         let mut visible_without_duration = Vec::new();
+        // Keys of the thumbnails painted this frame; they must survive eviction.
+        let mut visible_textures: Vec<String> = Vec::new();
         let grid_rect = ui.available_rect_before_wrap();
         let can_wheel = !scroll_locked
             && !self.has_modal()
@@ -1108,6 +1157,7 @@ impl Gallery {
                                 {
                                     visible_without_duration.push(clip.clone());
                                 }
+                                visible_textures.push(clip.path.to_string_lossy().into_owned());
                                 let (action, dismiss) = row_ui
                                     .push_id(&clip.path, |ui| {
                                         self.card(ui, clip, card_width, card_height, lang)
@@ -1144,6 +1194,7 @@ impl Gallery {
                 let _ = self.duration_requests.send(clip);
             }
         }
+        self.trim_textures(&visible_textures);
 
         let offset = scroll_output.state.offset.y;
         let height = scroll_output.inner_rect.height();
@@ -2528,6 +2579,12 @@ impl Gallery {
         }
         if let Some(texture) = self.textures.remove(&old_key) {
             self.textures.insert(new_key.clone(), texture);
+            // Keep the eviction order pointing at the texture under its new name.
+            if let Some(entry) = self.texture_order.iter_mut().find(|key| **key == old_key) {
+                *entry = new_key.clone();
+            } else {
+                self.texture_order.push_back(new_key.clone());
+            }
         }
         if let Some(duration) = self.durations.remove(&old_key) {
             self.durations.insert(new_key.clone(), duration);
@@ -2729,14 +2786,26 @@ fn recording_datetime(clip: &Clip) -> Option<chrono::NaiveDateTime> {
     }
 }
 
+impl Drop for Gallery {
+    fn drop(&mut self) {
+        // Closing the window must stop the scan workers instead of letting them
+        // finish probing a gallery nobody will see.
+        self.scan_cancel.store(true, Ordering::Relaxed);
+    }
+}
+
 fn scan_gallery(
     root: &Path,
     output: &Path,
     export_games: &BTreeMap<PathBuf, String>,
     cache_dir: &Path,
+    cancel: &AtomicBool,
     mut publish: impl FnMut(GalleryScan, bool) -> bool,
 ) {
     let groups = media::scan_gallery_media(root);
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
     let exports = if output.as_os_str().is_empty() {
         Vec::new()
     } else {
@@ -2779,6 +2848,9 @@ fn scan_gallery(
             let missing = &missing;
             scope.spawn(move || {
                 for clip in missing.iter().skip(i).step_by(workers) {
+                    if cancel.load(Ordering::Relaxed) {
+                        break;
+                    }
                     if let Ok(game) = media::probe_cutgut_game(&clip.path) {
                         if tx
                             .send((clip.path.clone(), (clip.mtime, clip.size, game)))
@@ -2794,6 +2866,10 @@ fn scan_gallery(
         found.extend(rx);
     });
     cache.extend(found);
+    // A superseded scan must not write its (now irrelevant) cache file.
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
     cache.retain(|path, _| {
         exports
             .iter()
@@ -3220,6 +3296,7 @@ mod tests {
                 &output,
                 &BTreeMap::new(),
                 &cache,
+                &AtomicBool::new(false),
                 |(result, _), finished| {
                     groups = result;
                     updates.push(finished);
@@ -3230,6 +3307,68 @@ mod tests {
         assert_eq!(updates, [false, true, true]);
         let valorant = groups.iter().find(|(game, _)| game == "Valorant").unwrap();
         assert_eq!(valorant.1.len(), 2);
+    }
+
+    #[test]
+    fn texture_budget_evicts_unused_thumbnails_but_keeps_visible_ones() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::new(root.path().to_string_lossy().into_owned(), ctx.clone());
+        let mut keys = Vec::new();
+        for index in 0..TEXTURE_BUDGET + 40 {
+            let key = format!("clip-{index}.mp4");
+            gallery.textures.insert(
+                key.clone(),
+                ctx.load_texture(
+                    key.clone(),
+                    egui::ColorImage::filled([1, 1], Color32::WHITE),
+                    egui::TextureOptions::LINEAR,
+                ),
+            );
+            gallery.thumb_versions.insert(key.clone(), (0, 0));
+            gallery.texture_order.push_back(key.clone());
+            keys.push(key);
+        }
+
+        let visible = vec![keys[0].clone()];
+        gallery.trim_textures(&visible);
+        assert_eq!(gallery.textures.len(), TEXTURE_BUDGET);
+        assert!(
+            gallery.textures.contains_key(&keys[0]),
+            "a thumbnail on screen must never be evicted"
+        );
+        assert!(
+            !gallery.textures.contains_key(&keys[1]),
+            "the oldest unused thumbnail should be released"
+        );
+        assert!(
+            !gallery.thumb_versions.contains_key(&keys[1]),
+            "an evicted texture must be requestable again"
+        );
+        assert_eq!(gallery.texture_order.len(), gallery.textures.len());
+
+        gallery.trim_textures(&visible);
+        assert_eq!(gallery.textures.len(), TEXTURE_BUDGET);
+    }
+
+    #[test]
+    fn a_cancelled_scan_publishes_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("clip.mp4"), []).unwrap();
+        let cancelled = AtomicBool::new(true);
+        let mut published = 0;
+        scan_gallery(
+            root.path(),
+            &PathBuf::new(),
+            &BTreeMap::new(),
+            root.path(),
+            &cancelled,
+            |_, _| {
+                published += 1;
+                true
+            },
+        );
+        assert_eq!(published, 0, "a superseded scan must stay silent");
     }
 
     #[test]
