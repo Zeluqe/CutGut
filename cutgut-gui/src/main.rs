@@ -1,0 +1,46 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+#[cfg(windows)]
+mod audio;
+mod background_loops;
+mod background_motion;
+mod drag_out;
+mod filmstrip;
+mod gallery;
+mod game_icons;
+mod i18n;
+mod icons;
+mod library;
+mod player;
+mod process;
+mod settings;
+mod steam_icons;
+mod still_preview;
+mod swirl;
+mod theme;
+mod widgets;
+
+use app::CutGutApp;
+
+pub(crate) fn app_icon() -> eframe::egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/cutgut.png"))
+        .expect("embedded CutGut icon must be a valid PNG")
+}
+
+fn main() -> eframe::Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1240.0, 860.0])
+            .with_min_inner_size([900.0, 620.0])
+            .with_icon(app_icon())
+            .with_title("CutGut"),
+        ..Default::default()
+    };
+
+    eframe::run_native(
+        "CutGut",
+        options,
+        Box::new(|cc| Ok(Box::new(CutGutApp::new(cc)))),
+    )
+}

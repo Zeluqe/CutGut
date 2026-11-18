@@ -1,0 +1,3440 @@
+//! Gallery view: chips for games, compact thumbnail cards, and a large
+//! frosted-style preview modal with inline playback and file actions.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use chrono::TimeZone;
+use cutgut::ffmpeg;
+use cutgut::media::{self, Clip};
+use cutgut::plan::VideoInfo;
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, Sense,
+    Stroke, TextureHandle, Vec2,
+};
+
+use crate::game_icons::{self, GameIcons};
+use crate::i18n::{t, Lang};
+use crate::icons::{self, Icon};
+use crate::library::Library;
+use crate::player::{self, PlaybackRate, Player, PreviewSize};
+use crate::still_preview::StillPreview;
+use crate::theme::{self, Palette};
+use crate::widgets::{self, BtnKind, Volume};
+
+#[derive(Default, PartialEq, Eq)]
+enum Filter {
+    #[default]
+    All,
+    Favorites,
+    Imported,
+    Output,
+    Group(String),
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum SortBy {
+    #[default]
+    Date,
+    Name,
+    FileType,
+    Size,
+    Duration,
+}
+
+impl SortBy {
+    const ALL: [Self; 5] = [
+        Self::Date,
+        Self::Name,
+        Self::FileType,
+        Self::Size,
+        Self::Duration,
+    ];
+
+    fn label(self, lang: Lang) -> &'static str {
+        match (self, lang) {
+            (Self::Date, Lang::Pl) => "Data",
+            (Self::Name, Lang::Pl) => "Nazwa",
+            (Self::FileType, Lang::Pl) => "Typ pliku",
+            (Self::Size, Lang::Pl) => "Rozmiar",
+            (Self::Duration, Lang::Pl) => "Czas trwania",
+            (Self::Date, Lang::En) => "Date",
+            (Self::Name, Lang::En) => "Name",
+            (Self::FileType, Lang::En) => "File type",
+            (Self::Size, Lang::En) => "File size",
+            (Self::Duration, Lang::En) => "Duration",
+        }
+    }
+}
+
+fn sort_clips<K: Ord>(clips: &mut [Clip], descending: bool, key: impl Fn(&Clip) -> Option<K>) {
+    clips.sort_by_cached_key(|clip| {
+        let value = key(clip);
+        let missing = value.is_none();
+        let order = if descending {
+            (None, value.map(std::cmp::Reverse))
+        } else {
+            (value, None)
+        };
+        (missing, order, clip.path.clone())
+    });
+}
+struct ThumbMsg {
+    clip: Clip,
+    image: Option<egui::ColorImage>,
+}
+
+struct DurationMsg {
+    clip: Clip,
+    duration: Option<f64>,
+}
+
+/// What the user did with a gallery card this frame.
+enum CardAction {
+    None,
+    Open,
+    /// Dragged far enough to start an OS drag of the file out of the app.
+    DragOut,
+}
+
+type Groups = Vec<(String, Vec<Clip>)>;
+type GalleryScan = (Groups, HashSet<PathBuf>);
+
+struct ScanUpdate {
+    result: GalleryScan,
+    finished: bool,
+}
+
+type GameCache = BTreeMap<PathBuf, (u64, u64, Option<String>)>;
+
+/// Probed durations keyed by path, with the (mtime, size) they were probed at.
+type DurationCache = BTreeMap<PathBuf, (u64, u64, f64)>;
+
+pub struct Gallery {
+    pub dir: String,
+    output_dir: PathBuf,
+    output_paths: HashSet<PathBuf>,
+    groups: Groups,
+    game_icons: GameIcons,
+    filter: Filter,
+    sort_by: SortBy,
+    descending: bool,
+    sort_dirty: bool,
+    library: Library,
+    imported: Vec<Clip>,
+    notice: Option<String>,
+    backdrop: Option<TextureHandle>,
+    search: String,
+    filters_open: bool,
+    scroll_anchor: f32,
+    scroll_height: f32,
+    scroll_pending: f32,
+    reset_scroll: bool,
+    textures: HashMap<String, TextureHandle>,
+    thumb_requests: mpsc::Sender<Clip>,
+    thumb_results: Receiver<ThumbMsg>,
+    thumb_pending: HashSet<(PathBuf, u64, u64)>,
+    thumb_versions: HashMap<String, (u64, u64)>,
+    thumb_cache_dir: PathBuf,
+    /// Probed durations by path key; a version without a value means probing
+    /// already failed for that exact file (so it is not retried).
+    durations: HashMap<String, f64>,
+    duration_requests: mpsc::Sender<Clip>,
+    duration_results: Receiver<DurationMsg>,
+    duration_pending: HashSet<(PathBuf, u64, u64)>,
+    duration_versions: HashMap<String, (u64, u64)>,
+    duration_cache: DurationCache,
+    duration_cache_file: PathBuf,
+    duration_cache_dirty: bool,
+    scanned: bool,
+    scan: Option<Receiver<ScanUpdate>>,
+    ctx: egui::Context,
+    open_on_scan: bool,
+    play_on_probe: bool,
+    rename: Option<(String, String)>,
+    delete: Option<String>,
+    edit_request: Option<String>,
+    /// Clip to keep highlighted (e.g. just exported) until it is opened.
+    highlight: Option<PathBuf>,
+    /// Scroll position (content y) of the highlighted card, once located.
+    highlight_y: Option<f32>,
+    /// Still need to scroll the grid to the highlighted card.
+    highlight_scroll: bool,
+    selected: Option<Clip>,
+    selected_info: Option<VideoInfo>,
+    player: Player,
+    preview_tex: Option<TextureHandle>,
+    playing: bool,
+    playback_rate: PlaybackRate,
+    preview_press: widgets::PreviewPress,
+    /// Media position (seconds) of the frame that is/should be on screen.
+    position: f64,
+    duration: f64,
+    /// True while the seek bar is being dragged.
+    seeking: bool,
+    /// Resume playback when the current seek finishes.
+    seek_resume: bool,
+    /// Transient play/pause feedback: `true` = paused (||), `false` = playing (>).
+    flash: Option<(bool, Instant)>,
+    probe: Option<Receiver<Result<VideoInfo, String>>>,
+    still: StillPreview,
+    backdrop_rx: Option<Receiver<Option<egui::ColorImage>>>,
+    /// Time the preview modal appeared, used for the smooth zoom-in animation.
+    modal_opened_at: Option<f64>,
+    volume: Volume,
+    /// Volume just changed by the user; the app persists it in the settings file.
+    volume_change: Option<f32>,
+}
+
+impl Gallery {
+    pub fn new(dir: String, ctx: egui::Context) -> Self {
+        let thumb_cache_dir = media::get_temp_dir().join("gallery_cache");
+        let (thumb_requests, thumb_results) = thumbnail_workers(&thumb_cache_dir, &ctx);
+        let (duration_requests, duration_results) = duration_workers(&ctx);
+        let duration_cache_file = thumb_cache_dir.join("durations.json");
+        let duration_cache: DurationCache = std::fs::read(&duration_cache_file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            dir,
+            output_dir: PathBuf::new(),
+            output_paths: Default::default(),
+            groups: Vec::new(),
+            game_icons: GameIcons::new(&ctx),
+            filter: Filter::All,
+            sort_by: SortBy::Date,
+            descending: true,
+            sort_dirty: true,
+            library: Library::load(),
+            imported: Vec::new(),
+            notice: None,
+            backdrop: None,
+            search: String::new(),
+            filters_open: true,
+            scroll_anchor: 0.0,
+            scroll_height: 0.0,
+            scroll_pending: 0.0,
+            reset_scroll: false,
+            textures: HashMap::new(),
+            thumb_requests,
+            thumb_results,
+            thumb_pending: HashSet::new(),
+            thumb_versions: HashMap::new(),
+            thumb_cache_dir,
+            durations: HashMap::new(),
+            duration_requests,
+            duration_results,
+            duration_pending: HashSet::new(),
+            duration_versions: HashMap::new(),
+            duration_cache,
+            duration_cache_file,
+            duration_cache_dirty: false,
+            scanned: false,
+            scan: None,
+            ctx: ctx.clone(),
+            open_on_scan: false,
+            play_on_probe: false,
+            rename: None,
+            delete: None,
+            edit_request: None,
+            highlight: None,
+            highlight_y: None,
+            highlight_scroll: false,
+            selected: None,
+            selected_info: None,
+            player: Player::new(ctx.clone()),
+            preview_tex: None,
+            playing: false,
+            playback_rate: PlaybackRate::default(),
+            preview_press: widgets::PreviewPress::default(),
+            position: 0.0,
+            duration: 0.0,
+            seeking: false,
+            seek_resume: false,
+            flash: None,
+            probe: None,
+            still: StillPreview::new(ctx),
+            backdrop_rx: None,
+            modal_opened_at: None,
+            volume: Volume::default(),
+            volume_change: None,
+        }
+    }
+
+    /// Applies the persisted preview volume (0–100) to this gallery.
+    pub fn set_volume(&mut self, percent: f32) {
+        self.volume.set_percent(percent);
+        self.player.set_volume(self.volume.percent());
+    }
+
+    /// Returns a volume the user just picked, so it can be saved.
+    pub fn take_volume_change(&mut self) -> Option<f32> {
+        self.volume_change.take()
+    }
+
+    pub fn set_dir(&mut self, dir: String) {
+        let changed = self.dir != dir;
+        self.dir = dir;
+        if changed || (!self.scanned && self.scan.is_none()) {
+            self.reset_scroll = true;
+            self.reload();
+        }
+    }
+
+    pub fn set_output_dir(&mut self, dir: &str) {
+        let dir = if dir.is_empty() {
+            media::get_default_output_dir()
+        } else {
+            PathBuf::from(dir)
+        };
+        if self.output_dir != dir {
+            self.output_dir = dir;
+            if self.scanned || self.scan.is_some() {
+                self.reload();
+            }
+        }
+    }
+
+    pub fn source_game(&self, path: &Path) -> Option<String> {
+        if let Some(game) = self.library.export_games.get(path) {
+            return Some(game.clone());
+        }
+        if let Some(clip) = self
+            .groups
+            .iter()
+            .flat_map(|(_, clips)| clips)
+            .find(|clip| clip.path == path)
+        {
+            return (clip.group != OUTPUT_GROUP).then(|| clip.group.clone());
+        }
+        if let Some(folder) = path
+            .strip_prefix(&self.dir)
+            .ok()
+            .and_then(Path::parent)
+            .and_then(|relative| relative.iter().next())
+        {
+            return Some(game_icons::game_name(&folder.to_string_lossy()).to_owned());
+        }
+        let stem = path.file_stem()?.to_str()?;
+        dated_name(stem).map(|(name, _)| game_icons::game_name(name).to_owned())
+    }
+
+    pub fn export_finished(&mut self, path: PathBuf, game: Option<String>, lang: Lang) {
+        // Keep the fresh export highlighted until the user opens it, and make
+        // sure the current filter/search cannot hide it.
+        self.highlight = Some(path.clone());
+        self.highlight_y = None;
+        self.highlight_scroll = true;
+        self.filter = Filter::All;
+        self.search.clear();
+        if let Some(game) = game {
+            let mut library = self.library.clone();
+            library.export_games.insert(path, game);
+            if !self.store_library(library.clone(), lang) {
+                self.library = library;
+            }
+        }
+        self.start_scan();
+    }
+
+    pub fn open_first(&mut self) {
+        if self.scan.is_some() {
+            self.open_on_scan = true;
+            return;
+        }
+        let clip = self
+            .groups
+            .first()
+            .and_then(|(_, clips)| clips.first())
+            .or_else(|| self.imported.first())
+            .cloned();
+        if let Some(clip) = clip {
+            self.open_clip(&clip);
+        }
+    }
+
+    pub fn play_selected(&mut self) {
+        if self.scan.is_some() || self.probe.is_some() {
+            self.play_on_probe = true;
+        } else if self.selected_info.is_some() && !self.playing {
+            self.toggle_play();
+        }
+    }
+
+    pub fn take_edit(&mut self) -> Option<String> {
+        self.edit_request.take()
+    }
+
+    pub fn take_notice(&mut self) -> Option<String> {
+        self.notice.take()
+    }
+
+    pub fn import_dialog(&mut self, lang: Lang) {
+        if let Some(paths) = rfd::FileDialog::new()
+            .set_title(t(lang, "import_clips"))
+            .add_filter(t(lang, "media_files"), media::VIDEO_EXTS)
+            .pick_files()
+        {
+            self.import(paths, lang);
+        }
+    }
+
+    pub fn import(&mut self, paths: Vec<PathBuf>, lang: Lang) {
+        let scanned: std::collections::HashSet<_> = self
+            .groups
+            .iter()
+            .flat_map(|(_, clips)| clips.iter().map(|clip| &clip.path))
+            .collect();
+        let mut library = self.library.clone();
+        let mut added = false;
+        for path in paths {
+            if let Some(clip) = Clip::from_video_path(&path, "") {
+                if !scanned.contains(&clip.path) {
+                    added |= library.imported.insert(clip.path);
+                }
+            } else {
+                self.notice = Some(format!(
+                    "{} · {}",
+                    t(lang, "import_problem"),
+                    path.display()
+                ));
+            }
+        }
+        if added && self.store_library(library, lang) {
+            self.filter = Filter::Imported;
+            self.search.clear();
+            self.reset_scroll = true;
+            self.reload();
+        }
+    }
+
+    fn store_library(&mut self, library: Library, lang: Lang) -> bool {
+        if library.save().is_err() {
+            self.notice = Some(t(lang, "library_problem").to_owned());
+            return false;
+        }
+        self.library = library;
+        true
+    }
+
+    fn toggle_favorite(&mut self, path: &Path, lang: Lang) {
+        let mut library = self.library.clone();
+        if !library.favorites.remove(path) {
+            library.favorites.insert(path.to_path_buf());
+        }
+        self.store_library(library, lang);
+    }
+
+    pub fn has_modal(&self) -> bool {
+        self.selected.is_some() || self.rename.is_some() || self.delete.is_some()
+    }
+
+    pub fn stop_all(&mut self) {
+        self.stop_playback();
+    }
+
+    pub fn release_source(&mut self, path: &Path) {
+        if self.selected.as_ref().is_some_and(|clip| clip.path == path) {
+            self.close_modal();
+        }
+    }
+
+    pub fn clip_removed(&mut self, path: &Path, lang: Lang) {
+        if self.highlight.as_deref() == Some(path) {
+            self.highlight = None;
+            self.highlight_y = None;
+            self.highlight_scroll = false;
+        }
+        self.release_source(path);
+        let mut library = self.library.clone();
+        library.replace_path(path, None);
+        if !self.store_library(library.clone(), lang) {
+            self.library = library;
+        }
+        self.start_scan();
+    }
+
+    pub fn close_modal(&mut self) {
+        if self.preview_press.cancel() {
+            self.playback_rate = PlaybackRate::Normal;
+        }
+        self.stop_playback();
+        self.selected = None;
+        self.selected_info = None;
+        self.preview_tex = None;
+        self.backdrop = None;
+        self.rename = None;
+        self.delete = None;
+        self.flash = None;
+        self.probe = None;
+        self.still.clear();
+        self.backdrop_rx = None;
+        self.modal_opened_at = None;
+        self.open_on_scan = false;
+        self.play_on_probe = false;
+    }
+
+    fn stop_playback(&mut self) {
+        self.position = self.current_position();
+        self.player.stop();
+        self.playing = false;
+        self.seeking = false;
+        self.seek_resume = false;
+    }
+
+    /// Position of the frame that is currently on screen.
+    fn current_position(&self) -> f64 {
+        if self.playing {
+            if let Some(position) = self.player.position() {
+                return position.clamp(0.0, self.duration.max(0.0));
+            }
+        }
+        self.position
+    }
+
+    fn start_playback(&mut self, from: f64) {
+        let (Some(clip), Some(info)) = (&self.selected, &self.selected_info) else {
+            return;
+        };
+        self.still.clear();
+        self.player.set_volume(self.volume.percent());
+        if media::is_gallery_audio(&clip.path) {
+            self.player.start_audio(
+                &clip.path.to_string_lossy(),
+                from,
+                self.duration,
+                self.playback_rate,
+            );
+        } else {
+            self.player.start(
+                &clip.path.to_string_lossy(),
+                info,
+                from,
+                self.duration,
+                self.playback_rate,
+            );
+        }
+        self.position = from;
+        self.playing = true;
+    }
+
+    fn request_frame(&mut self) {
+        let (Some(clip), Some(info)) = (&self.selected, &self.selected_info) else {
+            return;
+        };
+        if media::is_gallery_audio(&clip.path) {
+            return;
+        }
+        let last_frame = (info.duration - 1.0 / info.fps.max(1.0)).max(0.0);
+        self.still.request(
+            &clip.path.to_string_lossy(),
+            self.position.min(last_frame),
+            PreviewSize::playback(info),
+        );
+    }
+
+    fn poll_probe(&mut self, lang: Lang) {
+        let Some(result) = &self.probe else { return };
+        match result.try_recv() {
+            Ok(Ok(info)) => {
+                self.probe = None;
+                self.duration = info.duration.max(0.01);
+                self.selected_info = Some(info);
+                if std::mem::take(&mut self.play_on_probe) {
+                    self.toggle_play();
+                } else {
+                    self.request_frame();
+                }
+            }
+            Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                self.probe = None;
+                self.notice = Some(t(lang, "media_missing").to_owned());
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    pub fn reload(&mut self) {
+        self.close_modal();
+        self.thumb_versions
+            .retain(|path, _| self.textures.contains_key(path));
+        self.start_scan();
+    }
+
+    fn start_scan(&mut self) {
+        let dir = self.dir.clone();
+        let output_dir = self.output_dir.clone();
+        let export_games = self.library.export_games.clone();
+        let cache_dir = self.thumb_cache_dir.clone();
+        let ctx = self.ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.scan = Some(rx);
+        std::thread::spawn(move || {
+            scan_gallery(
+                Path::new(&dir),
+                &output_dir,
+                &export_games,
+                &cache_dir,
+                |result, finished| {
+                    let delivered = tx.send(ScanUpdate { result, finished }).is_ok();
+                    if delivered {
+                        ctx.request_repaint();
+                    }
+                    delivered
+                },
+            );
+        });
+    }
+
+    fn poll_scan(&mut self) {
+        let Some(scan) = &self.scan else { return };
+        let mut update = match scan.try_recv() {
+            Ok(update) => update,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.scan = None;
+                self.scanned = true;
+                return;
+            }
+        };
+        while let Ok(newer) = scan.try_recv() {
+            update = newer;
+        }
+        if update.finished {
+            self.scan = None;
+        }
+        let (groups, output_paths) = update.result;
+        self.groups = groups;
+        self.sort_dirty = true;
+        self.output_paths = output_paths;
+        self.game_icons.request_steam(
+            self.groups
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .filter(|name| *name != OUTPUT_GROUP),
+        );
+        if let Filter::Group(group) = &self.filter {
+            if update.finished && !self.groups.iter().any(|(name, _)| name == group) {
+                self.filter = Filter::All;
+            }
+        }
+        let scanned: std::collections::HashSet<_> = self
+            .groups
+            .iter()
+            .flat_map(|(_, clips)| clips.iter().map(|clip| &clip.path))
+            .collect();
+        self.imported = self
+            .library
+            .imported
+            .iter()
+            .filter(|path| !scanned.contains(*path))
+            .filter_map(|path| Clip::from_video_path(path, ""))
+            .collect();
+        self.imported
+            .sort_by_key(|clip| std::cmp::Reverse(clip.mtime));
+        self.scanned = true;
+        if update.finished && std::mem::take(&mut self.open_on_scan) {
+            // `open_first`/`open_clip` start playback on their own now.
+            self.open_first();
+        }
+
+        let current: HashMap<_, _> = self
+            .all_clips()
+            .map(|clip| {
+                (
+                    clip.path.to_string_lossy().into_owned(),
+                    (clip.mtime, clip.size),
+                )
+            })
+            .collect();
+        self.textures.retain(|path, _| {
+            current
+                .get(path)
+                .is_some_and(|version| Some(version) == self.thumb_versions.get(path))
+        });
+        self.thumb_versions
+            .retain(|path, version| current.get(path) == Some(version));
+        self.durations.retain(|path, _| {
+            current
+                .get(path)
+                .is_some_and(|version| Some(version) == self.duration_versions.get(path))
+        });
+        self.duration_versions
+            .retain(|path, version| current.get(path) == Some(version));
+        // Drop cache entries for files that are gone or changed, and surface
+        // cached durations for the clips that are still here.
+        let cache_len = self.duration_cache.len();
+        self.duration_cache.retain(|path, (mtime, size, _)| {
+            current.get(&path.to_string_lossy().into_owned()) == Some(&(*mtime, *size))
+        });
+        if self.duration_cache.len() != cache_len {
+            self.duration_cache_dirty = true;
+        }
+        let mut cached = Vec::new();
+        for clip in self.all_clips() {
+            let key = clip.path.to_string_lossy().into_owned();
+            if self.duration_versions.contains_key(&key) {
+                continue;
+            }
+            if let Some((mtime, size, duration)) = self.duration_cache.get(&clip.path) {
+                if (*mtime, *size) == (clip.mtime, clip.size) {
+                    cached.push((key, (*mtime, *size), *duration));
+                }
+            }
+        }
+        for (key, version, duration) in cached {
+            self.duration_versions.insert(key.clone(), version);
+            self.durations.insert(key, duration);
+        }
+    }
+
+    fn poll_durations(&mut self, ctx: &egui::Context) {
+        for _ in 0..24 {
+            let Ok(DurationMsg { clip, duration }) = self.duration_results.try_recv() else {
+                break;
+            };
+            self.duration_pending
+                .remove(&(clip.path.clone(), clip.mtime, clip.size));
+            if !self.all_clips().any(|current| {
+                current.path == clip.path
+                    && current.mtime == clip.mtime
+                    && current.size == clip.size
+            }) {
+                continue;
+            }
+            let key = clip.path.to_string_lossy().into_owned();
+            self.duration_versions
+                .insert(key.clone(), (clip.mtime, clip.size));
+            if let Some(duration) = duration {
+                self.durations.insert(key, duration);
+                self.duration_cache
+                    .insert(clip.path.clone(), (clip.mtime, clip.size, duration));
+                self.duration_cache_dirty = true;
+                self.sort_dirty |= self.sort_by == SortBy::Duration;
+            }
+        }
+        if self.duration_cache_dirty {
+            self.persist_duration_cache();
+            ctx.request_repaint();
+        }
+    }
+
+    fn persist_duration_cache(&mut self) {
+        self.duration_cache_dirty = false;
+        use std::io::Write as _;
+        if std::fs::create_dir_all(&self.thumb_cache_dir).is_err() {
+            return;
+        }
+        if let Ok(mut file) = tempfile::NamedTempFile::new_in(&self.thumb_cache_dir) {
+            if serde_json::to_writer(&mut file, &self.duration_cache).is_ok()
+                && file.flush().is_ok()
+            {
+                let _ = file.persist(&self.duration_cache_file);
+            }
+        }
+    }
+
+    fn poll_thumbnails(&mut self, ctx: &egui::Context) {
+        for _ in 0..24 {
+            let Ok(ThumbMsg { clip, image }) = self.thumb_results.try_recv() else {
+                return;
+            };
+            self.thumb_pending
+                .remove(&(clip.path.clone(), clip.mtime, clip.size));
+            if !self.all_clips().any(|current| {
+                current.path == clip.path
+                    && current.mtime == clip.mtime
+                    && current.size == clip.size
+            }) {
+                continue;
+            }
+            let path = clip.path.to_string_lossy().into_owned();
+            self.thumb_versions
+                .insert(path.clone(), (clip.mtime, clip.size));
+            if let Some(image) = image {
+                let texture = ctx.load_texture(&path, image, egui::TextureOptions::LINEAR);
+                self.textures.insert(path, texture);
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    fn poll_player(&mut self, ctx: &egui::Context) {
+        if self.playing {
+            if let Some(frame) = self.player.poll() {
+                self.position = frame.time;
+                player::upload(ctx, &mut self.preview_tex, "gallery_preview", frame.image);
+            }
+            if let Some(position) = self.player.position() {
+                self.position = position;
+            }
+            if !self.player.is_active() {
+                self.playing = false;
+                if self.duration - self.position <= 0.12 {
+                    self.position = self.duration;
+                }
+            }
+        }
+        if let Some(image) = self.still.poll() {
+            player::upload(ctx, &mut self.preview_tex, "gallery_preview", image);
+        }
+        if let Some(rx) = &self.backdrop_rx {
+            match rx.try_recv() {
+                Ok(image) => {
+                    self.backdrop_rx = None;
+                    if let Some(image) = image {
+                        if self
+                            .selected
+                            .as_ref()
+                            .is_some_and(|clip| media::is_gallery_image(&clip.path))
+                        {
+                            player::upload(ctx, &mut self.preview_tex, "gallery_image", image);
+                            return;
+                        }
+                        self.backdrop = Some(ctx.load_texture(
+                            "blurred_clip_backdrop",
+                            image,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                    }
+                }
+                Err(TryRecvError::Disconnected) => self.backdrop_rx = None,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
+    }
+
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        lang: Lang,
+        pause_overlay: bool,
+        scroll_locked: bool,
+    ) {
+        self.poll_scan();
+        self.game_icons.poll(ctx);
+        self.poll_thumbnails(ctx);
+        self.poll_durations(ctx);
+        self.poll_probe(lang);
+        self.poll_player(ctx);
+        let palette = Palette::get(ui);
+        let total = self.all_clips().count();
+        let favorites = self
+            .all_clips()
+            .filter(|clip| self.library.favorites.contains(&clip.path))
+            .count();
+
+        ui.add_space(4.0);
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(4, 0))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let path_width = (ui.available_width() - 395.0).clamp(120.0, 580.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(path_width, widgets::TOOLBAR_HEIGHT),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&self.dir).size(11.0).color(palette.muted),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(&self.dir);
+                        },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_square(
+                            ui,
+                            Icon::Refresh,
+                            t(lang, "refresh"),
+                            widgets::TOOLBAR_HEIGHT,
+                        )
+                        .clicked()
+                        {
+                            self.reload();
+                        }
+                        if widgets::icon_square(
+                            ui,
+                            Icon::Folder,
+                            t(lang, "open_folder"),
+                            widgets::TOOLBAR_HEIGHT,
+                        )
+                        .clicked()
+                        {
+                            if self.filter == Filter::Output {
+                                open_folder(&self.output_dir.to_string_lossy());
+                            } else {
+                                open_folder(&self.dir);
+                            }
+                        }
+                        widgets::icon_toggle(
+                            ui,
+                            &mut self.filters_open,
+                            Icon::Filter,
+                            t(lang, "filters"),
+                            widgets::TOOLBAR_HEIGHT,
+                        );
+                        self.sort_menu(ui, lang);
+                        self.reset_scroll |=
+                            widgets::search(ui, &mut self.search, t(lang, "search"), 224.0)
+                                .changed();
+                    });
+                });
+
+                ui.add_space(4.0);
+                let filter_id = ui.make_persistent_id("gallery_filters");
+                let mut filters = egui::collapsing_header::CollapsingState::load_with_default_open(
+                    ctx, filter_id, true,
+                );
+                filters.set_open(self.filters_open);
+                filters.show_body_unindented(ui, |ui| {
+                    self.filter_bar(ui, lang, total, favorites, scroll_locked)
+                });
+            });
+
+        if !self.scanned && total == 0 {
+            ui.spinner();
+            return;
+        }
+
+        let old_scroll_style = ui.spacing().scroll;
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            bar_width: 5.0,
+            bar_inner_margin: 4.0,
+            handle_min_length: 28.0,
+            foreground_color: true,
+            ..egui::style::ScrollStyle::solid()
+        };
+        let mut scroll = egui::ScrollArea::vertical()
+            .id_salt("gallery_grid_scroll")
+            .scroll_source(if scroll_locked {
+                egui::scroll_area::ScrollSource::NONE
+            } else {
+                egui::scroll_area::ScrollSource::ALL
+            })
+            .auto_shrink([false, false]);
+        if self.reset_scroll {
+            scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        // One-shot jump to the highlighted card, once its position was located
+        // during a previous frame's layout (the scan may still be running).
+        let highlight_applied = self.highlight_scroll && self.highlight_y.is_some();
+        if highlight_applied {
+            scroll = scroll.vertical_scroll_offset((self.highlight_y.unwrap() - 12.0).max(0.0));
+        }
+
+        let mut opened = None;
+        let mut drag_out = None;
+        let mut found_highlight_y = None;
+        let mut dismiss_highlight = false;
+        let mut visible_without_thumbnail = Vec::new();
+        let mut visible_without_duration = Vec::new();
+        let grid_rect = ui.available_rect_before_wrap();
+        let can_wheel = !scroll_locked
+            && !self.has_modal()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input(|input| {
+                !input.modifiers.ctrl
+                    && input
+                        .pointer
+                        .hover_pos()
+                        .is_some_and(|p| grid_rect.contains(p))
+            });
+        if can_wheel && !self.reset_scroll {
+            ctx.input_mut(|input| {
+                let delta = input.smooth_scroll_delta.y;
+                if delta != 0.0 && delta.signum() != self.scroll_pending.signum() {
+                    self.scroll_pending = 0.0;
+                }
+                self.scroll_pending += delta;
+                let applied = self.scroll_pending * (1.0 - (-input.stable_dt * 18.0).exp());
+                self.scroll_pending -= applied;
+                input.smooth_scroll_delta.y = applied;
+            });
+            if self.scroll_pending.abs() > 0.25 {
+                ctx.request_repaint();
+            } else {
+                self.scroll_pending = 0.0;
+            }
+        } else {
+            self.scroll_pending = 0.0;
+        }
+        let wheel = ctx.input(|input| {
+            if input
+                .pointer
+                .hover_pos()
+                .is_some_and(|p| grid_rect.contains(p))
+                && !input.modifiers.ctrl
+            {
+                input.raw_scroll_delta.y
+            } else {
+                0.0
+            }
+        });
+        self.sort_gallery();
+        let sections = self.sections(lang);
+        if self.sort_by == SortBy::Duration && self.duration_pending.len() < 24 {
+            let available = 24 - self.duration_pending.len();
+            visible_without_duration.extend(
+                sections
+                    .iter()
+                    .flat_map(|section| &section.clips)
+                    .copied()
+                    .filter(|clip| {
+                        !media::is_gallery_image(&clip.path)
+                            && !self
+                                .duration_versions
+                                .contains_key(clip.path.to_string_lossy().as_ref())
+                            && !self.duration_pending.contains(&(
+                                clip.path.clone(),
+                                clip.mtime,
+                                clip.size,
+                            ))
+                    })
+                    .take(available)
+                    .cloned(),
+            );
+        }
+        let scroll_output = if sections.is_empty() {
+            scroll.show(ui, |ui| {
+                ui.add_space(5.0);
+                ui.vertical_centered(|ui| {
+                    let heading = if self.filter == Filter::Favorites && favorites == 0 {
+                        "no_favorites"
+                    } else if total == 0 {
+                        "empty"
+                    } else {
+                        "no_results"
+                    };
+                    ui.label(
+                        RichText::new(t(lang, heading))
+                            .size(18.0)
+                            .color(palette.text),
+                    );
+                    if total == 0 || self.filter == Filter::Imported {
+                        ui.add_space(5.0);
+                        if widgets::upload_zone(
+                            ui,
+                            t(lang, "import_clips"),
+                            t(lang, "import_hint"),
+                            436.0,
+                            170.0,
+                        )
+                        .clicked()
+                        {
+                            self.import_dialog(lang);
+                        }
+                    }
+                });
+            })
+        } else {
+            scroll.show_viewport(ui, |ui, viewport| {
+                const HEADING: f32 = 28.0;
+                const HEADING_GAP: f32 = 4.0;
+                let gap = 5.0;
+                let available = ui.available_width();
+                let columns = (((available + gap) / (204.0 + gap)).floor() as usize).clamp(1, 8);
+                let card_width =
+                    ((available - gap * (columns - 1) as f32) / columns as f32).floor();
+                let card_height = card_width * 9.0 / 16.0 + 21.0;
+                let row_height = card_height + gap;
+                let origin = ui.max_rect().min;
+                let mut top = 0.0;
+                for section in sections {
+                    let rows = section.clips.len().div_ceil(columns);
+                    let heading_top = top + 7.0;
+                    let body = heading_top + HEADING + HEADING_GAP;
+                    let end = body + rows as f32 * row_height;
+                    if let Some(highlight) = &self.highlight {
+                        if let Some(index) = section
+                            .clips
+                            .iter()
+                            .position(|clip| &clip.path == highlight)
+                        {
+                            let row = index / columns;
+                            found_highlight_y = Some(body + row as f32 * row_height);
+                        }
+                    }
+                    if viewport.min.y <= end && top <= viewport.max.y {
+                        if heading_top + HEADING >= viewport.min.y {
+                            let header = Rect::from_min_size(
+                                origin + egui::vec2(0.0, heading_top),
+                                egui::vec2(available, HEADING),
+                            );
+                            section_heading(ui, &section, header, &self.game_icons);
+                        }
+
+                        let first =
+                            ((viewport.min.y - body) / row_height).floor().max(0.0) as usize;
+                        let last = (((viewport.max.y - body) / row_height).ceil().max(0.0)
+                            as usize)
+                            .min(rows);
+                        for row in first..last {
+                            let y = body + row as f32 * row_height;
+                            let rect = Rect::from_min_size(
+                                origin + egui::vec2(0.0, y),
+                                egui::vec2(available, card_height),
+                            );
+                            let mut row_ui = ui.new_child(
+                                egui::UiBuilder::new()
+                                    .id_salt((section.name, section.imported, row))
+                                    .max_rect(rect)
+                                    .layout(Layout::left_to_right(Align::Min)),
+                            );
+                            row_ui.spacing_mut().item_spacing.x = gap;
+                            let start = row * columns;
+                            for &clip in
+                                &section.clips[start..(start + columns).min(section.clips.len())]
+                            {
+                                if !media::is_gallery_audio(&clip.path)
+                                    && !self
+                                        .thumb_versions
+                                        .contains_key(clip.path.to_string_lossy().as_ref())
+                                {
+                                    visible_without_thumbnail.push(clip.clone());
+                                }
+                                if !media::is_gallery_image(&clip.path)
+                                    && !self
+                                        .duration_versions
+                                        .contains_key(clip.path.to_string_lossy().as_ref())
+                                {
+                                    visible_without_duration.push(clip.clone());
+                                }
+                                let (action, dismiss) = row_ui
+                                    .push_id(&clip.path, |ui| {
+                                        self.card(ui, clip, card_width, card_height, lang)
+                                    })
+                                    .inner;
+                                dismiss_highlight |= dismiss;
+                                match action {
+                                    CardAction::Open => opened = Some(clip.clone()),
+                                    CardAction::DragOut => drag_out = Some(clip.path.clone()),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    top = end;
+                }
+                ui.set_min_height(top);
+            })
+        };
+        ui.spacing_mut().scroll = old_scroll_style;
+        for clip in visible_without_thumbnail {
+            if self
+                .thumb_pending
+                .insert((clip.path.clone(), clip.mtime, clip.size))
+            {
+                let _ = self.thumb_requests.send(clip);
+            }
+        }
+        for clip in visible_without_duration {
+            if self
+                .duration_pending
+                .insert((clip.path.clone(), clip.mtime, clip.size))
+            {
+                let _ = self.duration_requests.send(clip);
+            }
+        }
+
+        let offset = scroll_output.state.offset.y;
+        let height = scroll_output.inner_rect.height();
+        let can_scroll = scroll_output.content_size.y > height + 1.0;
+        if highlight_applied {
+            // The jump consumed the pending scroll; the highlight itself stays.
+            self.scroll_anchor = offset;
+            self.highlight_scroll = false;
+            self.highlight_y = None;
+            self.reset_scroll = false;
+        } else {
+            if let Some(y) = found_highlight_y {
+                if self.highlight_scroll {
+                    self.highlight_y = Some(y);
+                    ctx.request_repaint();
+                }
+            }
+        }
+        if highlight_applied {
+            // Already handled above; skip the reset/filter-visibility logic.
+        } else if self.reset_scroll {
+            self.filters_open = true;
+            self.scroll_anchor = 0.0;
+            self.reset_scroll = false;
+            ctx.request_repaint();
+        } else if !scroll_locked && !self.has_modal() && can_scroll {
+            if (height - self.scroll_height).abs() > 0.5 {
+                // Expanding the viewport can clamp its offset near the last row.
+                self.scroll_anchor = offset;
+            }
+            self.update_filter_visibility(ctx, offset, wheel);
+        }
+        self.scroll_height = height;
+        if dismiss_highlight {
+            self.highlight = None;
+            self.highlight_y = None;
+            self.highlight_scroll = false;
+        }
+        if let Some(clip) = opened {
+            self.open_clip(&clip);
+        }
+        if let Some(path) = drag_out {
+            crate::drag_out::drag_file_out(&path);
+        }
+        if self.selected.is_some() {
+            self.modal(ctx, lang, pause_overlay, scroll_locked);
+        }
+        self.rename_delete_modals(ctx, lang);
+    }
+
+    fn update_filter_visibility(&mut self, ctx: &egui::Context, offset: f32, wheel: f32) {
+        let delta = offset - self.scroll_anchor;
+        let target = if wheel > 1.0 || delta < -8.0 || (delta < -0.5 && offset <= 1.0) {
+            Some(true)
+        } else if wheel < -1.0 || delta > 18.0 {
+            Some(false)
+        } else {
+            None
+        };
+        if let Some(open) = target {
+            self.scroll_anchor = offset;
+            if self.filters_open != open {
+                self.filters_open = open;
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn filter_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: Lang,
+        total: usize,
+        favorites: usize,
+        scroll_locked: bool,
+    ) {
+        let palette = Palette::get(ui);
+        let mut filter = None;
+        let old_wheel_behavior = ui.style().always_scroll_the_only_direction;
+        ui.style_mut().always_scroll_the_only_direction = true;
+        egui::ScrollArea::horizontal()
+            .id_salt("gallery_filter_row")
+            .scroll_source(if scroll_locked {
+                egui::scroll_area::ScrollSource::NONE
+            } else {
+                egui::scroll_area::ScrollSource::ALL
+            })
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    let digits = total.to_string().len();
+                    let response = widgets::filter_tab(
+                        ui,
+                        t(lang, "all"),
+                        total,
+                        digits,
+                        self.filter == Filter::All,
+                        None,
+                    );
+                    if response.clicked() {
+                        filter = Some(Filter::All);
+                    }
+                    usage_menu(
+                        &response,
+                        t(lang, "all"),
+                        || (self.category_stats(&Filter::All), self.total_bytes()),
+                        lang,
+                        None,
+                    );
+
+                    let response = widgets::filter_tab(
+                        ui,
+                        t(lang, "favorites"),
+                        favorites,
+                        digits,
+                        self.filter == Filter::Favorites,
+                        None,
+                    );
+                    if response.clicked() {
+                        filter = Some(Filter::Favorites);
+                    }
+                    usage_menu(
+                        &response,
+                        t(lang, "favorites"),
+                        || (self.category_stats(&Filter::Favorites), self.total_bytes()),
+                        lang,
+                        None,
+                    );
+
+                    let output = |p: &egui::Painter, rect| {
+                        icons::paint(p, Icon::Folder, rect, palette.muted, 1.4)
+                    };
+                    let output_count = self.output_paths.len();
+                    let response = widgets::filter_tab(
+                        ui,
+                        t(lang, "cutgut_output"),
+                        output_count,
+                        output_count.to_string().len(),
+                        self.filter == Filter::Output,
+                        Some(&output),
+                    );
+                    if response.clicked() {
+                        filter = Some(Filter::Output);
+                    }
+                    usage_menu(
+                        &response,
+                        t(lang, "cutgut_output"),
+                        || (self.category_stats(&Filter::Output), self.total_bytes()),
+                        lang,
+                        None,
+                    );
+
+                    if !self.imported.is_empty() || self.filter == Filter::Imported {
+                        let upload = |p: &egui::Painter, rect| {
+                            icons::paint(p, Icon::Upload, rect, palette.muted, 1.4)
+                        };
+                        let count = self.imported.len();
+                        let response = widgets::filter_tab(
+                            ui,
+                            t(lang, "imported"),
+                            count,
+                            count.to_string().len(),
+                            self.filter == Filter::Imported,
+                            Some(&upload),
+                        );
+                        if response.clicked() {
+                            filter = Some(Filter::Imported);
+                        }
+                        usage_menu(
+                            &response,
+                            t(lang, "imported"),
+                            || (self.category_stats(&Filter::Imported), self.total_bytes()),
+                            lang,
+                            None,
+                        );
+                    }
+                    for (name, clips) in &self.groups {
+                        if name == OUTPUT_GROUP {
+                            continue;
+                        }
+                        let selected =
+                            matches!(&self.filter, Filter::Group(group) if group == name);
+                        let icon = |p: &egui::Painter, rect| self.game_icons.paint(p, name, rect);
+                        let count = clips.len();
+                        let response = widgets::filter_tab(
+                            ui,
+                            &truncate_middle(name, 24),
+                            count,
+                            count.to_string().len(),
+                            selected,
+                            Some(&icon),
+                        );
+                        if response.clicked() {
+                            filter = Some(Filter::Group(name.clone()));
+                        }
+                        usage_menu(
+                            &response,
+                            name,
+                            || {
+                                (
+                                    self.category_stats(&Filter::Group(name.clone())),
+                                    self.total_bytes(),
+                                )
+                            },
+                            lang,
+                            None,
+                        );
+                    }
+                })
+            });
+        ui.style_mut().always_scroll_the_only_direction = old_wheel_behavior;
+        if let Some(filter) = filter {
+            if self.filter != filter {
+                self.filter = filter;
+                self.reset_scroll = true;
+            }
+        }
+    }
+
+    fn sort_menu(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let button = widgets::icon_square(
+            ui,
+            Icon::Sort,
+            if lang == Lang::Pl {
+                "Sortuj klipy"
+            } else {
+                "Sort clips"
+            },
+            widgets::TOOLBAR_HEIGHT,
+        );
+        let previous = (self.sort_by, self.descending);
+        egui::Popup::menu(&button).show(|ui| {
+            widgets::animate_menu(ui);
+            for sort in SortBy::ALL {
+                if ui
+                    .selectable_value(&mut self.sort_by, sort, sort.label(lang))
+                    .clicked()
+                {
+                    self.descending =
+                        matches!(sort, SortBy::Date | SortBy::Size | SortBy::Duration);
+                }
+            }
+            ui.separator();
+            let (ascending, descending) = if lang == Lang::Pl {
+                ("Rosnąco", "Malejąco")
+            } else {
+                ("Ascending", "Descending")
+            };
+            ui.selectable_value(&mut self.descending, false, ascending);
+            ui.selectable_value(&mut self.descending, true, descending);
+        });
+        if previous != (self.sort_by, self.descending) {
+            self.reset_scroll = true;
+            self.sort_dirty = true;
+        }
+    }
+
+    fn sort_gallery(&mut self) {
+        if !std::mem::take(&mut self.sort_dirty) {
+            return;
+        }
+        for clips in self
+            .groups
+            .iter_mut()
+            .map(|(_, clips)| clips)
+            .chain([&mut self.imported])
+        {
+            let descending = self.descending;
+            match self.sort_by {
+                SortBy::Date => sort_clips(clips, descending, |clip| {
+                    recording_datetime(clip)
+                        .map(|date| date.and_utc().timestamp())
+                        .or_else(|| {
+                            chrono::Local
+                                .timestamp_opt(clip.mtime as i64, 0)
+                                .single()
+                                .map(|date| date.naive_local().and_utc().timestamp())
+                        })
+                }),
+                SortBy::Name => {
+                    sort_clips(clips, descending, |clip| Some(clip.name().to_lowercase()))
+                }
+                SortBy::FileType => sort_clips(clips, descending, |clip| {
+                    Some((
+                        clip.path
+                            .extension()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .to_ascii_lowercase(),
+                        clip.name().to_lowercase(),
+                    ))
+                }),
+                SortBy::Size => sort_clips(clips, descending, |clip| Some(clip.size)),
+                SortBy::Duration => sort_clips(clips, descending, |clip| {
+                    self.durations
+                        .get(clip.path.to_string_lossy().as_ref())
+                        .map(|seconds| (seconds * 1_000_000.0) as u64)
+                }),
+            }
+        }
+    }
+    fn sections(&self, lang: Lang) -> Vec<Section<'_>> {
+        let query = self.search.trim().to_lowercase();
+        self.groups
+            .iter()
+            .map(|(name, clips)| (name.as_str(), clips.as_slice(), false))
+            .chain(std::iter::once((
+                t(lang, "imported"),
+                self.imported.as_slice(),
+                true,
+            )))
+            .filter_map(|(name, clips, imported)| {
+                let include_group = match &self.filter {
+                    Filter::All | Filter::Favorites | Filter::Output => true,
+                    Filter::Imported => imported,
+                    Filter::Group(active) => !imported && active == name,
+                };
+                if !include_group {
+                    return None;
+                }
+                let clips: Vec<_> = clips
+                    .iter()
+                    .filter(|clip| {
+                        (self.filter != Filter::Favorites
+                            || self.library.favorites.contains(&clip.path))
+                            && (self.filter != Filter::Output
+                                || self.output_paths.contains(&clip.path))
+                            && (query.is_empty() || clip.name().to_lowercase().contains(&query))
+                    })
+                    .collect();
+                (!clips.is_empty()).then_some(Section {
+                    name: if name == OUTPUT_GROUP {
+                        t(lang, "cutgut_output")
+                    } else {
+                        name
+                    },
+                    clips,
+                    imported,
+                })
+            })
+            .collect()
+    }
+
+    fn card(
+        &self,
+        ui: &mut egui::Ui,
+        clip: &Clip,
+        width: f32,
+        height: f32,
+        lang: Lang,
+    ) -> (CardAction, bool) {
+        let palette = Palette::get(ui);
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, height), Sense::click_and_drag());
+        let title = clip.name();
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), &title)
+        });
+        // Right-click: clip details plus the disk usage of its category.
+        let (category, filter) = if clip.group.is_empty() {
+            (t(lang, "imported").to_owned(), Filter::Imported)
+        } else if clip.group == OUTPUT_GROUP {
+            (t(lang, "cutgut_output").to_owned(), Filter::Output)
+        } else {
+            (clip.group.clone(), Filter::Group(clip.group.clone()))
+        };
+        usage_menu(
+            &response,
+            &category,
+            || (self.category_stats(&filter), self.total_bytes()),
+            lang,
+            Some(clip),
+        );
+        let hovered = ui.ctx().animate_bool(
+            response.id.with("card_hover"),
+            response.hovered() || response.has_focus(),
+        );
+        let highlighted = self.highlight.as_ref() == Some(&clip.path);
+        let dismiss_highlight = highlighted && response.hovered();
+        let highlight_anim = ui.ctx().animate_bool_with_time(
+            response.id.with("card_highlight"),
+            highlighted && !dismiss_highlight,
+            0.24,
+        );
+        let painter = ui.painter().with_clip_rect(rect);
+        let base = icons::lerp_color(palette.panel, palette.raised, hovered * 0.75);
+        let base = icons::lerp_color(base, palette.accent_tint, highlight_anim * 0.55);
+        painter.rect_filled(rect, 6, base);
+        let recorded = recording_date(clip);
+        let date = recorded
+            .clone()
+            .unwrap_or_else(|| format_clip_date(clip.mtime));
+        // Top strip: date on the left, duration in the middle, size on the
+        // right (the duration sits between date and size, without separators).
+        let font = FontId::proportional(11.0);
+        let date_galley = painter.layout_no_wrap(date, font.clone(), palette.muted);
+        let size = format!("{:.1} MB", clip.size as f64 / 1_000_000.0);
+        let size_galley = painter.layout_no_wrap(size, font.clone(), palette.muted);
+        let date_end = rect.left() + 5.0 + date_galley.size().x;
+        let size_start = rect.right() - 5.0 - size_galley.size().x;
+        let mid_y = rect.top() + 10.5;
+        painter.galley(
+            egui::pos2(rect.left() + 5.0, mid_y - date_galley.size().y * 0.5),
+            date_galley,
+            palette.muted,
+        );
+        painter.galley(
+            egui::pos2(size_start, mid_y - size_galley.size().y * 0.5),
+            size_galley,
+            palette.muted,
+        );
+        if media::is_gallery_image(&clip.path) {
+            let centre = (date_end + size_start) * 0.5;
+            icons::paint(
+                &painter,
+                Icon::Image,
+                Rect::from_center_size(egui::pos2(centre, mid_y), Vec2::splat(14.0)),
+                palette.muted,
+                1.15,
+            );
+        } else if let Some(duration) = self.durations.get(clip.path.to_string_lossy().as_ref()) {
+            let duration_galley =
+                painter.layout_no_wrap(format_duration(*duration), font, palette.muted);
+            let centre = (date_end + size_start) * 0.5;
+            painter.galley(
+                egui::pos2(
+                    centre - duration_galley.size().x * 0.5,
+                    mid_y - duration_galley.size().y * 0.5,
+                ),
+                duration_galley,
+                palette.muted,
+            );
+        }
+        let image_rect =
+            Rect::from_min_max(rect.left_top() + egui::vec2(0.0, 21.0), rect.right_bottom());
+        let radius = CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: 6,
+            se: 6,
+        };
+        painter.rect_filled(image_rect, radius, Color32::from_rgb(30, 33, 36));
+        let key = clip.path.to_string_lossy();
+        if let Some(texture) = self.textures.get(key.as_ref()) {
+            theme::rounded_image(
+                &painter,
+                image_rect,
+                radius,
+                texture.id(),
+                theme::cover_uv(texture.size_vec2(), image_rect.size()),
+            );
+        } else {
+            let icon_rect = Rect::from_center_size(image_rect.center(), Vec2::splat(29.0));
+            icons::paint(
+                &painter,
+                if media::is_gallery_audio(&clip.path) {
+                    Icon::Audio
+                } else {
+                    Icon::Film
+                },
+                icon_rect,
+                Color32::from_gray(140),
+                1.5,
+            );
+        }
+
+        if recorded.is_none() {
+            let label = Rect::from_min_size(image_rect.min, egui::vec2(width, 20.0));
+            painter.rect_filled(label, 0, Color32::from_black_alpha(175));
+            let stem = clip.path.file_stem().unwrap_or_default().to_string_lossy();
+            let mut job = egui::text::LayoutJob::simple_singleline(
+                stem.into_owned(),
+                FontId::proportional(11.5),
+                Color32::WHITE,
+            );
+            job.wrap.max_width = width - 10.0;
+            job.wrap.max_rows = 1;
+            let galley = painter.layout_job(job);
+            painter.galley(
+                label.min + egui::vec2(5.0, (20.0 - galley.size().y) * 0.5),
+                galley,
+                Color32::WHITE,
+            );
+        }
+
+        if highlight_anim > 0.01 {
+            let glow = ui.painter();
+            let accent = if palette.dark {
+                Color32::from_rgb(255, 209, 97)
+            } else {
+                Color32::from_rgb(144, 77, 0)
+            };
+            glow.rect_stroke(
+                rect.expand(2.0),
+                8,
+                Stroke::new(2.0_f32, accent.gamma_multiply(0.34 * highlight_anim)),
+                egui::StrokeKind::Inside,
+            );
+            glow.rect_stroke(
+                rect,
+                6,
+                Stroke::new(3.0_f32, accent.gamma_multiply(highlight_anim)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        let dragged_out = crate::drag_out::started(&response);
+        let clicked = response.clicked();
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if dragged_out {
+            (CardAction::DragOut, dismiss_highlight)
+        } else if clicked {
+            (CardAction::Open, dismiss_highlight)
+        } else {
+            (CardAction::None, dismiss_highlight)
+        }
+    }
+
+    fn open_clip(&mut self, clip: &Clip) {
+        if self.preview_press.cancel() {
+            self.playback_rate = PlaybackRate::Normal;
+        }
+        // Opening the highlighted clip ends its highlight.
+        if self.highlight.as_deref() == Some(clip.path.as_path()) {
+            self.highlight = None;
+            self.highlight_y = None;
+            self.highlight_scroll = false;
+        }
+        self.stop_playback();
+        self.still.clear();
+        self.preview_tex = None;
+        self.backdrop = None;
+        self.position = 0.0;
+        self.duration = 0.0;
+        self.flash = None;
+        self.selected_info = None;
+        self.modal_opened_at = None;
+        self.selected = Some(clip.clone());
+        if media::is_gallery_image(&clip.path) {
+            self.probe = None;
+            self.play_on_probe = false;
+            let source = clip.path.clone();
+            let ctx = self.ctx.clone();
+            let (tx, rx) = mpsc::channel();
+            self.backdrop_rx = Some(rx);
+            let max_side = ctx.input(|input| input.max_texture_side).min(4096) as u32;
+            std::thread::spawn(move || {
+                let _ = tx.send(load_gallery_image(&source, max_side));
+                ctx.request_repaint();
+            });
+            return;
+        }
+        // Opening a clip starts playing right away, keeping the user's volume.
+        self.play_on_probe = true;
+
+        let source = clip.path.clone();
+        let ctx = self.ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.probe = Some(rx);
+        std::thread::spawn(move || {
+            let result = if media::is_gallery_audio(&source) {
+                media::probe_duration(&source)
+                    .map(|duration| VideoInfo {
+                        duration,
+                        width: 0,
+                        height: 0,
+                        fps: 0.0,
+                        bitrate: 0,
+                        codec: String::new(),
+                        audio_codec: None,
+                    })
+                    .ok_or_else(|| "Could not read audio duration".to_owned())
+            } else {
+                media::probe_video(&source.to_string_lossy())
+            };
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        let cache = thumb_cache_path(&self.thumb_cache_dir, clip);
+        let ctx = self.ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.backdrop_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(blurred_backdrop(&cache));
+            ctx.request_repaint();
+        });
+    }
+
+    fn toggle_play(&mut self) {
+        if self.selected_info.is_none() {
+            if self.probe.is_some() {
+                self.play_on_probe = !self.play_on_probe;
+            }
+            return;
+        }
+        if self.playing {
+            // Paused: brief (||) feedback.
+            self.flash = Some((true, Instant::now()));
+            self.stop_playback();
+            return;
+        }
+        let from = if self.position >= self.duration - 0.1 {
+            0.0
+        } else {
+            self.position
+        };
+        self.start_playback(from);
+        // Resumed: brief (>) feedback.
+        self.flash = Some((false, Instant::now()));
+    }
+
+    fn neighbors(&self, path: &Path, lang: Lang) -> (Option<Clip>, Option<Clip>) {
+        let mut clips = self
+            .sections(lang)
+            .into_iter()
+            .flat_map(|section| section.clips);
+        let mut previous: Option<&Clip> = None;
+        while let Some(clip) = clips.next() {
+            if clip.path == path {
+                return (previous.cloned(), clips.next().cloned());
+            }
+            previous = Some(clip);
+        }
+        (None, None)
+    }
+
+    fn modal(&mut self, ctx: &egui::Context, lang: Lang, pause_overlay: bool, blocked: bool) {
+        let Some(clip) = self.selected.clone() else {
+            return;
+        };
+        let is_image = media::is_gallery_image(&clip.path);
+        let is_audio = media::is_gallery_audio(&clip.path);
+        let (mut previous, mut next) = self.neighbors(&clip.path, lang);
+        let can_navigate = !blocked && self.rename.is_none() && self.delete.is_none();
+        let mut navigate = None;
+        if can_navigate && !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
+            navigate = ctx.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                    previous.take()
+                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                    next.take()
+                } else {
+                    None
+                }
+            });
+        }
+        let key = clip.path.to_string_lossy().to_string();
+        let screen = ctx.content_rect();
+        let fade = if ctx.style().visuals.dark_mode {
+            192
+        } else {
+            158
+        };
+        let backdrop_alpha = ctx.animate_bool(
+            egui::Id::new("backdrop_fade").with(&key),
+            self.backdrop.is_some(),
+        );
+        if let Some(texture) = &self.backdrop {
+            egui::Area::new(egui::Id::new("preview_backdrop"))
+                .order(egui::Order::Middle)
+                .interactable(false)
+                .fixed_pos(screen.min)
+                .show(ctx, |ui| {
+                    ui.set_min_size(screen.size());
+                    ui.painter().image(
+                        texture.id(),
+                        screen,
+                        theme::cover_uv(texture.size_vec2(), screen.size()),
+                        Color32::WHITE.gamma_multiply(backdrop_alpha),
+                    );
+                });
+        }
+        let preview_width = (screen.width() - 32.0)
+            .min((screen.height() - 145.0) * 16.0 / 9.0)
+            .max(320.0);
+        let preview_height = if is_audio {
+            90.0
+        } else {
+            preview_width * 9.0 / 16.0
+        };
+        let mut close = false;
+        let style = ctx.style();
+        let frame = theme::dialog(&style);
+        let frame = frame.fill(frame.fill.gamma_multiply(1.0 - backdrop_alpha * 0.04));
+        let modal = egui::Modal::new(egui::Id::new("gallery_preview"))
+            .backdrop_color(Color32::from_black_alpha(fade))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(preview_width);
+                let palette = Palette::get(ui);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_max_width(preview_width - 151.0);
+                        ui.add(
+                            egui::Label::new(RichText::new(clip.name()).size(19.0).strong())
+                                .truncate(),
+                        )
+                        .on_hover_text(&key);
+                        let date =
+                            recording_date(&clip).unwrap_or_else(|| format_clip_date(clip.mtime));
+                        let group = match clip.group.as_str() {
+                            "" => t(lang, "imported"),
+                            OUTPUT_GROUP => t(lang, "cutgut_output"),
+                            game => game,
+                        };
+                        ui.label(
+                            theme::mono(format!(
+                                "{date}  ·  {:.1} MB  ·  {group}",
+                                clip.size as f64 / 1_000_000.0
+                            ))
+                            .size(11.0)
+                            .color(palette.muted),
+                        );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        close =
+                            widgets::icon_square(ui, Icon::Close, t(lang, "close"), 32.0).clicked();
+                        let (rect, response) =
+                            ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                        if widgets::favorite(
+                            ui,
+                            rect,
+                            response,
+                            self.library.favorites.contains(&clip.path),
+                            lang,
+                            false,
+                        )
+                        .clicked()
+                        {
+                            self.toggle_favorite(&clip.path, lang);
+                        }
+                        let next_clicked = ui
+                            .add_enabled_ui(can_navigate && next.is_some(), |ui| {
+                                widgets::icon_square(ui, Icon::Next, t(lang, "next_clip"), 32.0)
+                            })
+                            .inner
+                            .clicked();
+                        let previous_clicked = ui
+                            .add_enabled_ui(can_navigate && previous.is_some(), |ui| {
+                                widgets::icon_square(
+                                    ui,
+                                    Icon::Previous,
+                                    t(lang, "previous_clip"),
+                                    32.0,
+                                )
+                            })
+                            .inner
+                            .clicked();
+                        if next_clicked {
+                            navigate = next.take();
+                        } else if previous_clicked {
+                            navigate = previous.take();
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+                let (preview_rect, preview_response) = ui.allocate_exact_size(
+                    Vec2::new(preview_width, preview_height),
+                    Sense::click_and_drag(),
+                );
+                // Smooth "zoom in" of the picture: 0.90 -> 1.0 scale + fade.
+                let now = ctx.input(|input| input.time);
+                let opened = *self.modal_opened_at.get_or_insert(now);
+                let progress = (((now - opened) as f32) / 0.22).clamp(0.0, 1.0);
+                let eased = 1.0 - (1.0 - progress).powi(3);
+                if progress < 1.0 {
+                    ctx.request_repaint();
+                }
+                let painter = ui.painter_at(preview_rect);
+                painter.rect_filled(preview_rect, 10, Color32::from_rgb(13, 15, 17));
+                let texture = self
+                    .preview_tex
+                    .as_ref()
+                    .or_else(|| self.textures.get(&key));
+                if is_audio {
+                    icons::paint(
+                        &painter,
+                        Icon::Audio,
+                        Rect::from_center_size(preview_rect.center(), Vec2::splat(32.0)),
+                        Palette::get(ui).accent,
+                        2.0,
+                    );
+                } else if let Some(texture) = texture {
+                    let size = texture.size_vec2();
+                    let fit = (preview_rect.width() / size.x).min(preview_rect.height() / size.y);
+                    let zoom = 0.90 + 0.10 * eased;
+                    let image_rect =
+                        Rect::from_center_size(preview_rect.center(), size * fit * zoom);
+                    let tint = Color32::from_white_alpha((255.0 * (0.55 + 0.45 * eased)) as u8);
+                    theme::rounded_image_tinted(
+                        &painter,
+                        image_rect,
+                        CornerRadius::same(9),
+                        texture.id(),
+                        Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        tint,
+                    );
+                } else {
+                    painter.text(
+                        preview_rect.center(),
+                        Align2::CENTER_CENTER,
+                        t(
+                            lang,
+                            if self.probe.is_some() || self.still.pending {
+                                "loading"
+                            } else {
+                                "media_missing"
+                            },
+                        ),
+                        FontId::proportional(13.0),
+                        Color32::from_gray(177),
+                    );
+                }
+
+                if pause_overlay && !is_audio {
+                    self.flash_overlay(ctx, &painter, preview_rect);
+                }
+                let play_label = t(lang, if self.playing { "pause" } else { "play" });
+                preview_response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        preview_response.enabled(),
+                        play_label,
+                    )
+                });
+                use widgets::PreviewAction;
+                let image = (!is_image && !is_audio && self.selected_info.is_some())
+                    .then_some(preview_rect);
+                match self
+                    .preview_press
+                    .update(&preview_response, image, can_navigate)
+                {
+                    PreviewAction::Drag => crate::drag_out::drag_file_out(&clip.path),
+                    PreviewAction::Click if !is_image => self.toggle_play(),
+                    PreviewAction::Hold(rate) => {
+                        self.change_preview_rate(rate);
+                        if !self.playing {
+                            self.toggle_play();
+                        }
+                    }
+                    PreviewAction::Release => self.change_preview_rate(PlaybackRate::Normal),
+                    _ => {}
+                }
+                preview_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                if !is_image {
+                    self.controls_row(ui, lang, preview_width);
+                }
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    if !is_image
+                        && !is_audio
+                        && widgets::icon_button(
+                            ui,
+                            Icon::Scissors,
+                            t(lang, "edit"),
+                            BtnKind::Primary,
+                            0.0,
+                        )
+                        .clicked()
+                    {
+                        self.edit_request = Some(key.clone());
+                        close = true;
+                    }
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Pencil,
+                        t(lang, "rename"),
+                        BtnKind::Secondary,
+                        0.0,
+                    )
+                    .clicked()
+                    {
+                        let stem = Path::new(&key)
+                            .file_stem()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .into_owned();
+                        // Renaming must not interrupt playback.
+                        self.rename = Some((key.clone(), stem));
+                    }
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Folder,
+                        t(lang, "open_folder"),
+                        BtnKind::Ghost,
+                        0.0,
+                    )
+                    .clicked()
+                    {
+                        reveal_path(&key);
+                    }
+                    if widgets::icon_square(ui, Icon::Trash, t(lang, "delete"), 34.0).clicked() {
+                        self.stop_playback();
+                        self.delete = Some(key.clone());
+                    }
+                });
+            });
+        if close || (self.rename.is_none() && self.delete.is_none() && modal.should_close()) {
+            self.close_modal();
+        } else if let Some(clip) = navigate {
+            self.open_clip(&clip);
+        }
+    }
+
+    /// Short feedback badge in the middle of the picture: (||) right after a
+    /// pause, (>) right after a resume, nothing at all while it is playing.
+    fn flash_overlay(&mut self, ctx: &egui::Context, painter: &egui::Painter, area: Rect) {
+        let Some((paused, created)) = self.flash else {
+            return;
+        };
+        const HOLD: f32 = 0.40;
+        const FADE: f32 = 0.32;
+        let elapsed = created.elapsed().as_secs_f32();
+        if elapsed > HOLD + FADE {
+            self.flash = None;
+            return;
+        }
+        let alpha = if elapsed <= HOLD {
+            1.0
+        } else {
+            1.0 - (elapsed - HOLD) / FADE
+        };
+        let center = area.center();
+        let radius = (area.height() * 0.085).clamp(26.0, 36.0);
+        painter.circle_filled(
+            center,
+            radius,
+            Color32::from_black_alpha((150.0 * alpha) as u8),
+        );
+        painter.circle_stroke(
+            center,
+            radius,
+            Stroke::new(1.2_f32, Color32::from_white_alpha((85.0 * alpha) as u8)),
+        );
+        icons::paint(
+            painter,
+            if paused { Icon::Pause } else { Icon::Play },
+            Rect::from_center_size(center, Vec2::splat(radius * 0.72)),
+            Color32::from_white_alpha((238.0 * alpha) as u8),
+            2.0,
+        );
+        ctx.request_repaint();
+    }
+
+    fn change_preview_rate(&mut self, rate: PlaybackRate) {
+        if std::mem::replace(&mut self.playback_rate, rate) != rate && self.playing {
+            let from = self.current_position();
+            if from + 0.001 < self.duration {
+                self.start_playback(from);
+            }
+        }
+    }
+    fn controls_row(&mut self, ui: &mut egui::Ui, lang: Lang, width: f32) {
+        let palette = Palette::get(ui);
+        ui.add_space(3.0);
+        ui.horizontal(|ui| {
+            widgets::borderless_controls(ui);
+            ui.spacing_mut().item_spacing.x = 9.0;
+            let play_label = t(lang, if self.playing { "pause" } else { "play" });
+            if widgets::icon_square(
+                ui,
+                if self.playing {
+                    Icon::Pause
+                } else {
+                    Icon::Play
+                },
+                play_label,
+                32.0,
+            )
+            .clicked()
+            {
+                self.toggle_play();
+            }
+            self.seek_bar(ui, (width - 400.0).max(90.0));
+            widgets::playback_time(
+                ui,
+                format_time(self.position),
+                format_time(self.duration),
+                palette.muted,
+            );
+            let mut rate = self.playback_rate;
+            if widgets::playback_speed(ui, &mut rate, lang) {
+                self.change_preview_rate(rate);
+            }
+            if let Some(volume) = self.volume.show(ui, lang, 78.0) {
+                self.player.set_volume(volume);
+                self.volume_change = Some(volume);
+            }
+        });
+        ui.add_space(3.0);
+    }
+
+    fn seek_bar(&mut self, ui: &mut egui::Ui, width: f32) {
+        let palette = Palette::get(ui);
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, 20.0), Sense::click_and_drag());
+        let hover = ui.ctx().animate_bool(
+            response.id.with("seek_hover"),
+            response.hovered() || self.seeking,
+        );
+        let painter = ui.painter();
+
+        let duration = self.duration.max(0.1);
+        let fraction = (self.position / duration).clamp(0.0, 1.0) as f32;
+        let track =
+            Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 5.0 + 1.5 * hover));
+        painter.rect_filled(track, CornerRadius::same(4), palette.line);
+        let filled = Rect::from_min_size(
+            track.min,
+            Vec2::new(track.width() * fraction, track.height()),
+        );
+        if fraction > 0.0 {
+            painter.rect_filled(filled, CornerRadius::same(4), palette.accent);
+        }
+        let knob = Pos2::new(track.left() + track.width() * fraction, track.center().y);
+        let knob_size = 9.0 + 3.0 * hover;
+        painter.rect_filled(
+            Rect::from_center_size(knob, Vec2::splat(knob_size)),
+            CornerRadius::same(2),
+            palette.accent,
+        );
+
+        let time_at = |x: f32| -> f64 {
+            ((x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64 * duration
+        };
+
+        if response.clicked() || response.drag_started() {
+            if let Some(pointer) = response.interact_pointer_pos() {
+                self.seeking = true;
+                self.seek_resume = self.playing;
+                if self.playing {
+                    self.position = self.current_position();
+                    self.player.stop();
+                    self.playing = false;
+                }
+                self.position = time_at(pointer.x);
+            }
+        }
+        if response.dragged() {
+            if let Some(pointer) = response.interact_pointer_pos() {
+                self.position = time_at(pointer.x);
+            }
+        }
+        if (response.drag_stopped() || response.clicked()) && self.seeking {
+            self.seeking = false;
+            let target = self.position;
+            if self.seek_resume && target < self.duration - 0.015 {
+                self.start_playback(target);
+            } else {
+                self.request_frame();
+            }
+            self.seek_resume = false;
+        }
+
+        if response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    }
+
+    fn rename_delete_modals(&mut self, ctx: &egui::Context, lang: Lang) {
+        if let Some((_, buffer)) = self.rename.as_mut() {
+            let mut confirm = false;
+            let modal = egui::Modal::new(egui::Id::new("rename"))
+                .frame(theme::dialog(&ctx.style()))
+                .show(ctx, |ui| {
+                    widgets::heading(ui, Icon::Pencil, t(lang, "rename"));
+                    ui.label(t(lang, "new_name"));
+                    let entry = ui.add(
+                        egui::TextEdit::singleline(buffer)
+                            .margin(egui::Margin::same(5))
+                            .desired_width(330.0),
+                    );
+                    confirm =
+                        entry.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    ui.add_space(5.0);
+                    ui.horizontal(|ui| {
+                        confirm |= widgets::icon_button(
+                            ui,
+                            Icon::Pencil,
+                            t(lang, "save"),
+                            BtnKind::Primary,
+                            94.0,
+                        )
+                        .clicked();
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Close,
+                            t(lang, "cancel"),
+                            BtnKind::Secondary,
+                            94.0,
+                        )
+                        .clicked()
+                        {
+                            ui.close();
+                        }
+                    });
+                });
+            if confirm {
+                if let Some((path, name)) = self.rename.clone() {
+                    match self.perform_rename(&path, &name, lang) {
+                        Ok(()) => self.rename = None,
+                        Err(key) => self.notice = Some(t(lang, key).to_owned()),
+                    }
+                }
+            } else if modal.should_close() {
+                self.rename = None;
+            }
+        }
+
+        if let Some(path) = self.delete.clone() {
+            let mut confirm = false;
+            let modal = egui::Modal::new(egui::Id::new("delete"))
+                .frame(theme::dialog(&ctx.style()))
+                .show(ctx, |ui| {
+                    ui.set_width(380.0);
+                    let palette = Palette::get(ui);
+                    widgets::heading(ui, Icon::Trash, t(lang, "confirm_delete"));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                Path::new(&path)
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy(),
+                            )
+                            .strong(),
+                        )
+                        .truncate(),
+                    );
+                    ui.label(RichText::new(t(lang, "delete_warning")).color(palette.muted));
+                    ui.horizontal(|ui| {
+                        confirm = widgets::icon_button(
+                            ui,
+                            Icon::Trash,
+                            t(lang, "yes"),
+                            BtnKind::Danger,
+                            108.0,
+                        )
+                        .clicked();
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Close,
+                            t(lang, "no"),
+                            BtnKind::Secondary,
+                            94.0,
+                        )
+                        .clicked()
+                        {
+                            ui.close();
+                        }
+                    });
+                });
+            if confirm {
+                self.delete = None;
+                // Release the decoder first: Windows cannot move a file that is
+                // still open by FFmpeg.
+                let was_playing = self.playing;
+                let resume_at = self.current_position();
+                self.stop_playback();
+                if ffmpeg::recycle_path(&path) {
+                    let mut library = self.library.clone();
+                    library.replace_path(Path::new(&path), None);
+                    self.store_library(library, lang);
+                    self.reload();
+                } else {
+                    if was_playing {
+                        self.start_playback(resume_at);
+                    }
+                    self.notice = Some(t(lang, "delete_failed").to_owned());
+                }
+            } else if modal.should_close() {
+                self.delete = None;
+            }
+        }
+    }
+
+    fn all_clips(&self) -> impl Iterator<Item = &Clip> {
+        self.groups
+            .iter()
+            .flat_map(|(_, clips)| clips)
+            .chain(&self.imported)
+    }
+
+    /// Disk usage per category (game / imported), heaviest first.
+    pub fn usage(&self, lang: Lang) -> Vec<CategoryUsage> {
+        let mut usage: Vec<CategoryUsage> = self
+            .groups
+            .iter()
+            .map(|(name, clips)| CategoryUsage {
+                name: if name == OUTPUT_GROUP {
+                    t(lang, "cutgut_output").to_owned()
+                } else {
+                    name.clone()
+                },
+                size: clips.iter().map(|clip| clip.size).sum(),
+                count: clips.len(),
+                color: self
+                    .game_icons
+                    .color(name)
+                    .unwrap_or_else(|| category_color(name)),
+                game: Some(name.clone()),
+            })
+            .collect();
+        if !self.imported.is_empty() {
+            let label = t(lang, "imported").to_owned();
+            usage.push(CategoryUsage {
+                name: label.clone(),
+                size: self.imported.iter().map(|clip| clip.size).sum(),
+                count: self.imported.len(),
+                color: category_color(&label),
+                game: None,
+            });
+        }
+        usage.sort_by(|a, b| b.size.cmp(&a.size));
+        usage
+    }
+
+    /// Total number of clips, their weight and the heaviest single clip.
+    fn category_stats(&self, filter: &Filter) -> (usize, u64, u64) {
+        let clips: Vec<&Clip> = match filter {
+            Filter::All => self.all_clips().collect(),
+            Filter::Favorites => self
+                .all_clips()
+                .filter(|clip| self.library.favorites.contains(&clip.path))
+                .collect(),
+            Filter::Output => self
+                .all_clips()
+                .filter(|clip| self.output_paths.contains(&clip.path))
+                .collect(),
+            Filter::Imported => self.imported.iter().collect(),
+            Filter::Group(name) => self
+                .groups
+                .iter()
+                .find(|(group, _)| group == name)
+                .map(|(_, clips)| clips.iter().collect())
+                .unwrap_or_default(),
+        };
+        let total = clips.iter().map(|clip| clip.size).sum();
+        let largest = clips.iter().map(|clip| clip.size).max().unwrap_or(0);
+        (clips.len(), total, largest)
+    }
+
+    fn total_bytes(&self) -> u64 {
+        self.all_clips().map(|clip| clip.size).sum()
+    }
+
+    /// Paints a game/category icon (used by the storage bar legend).
+    pub fn paint_game_icon(&self, painter: &egui::Painter, name: &str, rect: Rect) {
+        if name == OUTPUT_GROUP {
+            icons::paint(
+                painter,
+                Icon::Folder,
+                rect,
+                self.ctx.style().visuals.text_color(),
+                1.4,
+            );
+        } else {
+            self.game_icons.paint(painter, name, rect);
+        }
+    }
+
+    pub fn poll_usage(&mut self, dir: String, ctx: &egui::Context) {
+        self.set_dir(dir);
+        self.poll_scan();
+        self.game_icons.poll(ctx);
+    }
+
+    fn perform_rename(
+        &mut self,
+        old: &str,
+        new_name: &str,
+        lang: Lang,
+    ) -> Result<(), &'static str> {
+        let old_path = Path::new(old);
+        let name = new_name.trim();
+        // Reject names Windows can never create (`* ? " < > |`, `CON`, `NUL`,
+        // trailing dot...) before touching the filesystem: retrying those would
+        // just freeze the UI for nothing.
+        if media::check_file_name(name).is_err() {
+            return Err("invalid_name");
+        }
+        let requested = Path::new(name);
+        let rename = Path::new(name);
+        let explicit_extension = media::is_video_file(name)
+            || media::is_gallery_audio(rename)
+            || media::is_gallery_image(rename);
+        let (stem, extension) = if explicit_extension {
+            (
+                requested
+                    .file_stem()
+                    .unwrap_or(requested.as_os_str())
+                    .to_string_lossy(),
+                requested.extension(),
+            )
+        } else {
+            (name.into(), old_path.extension())
+        };
+        let suffix = extension
+            .map(|ext| format!(".{}", ext.to_string_lossy()))
+            .unwrap_or_default();
+        let mut target = old_path.with_file_name(format!("{stem}{suffix}"));
+        if target == old_path {
+            return Ok(());
+        }
+        let mut counter = 2;
+        while target.exists() {
+            target = old_path.with_file_name(format!("{stem} ({counter}){suffix}"));
+            counter += 1;
+        }
+
+        // Windows refuses to rename a file that FFmpeg still has open, so the
+        // decoder is released for the few milliseconds the rename needs and
+        // playback resumes at the same position right afterwards. Nothing else
+        // about the open clip is torn down.
+        let resume_at = self.current_position();
+        let was_playing = self.playing;
+        if was_playing {
+            self.player.stop();
+            self.playing = false;
+        }
+        let mut renamed = false;
+        for _ in 0..RENAME_RETRIES {
+            if std::fs::rename(old_path, &target).is_ok() {
+                renamed = true;
+                break;
+            }
+            std::thread::sleep(RENAME_RETRY_DELAY);
+        }
+        if !renamed {
+            if was_playing {
+                self.start_playback(resume_at);
+            }
+            return Err("rename_failed");
+        }
+
+        let mut library = self.library.clone();
+        library.replace_path(old_path, Some(&target));
+        if !self.store_library(library.clone(), lang) {
+            // Keep the in-memory gallery pointed at the renamed file if the preference write failed.
+            self.library = library;
+        }
+        // Update the open view in place instead of reloading the whole gallery:
+        // the preview modal, the playing clip and its thumbnail stay intact.
+        self.apply_renamed_path(old_path, &target);
+        if was_playing {
+            self.start_playback(resume_at);
+        } else {
+            self.request_frame();
+        }
+        Ok(())
+    }
+
+    /// Retargets the in-memory gallery (groups, imported clips, textures and the
+    /// open clip) after a file was renamed on disk.
+    fn apply_renamed_path(&mut self, old: &Path, new: &Path) {
+        self.sort_dirty = true;
+        let target = new.to_path_buf();
+        let mut retarget = |clip: &mut Clip| {
+            if clip.path == old {
+                clip.path = target.clone();
+            }
+        };
+        for (_, clips) in &mut self.groups {
+            clips.iter_mut().for_each(&mut retarget);
+        }
+        self.imported.iter_mut().for_each(&mut retarget);
+        if let Some(clip) = self.selected.as_mut() {
+            retarget(clip);
+        }
+        if let Some(highlight) = self.highlight.as_mut() {
+            if highlight == old {
+                *highlight = target.clone();
+            }
+        }
+        let old_key = old.to_string_lossy().to_string();
+        let new_key = new.to_string_lossy().to_string();
+        if self.output_paths.remove(old) {
+            self.output_paths.insert(new.to_path_buf());
+        }
+        if let Some(version) = self.thumb_versions.remove(&old_key) {
+            self.thumb_versions.insert(new_key.clone(), version);
+        }
+        if let Some(texture) = self.textures.remove(&old_key) {
+            self.textures.insert(new_key.clone(), texture);
+        }
+        if let Some(duration) = self.durations.remove(&old_key) {
+            self.durations.insert(new_key.clone(), duration);
+        }
+        if let Some(version) = self.duration_versions.remove(&old_key) {
+            self.duration_versions.insert(new_key.clone(), version);
+        }
+        if let Some(entry) = self.duration_cache.remove(old) {
+            self.duration_cache.insert(new.to_path_buf(), entry);
+            self.duration_cache_dirty = true;
+        }
+        if self.scan.is_some() {
+            self.start_scan();
+        }
+    }
+}
+
+struct Section<'a> {
+    name: &'a str,
+    clips: Vec<&'a Clip>,
+    imported: bool,
+}
+
+const OUTPUT_GROUP: &str = "\0output";
+
+/// Windows briefly refuses to rename a file that a decoder still holds open, so
+/// the rename is retried — but only for a bounded time (~250 ms), because this
+/// runs on the UI thread.
+const RENAME_RETRIES: usize = 10;
+const RENAME_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// One gallery category (game / imported) with the space it occupies.
+pub struct CategoryUsage {
+    pub name: String,
+    pub size: u64,
+    pub count: usize,
+    pub color: Color32,
+    /// Game name for the icon; `None` for synthetic categories.
+    pub game: Option<String>,
+}
+
+const CATEGORY_COLORS: [Color32; 12] = [
+    Color32::from_rgb(96, 205, 255),
+    Color32::from_rgb(122, 219, 158),
+    Color32::from_rgb(255, 178, 92),
+    Color32::from_rgb(232, 140, 200),
+    Color32::from_rgb(174, 152, 255),
+    Color32::from_rgb(255, 122, 122),
+    Color32::from_rgb(140, 212, 232),
+    Color32::from_rgb(202, 206, 122),
+    Color32::from_rgb(255, 150, 80),
+    Color32::from_rgb(132, 192, 122),
+    Color32::from_rgb(196, 164, 124),
+    Color32::from_rgb(152, 164, 196),
+];
+
+/// Stable, theme-independent colour for a category/name.
+pub fn category_color(name: &str) -> Color32 {
+    let hash = name.bytes().fold(7usize, |hash, byte| {
+        hash.wrapping_mul(31).wrapping_add(usize::from(byte))
+    });
+    CATEGORY_COLORS[hash % CATEGORY_COLORS.len()]
+}
+
+fn format_bytes(size: u64) -> String {
+    let mb = size as f64 / 1_000_000.0;
+    if mb >= 1_000.0 {
+        format!("{:.2} GB", mb / 1_000.0)
+    } else {
+        format!("{mb:.1} MB")
+    }
+}
+
+fn usage_row(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).size(11.5));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(theme::mono(value).size(11.0).color(color));
+        });
+    });
+}
+
+/// Right-click menu with the disk usage of one category (and of the clicked clip).
+fn usage_menu(
+    response: &egui::Response,
+    title: &str,
+    usage: impl FnOnce() -> ((usize, u64, u64), u64),
+    lang: Lang,
+    clip: Option<&Clip>,
+) {
+    egui::Popup::context_menu(response).width(212.0).show(|ui| {
+        let (stats, all_bytes) = usage();
+        let palette = Palette::get(ui);
+        ui.set_width(202.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        widgets::animate_menu(ui);
+        if let Some(clip) = clip {
+            ui.add(egui::Label::new(RichText::new(clip.name()).size(13.0).strong()).truncate());
+            ui.label(
+                theme::mono(format!(
+                    "{}  ·  {}",
+                    format_clip_date(clip.mtime),
+                    format_bytes(clip.size)
+                ))
+                .size(10.5)
+                .color(palette.muted),
+            );
+            ui.separator();
+        }
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
+            ui.painter().rect_filled(rect, 2, category_color(title));
+            ui.add_space(2.0);
+            ui.label(RichText::new(title).size(12.0).strong());
+        });
+        ui.separator();
+        usage_row(
+            ui,
+            t(lang, "clips_count"),
+            stats.0.to_string(),
+            palette.muted,
+        );
+        usage_row(
+            ui,
+            t(lang, "total_size"),
+            format_bytes(stats.1),
+            palette.text,
+        );
+        usage_row(
+            ui,
+            t(lang, "largest_clip"),
+            format_bytes(stats.2),
+            palette.text,
+        );
+        let share = if all_bytes > 0 {
+            stats.1 as f64 / all_bytes as f64 * 100.0
+        } else {
+            0.0
+        };
+        usage_row(
+            ui,
+            t(lang, "share"),
+            format!("{share:.1} %"),
+            palette.accent,
+        );
+    });
+}
+
+fn dated_name(stem: &str) -> Option<(&str, chrono::NaiveDateTime)> {
+    let stem = stem.strip_suffix(".DVR").unwrap_or(stem);
+    let (prefix, time) = stem.rsplit_once(" - ")?;
+    let (name, date) = prefix.rsplit_once(' ')?;
+    let mut clock = time.split('.');
+    let hours = clock.next()?;
+    let minutes = clock.next()?;
+    let seconds = clock.next()?;
+    if let Some(frames) = clock.next() {
+        if frames.len() != 2 || !frames.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+    }
+    if clock.next().is_some() {
+        return None;
+    }
+    let timestamp = chrono::NaiveDateTime::parse_from_str(
+        &format!("{date} {hours}:{minutes}:{seconds}"),
+        "%Y.%m.%d %H:%M:%S",
+    )
+    .ok()?;
+    Some((name, timestamp))
+}
+
+fn original_export_name(stem: &str) -> &str {
+    if let Some((base, _)) = stem.rsplit_once(" - CG ") {
+        return base;
+    }
+    if let Some(legacy) = stem.strip_prefix("CutGut_") {
+        if let Some((base, _)) = legacy.rsplit_once(".DVR_") {
+            return base;
+        }
+    }
+    stem
+}
+
+fn recording_date(clip: &Clip) -> Option<String> {
+    recording_datetime(clip).map(|date| date.format("%Y-%m-%d %H:%M").to_string())
+}
+
+fn recording_datetime(clip: &Clip) -> Option<chrono::NaiveDateTime> {
+    let stem = clip.path.file_stem()?.to_str()?;
+    let (name, date) = dated_name(original_export_name(stem))?;
+    let folder = clip.path.parent()?.file_name()?.to_str()?;
+    if game_icons::game_name(name).eq_ignore_ascii_case(&clip.group)
+        || name.eq_ignore_ascii_case(folder)
+    {
+        Some(date)
+    } else {
+        None
+    }
+}
+
+fn scan_gallery(
+    root: &Path,
+    output: &Path,
+    export_games: &BTreeMap<PathBuf, String>,
+    cache_dir: &Path,
+    mut publish: impl FnMut(GalleryScan, bool) -> bool,
+) {
+    let groups = media::scan_gallery_media(root);
+    let exports = if output.as_os_str().is_empty() {
+        Vec::new()
+    } else {
+        media::scan_gallery_media(output)
+    };
+    let mut hasher = DefaultHasher::new();
+    output.hash(&mut hasher);
+    let cache_file = cache_dir.join(format!("games-{:016x}.json", hasher.finish()));
+    let mut cache: GameCache = std::fs::read(&cache_file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    let missing: Vec<_> = exports
+        .iter()
+        .flat_map(|(_, clips)| clips)
+        .filter(|clip| {
+            !media::is_gallery_image(&clip.path)
+                && !cache
+                    .get(&clip.path)
+                    .is_some_and(|(mtime, size, _)| (*mtime, *size) == (clip.mtime, clip.size))
+        })
+        .collect();
+
+    let first = scan_with_output(
+        groups.clone(),
+        exports.clone(),
+        output,
+        export_games,
+        &cache,
+    );
+    if !publish(first, missing.is_empty()) || missing.is_empty() {
+        return;
+    }
+    let mut found = Vec::new();
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel();
+        let workers = 4;
+        for i in 0..workers {
+            let tx = tx.clone();
+            let missing = &missing;
+            scope.spawn(move || {
+                for clip in missing.iter().skip(i).step_by(workers) {
+                    if let Ok(game) = media::probe_cutgut_game(&clip.path) {
+                        if tx
+                            .send((clip.path.clone(), (clip.mtime, clip.size, game)))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+        drop(tx);
+        found.extend(rx);
+    });
+    cache.extend(found);
+    cache.retain(|path, _| {
+        exports
+            .iter()
+            .flat_map(|(_, clips)| clips)
+            .any(|clip| &clip.path == path)
+    });
+    use std::io::Write as _;
+    if std::fs::create_dir_all(cache_dir).is_ok() {
+        if let Ok(mut file) = tempfile::NamedTempFile::new_in(cache_dir) {
+            if serde_json::to_writer(&mut file, &cache).is_ok() && file.flush().is_ok() {
+                let _ = file.persist(cache_file);
+            }
+        }
+    }
+    publish(
+        scan_with_output(groups, exports, output, export_games, &cache),
+        true,
+    );
+}
+
+fn scan_with_output(
+    mut groups: Groups,
+    exports: Groups,
+    output: &Path,
+    export_games: &BTreeMap<PathBuf, String>,
+    cache: &GameCache,
+) -> GalleryScan {
+    let mut paths = HashSet::new();
+    let mut grouped_exports = Vec::new();
+    let root_folder = output.file_name();
+    for (_, clips) in exports {
+        for clip in clips {
+            if !paths.insert(clip.path.clone()) {
+                continue;
+            }
+            let stem = clip
+                .path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            let original = original_export_name(stem);
+            let game = cache
+                .get(&clip.path)
+                .filter(|(mtime, size, _)| (*mtime, *size) == (clip.mtime, clip.size))
+                .and_then(|(_, _, game)| game.clone())
+                .or_else(|| export_games.get(&clip.path).cloned())
+                .or_else(|| {
+                    dated_name(original).map(|(name, _)| game_icons::game_name(name).to_owned())
+                })
+                .or_else(|| {
+                    (Some(std::ffi::OsStr::new(&clip.group)) != root_folder)
+                        .then(|| clip.group.clone())
+                })
+                .unwrap_or_else(|| OUTPUT_GROUP.to_owned());
+            grouped_exports.push((game, vec![clip]));
+        }
+    }
+    for (_, clips) in &mut groups {
+        clips.retain(|clip| !paths.contains(&clip.path));
+    }
+    groups.retain(|(_, clips)| !clips.is_empty());
+    groups.extend(grouped_exports);
+    (group_games(groups), paths)
+}
+
+fn group_games(folders: Vec<(String, Vec<Clip>)>) -> Vec<(String, Vec<Clip>)> {
+    let mut groups: BTreeMap<String, Vec<Clip>> = BTreeMap::new();
+    for (folder, clips) in folders {
+        let name = game_icons::game_name(&folder);
+        let game = groups.entry(name.to_owned()).or_default();
+        game.extend(clips.into_iter().map(|mut clip| {
+            if clip.group != name {
+                clip.group = name.to_owned();
+            }
+            clip
+        }));
+    }
+    for clips in groups.values_mut() {
+        clips.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
+    }
+    let unknown_exports = groups.remove(OUTPUT_GROUP);
+    groups
+        .into_iter()
+        .chain(unknown_exports.map(|clips| (OUTPUT_GROUP.to_owned(), clips)))
+        .collect()
+}
+
+fn section_heading(ui: &egui::Ui, section: &Section<'_>, rect: Rect, game_icons: &GameIcons) {
+    let palette = Palette::get(ui);
+    let painter = ui.painter();
+    let icon = Rect::from_center_size(
+        egui::pos2(rect.left() + 12.0, rect.center().y),
+        Vec2::splat(24.0),
+    );
+    if section.imported {
+        icons::paint(painter, Icon::Upload, icon, palette.accent, 1.6);
+    } else {
+        game_icons.paint(painter, section.name, icon);
+    }
+    let text = painter.layout_no_wrap(
+        section.name.to_owned(),
+        FontId::proportional(15.0),
+        palette.text,
+    );
+    let left = icon.right() + 5.0;
+    let right = left + text.size().x;
+    painter.galley(
+        egui::pos2(left, rect.center().y - text.size().y * 0.5),
+        text,
+        palette.text,
+    );
+    let count = painter.layout_no_wrap(
+        section.clips.len().to_string(),
+        FontId::monospace(10.5),
+        palette.muted,
+    );
+    painter.galley(
+        egui::pos2(right + 5.0, rect.center().y - count.size().y * 0.5),
+        count,
+        palette.muted,
+    );
+}
+
+fn blurred_backdrop(path: &Path) -> Option<egui::ColorImage> {
+    let image = image::open(path).ok()?.thumbnail(144, 90).to_rgba8();
+    let blurred = image::imageops::blur(&image, 9.0);
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [blurred.width() as usize, blurred.height() as usize],
+        blurred.as_raw(),
+    ))
+}
+
+fn format_time(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    format!("{}:{:02}", total / 60, total % 60)
+}
+
+/// Gallery duration badge: `30s`, `1m 30s`, or `1h 2m 3s` over an hour.
+/// Gallery duration badge: `30s`, `1m 30s`, or `1h 2m 3s` over an hour.
+/// Zero trailing units are omitted, so exactly a minute is just `1m`.
+fn format_duration(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    if total < 60 {
+        format!("{total}s")
+    } else if total < 3600 {
+        let (minutes, secs) = (total / 60, total % 60);
+        if secs == 0 {
+            format!("{minutes}m")
+        } else {
+            format!("{minutes}m {secs}s")
+        }
+    } else {
+        let (hours, minutes, secs) = (total / 3600, (total % 3600) / 60, total % 60);
+        if minutes == 0 && secs == 0 {
+            format!("{hours}h")
+        } else if secs == 0 {
+            format!("{hours}h {minutes}m")
+        } else {
+            format!("{hours}h {minutes}m {secs}s")
+        }
+    }
+}
+
+fn format_clip_date(epoch_secs: u64) -> String {
+    chrono::Local
+        .timestamp_opt(epoch_secs as i64, 0)
+        .single()
+        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+        .unwrap_or_else(|| media::format_date_time(epoch_secs))
+}
+
+fn thumbnail_workers(
+    cache: &Path,
+    ctx: &egui::Context,
+) -> (mpsc::Sender<Clip>, Receiver<ThumbMsg>) {
+    let (requests, pending) = mpsc::channel::<Clip>();
+    let (results, received) = mpsc::channel();
+    let pending = Arc::new(Mutex::new(pending));
+    for _ in 0..3 {
+        let pending = pending.clone();
+        let results = results.clone();
+        let cache = cache.to_path_buf();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || loop {
+            let Ok(clip) = pending.lock().unwrap().recv() else {
+                break;
+            };
+            let path = thumb_cache_path(&cache, &clip);
+            let image = if media::is_gallery_image(&clip.path) {
+                load_gallery_image(&clip.path, 320)
+            } else {
+                read_thumbnail(&path).or_else(|| {
+                    std::fs::create_dir_all(&cache).ok()?;
+                    let scratch = tempfile::tempdir_in(&cache).ok()?;
+                    let thumbnail = scratch.path().join("thumbnail.jpg");
+                    let source = clip.path.to_string_lossy();
+                    let target = thumbnail.to_string_lossy();
+                    media::generate_thumbnail(&source, &target, Some(0.8))
+                        .or_else(|_| media::generate_thumbnail(&source, &target, Some(0.0)))
+                        .ok()?;
+                    let image = read_thumbnail(&thumbnail)?;
+                    let _ = std::fs::rename(thumbnail, path);
+                    Some(image)
+                })
+            };
+            if results.send(ThumbMsg { clip, image }).is_err() {
+                break;
+            }
+            ctx.request_repaint();
+        });
+    }
+    (requests, received)
+}
+
+fn duration_workers(ctx: &egui::Context) -> (mpsc::Sender<Clip>, Receiver<DurationMsg>) {
+    let (requests, pending) = mpsc::channel::<Clip>();
+    let (results, received) = mpsc::channel();
+    let pending = Arc::new(Mutex::new(pending));
+    for _ in 0..2 {
+        let pending = pending.clone();
+        let results = results.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || loop {
+            let Ok(clip) = pending.lock().unwrap().recv() else {
+                break;
+            };
+            let duration = media::probe_duration(&clip.path);
+            if results.send(DurationMsg { clip, duration }).is_err() {
+                break;
+            }
+            ctx.request_repaint();
+        });
+    }
+    (requests, received)
+}
+
+fn load_gallery_image(path: &Path, max_side: u32) -> Option<egui::ColorImage> {
+    let mut image = image::open(path).ok()?;
+    if image.width().max(image.height()) > max_side {
+        image = image.thumbnail(max_side, max_side);
+    }
+    let rgba = image.into_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [rgba.width() as usize, rgba.height() as usize],
+        rgba.as_raw(),
+    ))
+}
+
+fn read_thumbnail(path: &Path) -> Option<egui::ColorImage> {
+    let image = image::open(path).ok()?.to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    ))
+}
+
+fn truncate_middle(text: &str, max: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max {
+        return text.to_string();
+    }
+    let head = max / 2 - 1;
+    let tail = max - head - 1;
+    let start: String = chars.iter().take(head).collect();
+    let end: String = chars.iter().skip(chars.len() - tail).collect();
+    format!("{start}…{end}")
+}
+
+fn thumb_cache_path(cache_dir: &Path, clip: &Clip) -> PathBuf {
+    let mut hasher = DefaultHasher::new();
+    clip.path.to_string_lossy().hash(&mut hasher);
+    clip.mtime.hash(&mut hasher);
+    let key = format!("{:016x}", hasher.finish());
+    cache_dir.join(format!("{key}.jpg"))
+}
+
+fn open_folder(path: &str) {
+    if Path::new(path).is_dir() {
+        let _ = std::process::Command::new("explorer").arg(path).spawn();
+    }
+}
+
+fn reveal_path(path: &str) {
+    let _ = std::process::Command::new("explorer")
+        .arg("/select,")
+        .arg(path)
+        .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_navigation_follows_the_filtered_gallery_order() {
+        let mut gallery = Gallery::new(String::new(), egui::Context::default());
+        let clip = |path: &str| Clip {
+            path: PathBuf::from(path),
+            group: "Game".into(),
+            size: 0,
+            mtime: 0,
+        };
+        gallery.groups.push((
+            "Game".into(),
+            vec![clip("one.mp4"), clip("two.mp4"), clip("three.mp4")],
+        ));
+        gallery
+            .groups
+            .push(("Other".into(), vec![clip("four.mp4")]));
+        let selected = Path::new("three.mp4");
+        let (previous, next) = gallery.neighbors(selected, Lang::En);
+        assert_eq!(previous.unwrap().path, Path::new("two.mp4"));
+        assert_eq!(next.unwrap().path, Path::new("four.mp4"));
+        gallery.filter = Filter::Favorites;
+        gallery.library.favorites = [PathBuf::from("one.mp4"), selected.to_owned()].into();
+        let (previous, next) = gallery.neighbors(selected, Lang::En);
+        assert_eq!(previous.unwrap().path, Path::new("one.mp4"));
+        assert!(next.is_none());
+    }
+
+    #[test]
+    fn duration_formatting() {
+        assert_eq!(format_duration(0.0), "0s");
+        assert_eq!(format_duration(42.4), "42s");
+        assert_eq!(format_duration(42.6), "43s");
+        assert_eq!(format_duration(60.0), "1m");
+        assert_eq!(format_duration(90.0), "1m 30s");
+        assert_eq!(format_duration(605.0), "10m 5s");
+        assert_eq!(format_duration(3599.6), "1h");
+        assert_eq!(format_duration(3660.0), "1h 1m");
+        assert_eq!(format_duration(3723.0), "1h 2m 3s");
+    }
+
+    #[test]
+    fn exported_clip_is_highlighted_until_opened() {
+        let mut gallery = Gallery::new(String::new(), egui::Context::default());
+        gallery.filter = Filter::Favorites;
+        gallery.search = "nothing".into();
+        let path = PathBuf::from("export.mp4");
+        gallery.export_finished(path.clone(), None, Lang::En);
+        assert_eq!(gallery.highlight.as_deref(), Some(path.as_path()));
+        assert!(gallery.highlight_scroll);
+        assert!(gallery.filter == Filter::All);
+        assert!(gallery.search.is_empty());
+        // Opening a different clip keeps the highlight...
+        gallery.open_clip(&Clip {
+            path: PathBuf::from("other.mp4"),
+            group: String::new(),
+            size: 0,
+            mtime: 0,
+        });
+        assert_eq!(gallery.highlight.as_deref(), Some(path.as_path()));
+        // ...opening the highlighted clip clears it.
+        gallery.open_clip(&Clip {
+            path: path.clone(),
+            group: String::new(),
+            size: 0,
+            mtime: 0,
+        });
+        assert!(gallery.highlight.is_none());
+        assert!(!gallery.highlight_scroll);
+    }
+
+    #[test]
+    fn renamed_exports_keep_the_game_stored_in_the_video() {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("source.mp4");
+        let output = root.path().join("outputs");
+        let args = [
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=160x90:rate=24",
+            "-t",
+            "1",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            input.to_str().unwrap(),
+        ]
+        .map(str::to_owned);
+        let generated = ffmpeg::run_process(&ffmpeg::ffmpeg_path(), &args).unwrap();
+        assert!(
+            generated.status.success(),
+            "{}",
+            String::from_utf8_lossy(&generated.stderr)
+        );
+
+        for extension in ["mp4", "mkv"] {
+            let path = output.join(format!("export.{extension}"));
+            let crop = cutgut::plan::CropBox {
+                x: 0,
+                y: 0,
+                w: 144,
+                h: 80,
+                ratio_type: "custom".into(),
+            };
+            ffmpeg::encode_video_with_game(
+                input.to_str().unwrap(),
+                path.to_str().unwrap(),
+                0.0,
+                1.0,
+                20.0,
+                "auto",
+                Some(cutgut::plan::VideoCodec::H264),
+                "fast",
+                Some(false),
+                (extension == "mkv").then_some(&crop),
+                Some("Valorant"),
+                &mut |_| {},
+                &ffmpeg::CancellationToken::new(),
+            )
+            .unwrap();
+            std::fs::rename(path, output.join(format!("Mój najlepszy klip.{extension}"))).unwrap();
+        }
+
+        let cache = root.path().join("cache");
+        let mut groups = Vec::new();
+        let mut updates = Vec::new();
+        for _ in 0..2 {
+            scan_gallery(
+                root.path(),
+                &output,
+                &BTreeMap::new(),
+                &cache,
+                |(result, _), finished| {
+                    groups = result;
+                    updates.push(finished);
+                    true
+                },
+            );
+        }
+        assert_eq!(updates, [false, true, true]);
+        let valorant = groups.iter().find(|(game, _)| game == "Valorant").unwrap();
+        assert_eq!(valorant.1.len(), 2);
+    }
+
+    #[test]
+    fn refreshing_keeps_unchanged_thumbnails() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("clip.mp4");
+        std::fs::write(&path, []).unwrap();
+        let clip = Clip::from_video_path(&path, "Test").unwrap();
+        let key = path.to_string_lossy().into_owned();
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::new(root.path().to_string_lossy().into_owned(), ctx.clone());
+        gallery.textures.insert(
+            key.clone(),
+            ctx.load_texture(
+                "thumbnail",
+                egui::ColorImage::filled([1, 1], Color32::WHITE),
+                egui::TextureOptions::LINEAR,
+            ),
+        );
+        gallery
+            .thumb_versions
+            .insert(key.clone(), (clip.mtime, clip.size));
+        let texture = gallery.textures[&key].id();
+        gallery.reload();
+        assert_eq!(gallery.textures[&key].id(), texture);
+        for _ in 0..100 {
+            gallery.poll_scan();
+            if gallery.scan.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(gallery.scanned);
+        gallery.close_modal();
+        assert_eq!(gallery.textures[&key].id(), texture);
+    }
+
+    #[test]
+    fn output_filter_keeps_custom_exports_with_their_source_game() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("outputs");
+        std::fs::create_dir(&output).unwrap();
+        let custom = output.join("My highlight.mp4");
+        let dated =
+            output.join("Counter-strike 2 2026.11.06 - 18.43.09.03.DVR - CG 2026-11-12.mp4");
+        let unknown = output.join("older clip.mp4");
+        let legacy = output
+            .join("CutGut_Counter-strike 2 2026.11.03 - 21.03.43.08.DVR_16_9_20261104_212854.mp4");
+        for path in [&custom, &dated, &legacy, &unknown] {
+            std::fs::write(path, []).unwrap();
+        }
+        let games = BTreeMap::from([(custom.clone(), "Counter-Strike 2".into())]);
+        let (groups, paths) = scan_with_output(
+            media::scan_gallery(root.path()),
+            media::scan_gallery(&output),
+            &output,
+            &games,
+            &GameCache::new(),
+        );
+        assert_eq!(paths.len(), 4);
+        let clips = &groups
+            .iter()
+            .find(|(game, _)| game == "Counter-Strike 2")
+            .unwrap()
+            .1;
+        assert_eq!(clips.len(), 3);
+        assert_eq!(
+            recording_date(clips.iter().find(|clip| clip.path == custom).unwrap()),
+            None
+        );
+        assert_eq!(
+            recording_date(clips.iter().find(|clip| clip.path == dated).unwrap()).as_deref(),
+            Some("2026-11-06 18:43")
+        );
+        assert_eq!(
+            groups
+                .iter()
+                .find(|(game, _)| game == OUTPUT_GROUP)
+                .unwrap()
+                .1[0]
+                .path,
+            unknown
+        );
+    }
+
+    #[test]
+    fn minecraft_aliases_form_one_section_in_clip_date_order() {
+        let mut folders = Vec::new();
+        for (index, name) in [
+            "Minecraft",
+            "java-runtime-epilson",
+            "Base Profile",
+            "Counter-strike 2",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            folders.push((
+                name.into(),
+                vec![Clip {
+                    path: PathBuf::from(format!("{name}.mp4")),
+                    group: name.into(),
+                    size: 0,
+                    mtime: index as u64,
+                }],
+            ));
+        }
+        let groups = group_games(folders);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].0, "Counter-Strike 2");
+        assert_eq!(groups[1].0, "Minecraft");
+        let minecraft = &groups[1].1;
+        assert!(minecraft.iter().all(|clip| clip.group == "Minecraft"));
+        assert_eq!(
+            minecraft.iter().map(|clip| clip.mtime).collect::<Vec<_>>(),
+            [2, 1, 0]
+        );
+    }
+
+    #[test]
+    fn scrolling_gallery_grid_hides_and_restores_filters() {
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::new(String::new(), ctx.clone());
+        gallery.scanned = true;
+        gallery.groups.push((
+            "Minecraft".into(),
+            (0..40)
+                .map(|id| Clip {
+                    path: PathBuf::from(format!("{id}.mp4")),
+                    group: "Minecraft".into(),
+                    size: 0,
+                    mtime: id,
+                })
+                .collect(),
+        ));
+        let mut frame = |wheel: f32, scroll_locked: bool| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1000.0, 650.0))),
+                ..Default::default()
+            };
+            input
+                .events
+                .push(egui::Event::PointerMoved(egui::pos2(450.0, 350.0)));
+            if wheel != 0.0 {
+                input.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, wheel),
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    gallery.ui(ui, ctx, Lang::Pl, false, scroll_locked)
+                });
+            });
+            gallery.filters_open
+        };
+        assert!(frame(0.0, false));
+        assert!(frame(-100.0, true));
+        assert!(!frame(-100.0, false));
+        assert!(frame(100.0, false));
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+
+    fn clip(path: &str, size: u64) -> Clip {
+        Clip {
+            path: PathBuf::from(path),
+            group: String::new(),
+            size,
+            mtime: 0,
+        }
+    }
+
+    #[test]
+    fn category_stats_and_usage_agree() {
+        let mut gallery = Gallery::new(String::new(), egui::Context::default());
+        gallery.groups = vec![
+            (
+                "Game A".to_owned(),
+                vec![clip("C:/a1.mp4", 100), clip("C:/a2.mp4", 300)],
+            ),
+            ("Game B".to_owned(), vec![clip("C:/b1.mp4", 600)]),
+        ];
+        gallery.imported = vec![clip("C:/i.mp4", 1_000)];
+
+        assert_eq!(gallery.total_bytes(), 2_000);
+        assert_eq!(
+            gallery.category_stats(&Filter::Group("Game A".to_owned())),
+            (2, 400, 300)
+        );
+        assert_eq!(gallery.category_stats(&Filter::All), (4, 2_000, 1_000));
+
+        let usage = gallery.usage(Lang::En);
+        assert_eq!(usage.len(), 3);
+        assert_eq!(usage[0].name, "Imported");
+        assert_eq!(usage[0].size, 1_000);
+        assert_eq!(usage[0].count, 1);
+        assert!(usage[0].game.is_none());
+        let game = &usage[1];
+        assert_eq!(game.name, "Game B");
+        assert_eq!(game.game.as_deref(), Some("Game B"));
+        assert_eq!(game.color, category_color("Game B"));
+    }
+}
