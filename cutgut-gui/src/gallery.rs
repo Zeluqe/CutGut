@@ -1963,28 +1963,6 @@ impl Gallery {
                             {
                                 self.toggle_favorite(&clip.path, lang);
                             }
-                            let next_clicked = ui
-                                .add_enabled_ui(can_navigate && next.is_some(), |ui| {
-                                    widgets::icon_square(ui, Icon::Next, t(lang, "next_clip"), 32.0)
-                                })
-                                .inner
-                                .clicked();
-                            let previous_clicked = ui
-                                .add_enabled_ui(can_navigate && previous.is_some(), |ui| {
-                                    widgets::icon_square(
-                                        ui,
-                                        Icon::Previous,
-                                        t(lang, "previous_clip"),
-                                        32.0,
-                                    )
-                                })
-                                .inner
-                                .clicked();
-                            if next_clicked {
-                                navigate = next.take();
-                            } else if previous_clicked {
-                                navigate = previous.take();
-                            }
                         });
                     });
                     ui.add_space(4.0);
@@ -2002,6 +1980,9 @@ impl Gallery {
                     }
                     let painter = ui.painter_at(preview_rect);
                     painter.rect_filled(preview_rect, 10, Color32::from_rgb(13, 15, 17));
+                    // The fitted picture, used to place the navigation arrows inside
+                    // the black bars beside it.
+                    let mut picture_rect: Option<Rect> = None;
                     let texture = self
                         .preview_tex
                         .as_ref()
@@ -2022,6 +2003,7 @@ impl Gallery {
                         let image_rect =
                             Rect::from_center_size(preview_rect.center(), size * fit * zoom);
                         let tint = Color32::from_white_alpha((255.0 * (0.55 + 0.45 * eased)) as u8);
+                        picture_rect = Some(image_rect);
                         theme::rounded_image_tinted(
                             &painter,
                             image_rect,
@@ -2059,22 +2041,40 @@ impl Gallery {
                         )
                     });
                     use widgets::PreviewAction;
+                    // Big overlay arrows: the quickest way to flip through a gallery.
+                    // They live in the letterbox bars when the aspect leaves any.
+                    let arrow = Self::preview_nav_arrows(
+                        ui,
+                        preview_rect,
+                        picture_rect.unwrap_or(preview_rect),
+                        (can_navigate && previous.is_some()).then(|| t(lang, "previous_clip")),
+                        (can_navigate && next.is_some()).then(|| t(lang, "next_clip")),
+                    );
+                    if arrow < 0 {
+                        navigate = previous.take();
+                    } else if arrow > 0 {
+                        navigate = next.take();
+                    }
                     let image = (!is_image && !is_audio && self.selected_info.is_some())
                         .then_some(preview_rect);
-                    match self
-                        .preview_press
-                        .update(&preview_response, image, can_navigate)
-                    {
-                        PreviewAction::Drag => crate::drag_out::drag_file_out(&clip.path),
-                        PreviewAction::Click if !is_image => self.toggle_play(),
-                        PreviewAction::Hold(rate) => {
-                            self.change_preview_rate(rate);
-                            if !self.playing {
-                                self.toggle_play();
+                    if arrow == 0 {
+                        match self
+                            .preview_press
+                            .update(&preview_response, image, can_navigate)
+                        {
+                            PreviewAction::Drag => crate::drag_out::drag_file_out(&clip.path),
+                            PreviewAction::Click if !is_image => self.toggle_play(),
+                            PreviewAction::Hold(rate) => {
+                                self.change_preview_rate(rate);
+                                if !self.playing {
+                                    self.toggle_play();
+                                }
                             }
+                            PreviewAction::Release => {
+                                self.change_preview_rate(PlaybackRate::Normal)
+                            }
+                            _ => {}
                         }
-                        PreviewAction::Release => self.change_preview_rate(PlaybackRate::Normal),
-                        _ => {}
                     }
                     preview_response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if !is_image {
@@ -2149,6 +2149,87 @@ impl Gallery {
         } else if let Some(clip) = navigate {
             self.open_clip(&clip);
         }
+    }
+
+    /// Draws the previous/next clip arrows over the preview.
+    ///
+    /// Each arrow sits in the middle of the black bar beside the picture; when the
+    /// clip is full-bleed (no bars) it is inset over the picture instead. Hover grows
+    /// and lightens the circle with a short animation rather than snapping.
+    /// Returns `-1` for "previous", `1` for "next" and `0` when nothing was clicked.
+    fn preview_nav_arrows(
+        ui: &mut egui::Ui,
+        area: Rect,
+        picture: Rect,
+        previous: Option<&str>,
+        next: Option<&str>,
+    ) -> i8 {
+        let size = 56.0_f32.min(area.height() * 0.62);
+        if size < 22.0 {
+            return 0;
+        }
+        let left_bar = (picture.left() - area.left()).max(0.0);
+        let right_bar = (area.right() - picture.right()).max(0.0);
+        let inset = 14.0;
+        let left_x = if left_bar >= size + 10.0 {
+            picture.left() - left_bar * 0.5
+        } else {
+            area.left() + inset + size * 0.5
+        };
+        let right_x = if right_bar >= size + 10.0 {
+            picture.right() + right_bar * 0.5
+        } else {
+            area.right() - inset - size * 0.5
+        };
+        let y = area.center().y;
+        let painter = ui.painter_at(area);
+
+        let mut clicked = 0;
+        for (x, icon, hint, delta, id) in [
+            (left_x, Icon::Previous, previous, -1, "preview_previous"),
+            (right_x, Icon::Next, next, 1, "preview_next"),
+        ] {
+            let rect = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(size + 10.0));
+            let response = ui.interact(rect, egui::Id::new(id), Sense::click());
+            let enabled = hint.is_some();
+            let hovered = enabled && response.hovered();
+            let glow = ui
+                .ctx()
+                .animate_bool_with_time(response.id.with("hover"), hovered, 0.14);
+            let radius = size * (0.47 + 0.06 * glow);
+            let center = rect.center();
+            painter.circle_filled(
+                center,
+                radius,
+                Color32::from_black_alpha((128.0 + 62.0 * glow) as u8),
+            );
+            painter.circle_stroke(
+                center,
+                radius,
+                Stroke::new(
+                    1.2_f32,
+                    Color32::from_white_alpha((44.0 + 56.0 * glow) as u8),
+                ),
+            );
+            let icon_alpha = if enabled { 220.0 + 35.0 * glow } else { 88.0 };
+            icons::paint(
+                &painter,
+                icon,
+                Rect::from_center_size(center, Vec2::splat(size * 0.32)),
+                Color32::from_white_alpha(icon_alpha as u8),
+                2.2,
+            );
+            if let Some(hint) = hint {
+                let hit = response.clicked();
+                response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(hint.to_owned());
+                if hit {
+                    clicked = delta;
+                }
+            }
+        }
+        clicked
     }
 
     /// Short feedback badge in the middle of the picture: (||) right after a
