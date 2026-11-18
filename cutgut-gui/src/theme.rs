@@ -502,6 +502,81 @@ enum ImageEffect {
 }
 
 impl BackgroundPreset {
+    /// Tiny 16:9 preview of the theme, drawn in front of its name in the picker.
+    pub fn thumbnail(&self) -> Option<&'static [u8]> {
+        let bytes: &'static [u8] = match self.id {
+            "orchid-dusk" => include_bytes!("../assets/backgrounds/thumbs/orchid-dusk.jpg"),
+            "ember-dusk" => include_bytes!("../assets/backgrounds/thumbs/ember-dusk.jpg"),
+            "paper-mesh-gradient-beach" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-mesh-gradient-beach.jpg")
+            }
+            "aurora-blobs" => include_bytes!("../assets/backgrounds/thumbs/aurora-blobs.jpg"),
+            "1960s-rust" => include_bytes!("../assets/backgrounds/thumbs/1960s-rust.jpg"),
+            "paper-static-mesh-gradient-1960s" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-static-mesh-gradient-1960s.jpg")
+            }
+            "paper-smoke-ring-cloud" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-smoke-ring-cloud.jpg")
+            }
+            "light-leak" => include_bytes!("../assets/backgrounds/thumbs/light-leak.jpg"),
+            "halo-veil" => include_bytes!("../assets/backgrounds/thumbs/halo-veil.jpg"),
+            "plasma-pink" => include_bytes!("../assets/backgrounds/thumbs/plasma-pink.jpg"),
+            "cloud-sky" => include_bytes!("../assets/backgrounds/thumbs/cloud-sky.jpg"),
+            "paper-neuro-noise-ghost" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-neuro-noise-ghost.jpg")
+            }
+            "paper-warp-live-ink" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-warp-live-ink.jpg")
+            }
+            "paper-warp-cauldron-pot" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-warp-cauldron-pot.jpg")
+            }
+            "ribbed-sunset" => include_bytes!("../assets/backgrounds/thumbs/ribbed-sunset.jpg"),
+            "paper-fluted-glass-default" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-fluted-glass-default.jpg")
+            }
+            "paper-water-slow-mo" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-water-slow-mo.jpg")
+            }
+            "halftone-sunset" => include_bytes!("../assets/backgrounds/thumbs/halftone-sunset.jpg"),
+            "paper-halftone-cmyk-vintage" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-halftone-cmyk-vintage.jpg")
+            }
+            "crimson-dither" => include_bytes!("../assets/backgrounds/thumbs/crimson-dither.jpg"),
+            "gold-drift-dither" => {
+                include_bytes!("../assets/backgrounds/thumbs/gold-drift-dither.jpg")
+            }
+            "paper-dithering-swirl" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-dithering-swirl.jpg")
+            }
+            "paper-image-dithering-default" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-image-dithering-default.jpg")
+            }
+            "paper-swirl-default" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-swirl-default.jpg")
+            }
+            "paper-spiral-jungle" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-spiral-jungle.jpg")
+            }
+            "paper-gem-smoke-infrared" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-gem-smoke-infrared.jpg")
+            }
+            "paper-warp-passion" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-warp-passion.jpg")
+            }
+            "ripple-cursor" => include_bytes!("../assets/backgrounds/thumbs/ripple-cursor.jpg"),
+            "dot-swell" => include_bytes!("../assets/backgrounds/thumbs/dot-swell.jpg"),
+            "paper-grain-gradient-truchet" => {
+                include_bytes!("../assets/backgrounds/thumbs/paper-grain-gradient-truchet.jpg")
+            }
+            "grain-gradient-ember" => {
+                include_bytes!("../assets/backgrounds/thumbs/grain-gradient-ember.jpg")
+            }
+            _ => return None,
+        };
+        Some(bytes)
+    }
+
     fn image_effect(&self) -> Option<ImageEffect> {
         match self.id {
             "custom-media" => Some(ImageEffect::Plain),

@@ -121,6 +121,9 @@ type GameCache = BTreeMap<PathBuf, (u64, u64, Option<String>)>;
 /// frame or two, which is why the budget can be this small.
 const TEXTURE_BUDGET: usize = 200;
 
+/// How long the clip slide-in animation lasts.
+const SLIDE_TIME: f32 = 0.26;
+
 /// How long the fullscreen transport bar stays up after the mouse stops moving.
 const FULLSCREEN_BAR_IDLE: f64 = 2.6;
 
@@ -211,6 +214,10 @@ pub struct Gallery {
     modal_opened_at: Option<f64>,
     /// The preview asked for a fullscreen window, so closing it gives the frame back.
     preview_fullscreen: bool,
+    /// When the last clip change happened and which way it came from (-1 / +1),
+    /// used for the slide-in animation.
+    slide_at: Option<f64>,
+    slide_dir: f32,
     /// Where the fullscreen transport bar sits, so hovering it keeps it visible.
     fullscreen_bar: Option<Rect>,
     /// Last time the pointer moved in a fullscreen preview.
@@ -295,6 +302,8 @@ impl Gallery {
             backdrop_rx: None,
             modal_opened_at: None,
             preview_fullscreen: false,
+            slide_at: None,
+            slide_dir: 1.0,
             fullscreen_bar: None,
             fullscreen_bar_shown: None,
             volume: Volume::default(),
@@ -520,6 +529,7 @@ impl Gallery {
         self.still.clear();
         self.backdrop_rx = None;
         self.modal_opened_at = None;
+        self.slide_at = None;
         self.fullscreen_bar = None;
         self.fullscreen_bar_shown = None;
         self.open_on_scan = false;
@@ -1879,16 +1889,21 @@ impl Gallery {
         let (mut previous, mut next) = self.neighbors(&clip.path, lang);
         let can_navigate = !blocked && self.rename.is_none() && self.delete.is_none();
         let mut navigate = None;
+        let mut slide_dir = 0.0;
         if can_navigate && !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
-            navigate = ctx.input_mut(|input| {
-                if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
-                    previous.take()
-                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
-                    next.take()
-                } else {
-                    None
-                }
+            let (left, right) = ctx.input_mut(|input| {
+                (
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                )
             });
+            if left {
+                navigate = previous.take();
+                slide_dir = -1.0;
+            } else if right {
+                navigate = next.take();
+                slide_dir = 1.0;
+            }
         }
         // Fullscreen: the window itself goes fullscreen and the preview uses all
         // of it; there is no top bar, no outer gap and no rounded panel.
@@ -2051,14 +2066,30 @@ impl Gallery {
                             2.0,
                         );
                     } else if let Some(texture) = texture {
+                        // A neighbour rides in from its side, fading as it lands.
+                        let slide = self.slide_at.map_or(1.0, |start| {
+                            (((now - start) as f32) / SLIDE_TIME).clamp(0.0, 1.0)
+                        });
+                        let slide_eased = 1.0 - (1.0 - slide).powi(3);
+                        if slide < 1.0 {
+                            ctx.request_repaint();
+                        }
+                        let slide_dx =
+                            (1.0 - slide_eased) * picture_area.width() * 0.5 * self.slide_dir;
                         let size = texture.size_vec2();
                         let fit =
                             (picture_area.width() / size.x).min(picture_area.height() / size.y);
-                        let zoom = 0.90 + 0.10 * eased;
+                        let zoom = if slide < 1.0 {
+                            1.0
+                        } else {
+                            0.90 + 0.10 * eased
+                        };
                         let image_rect =
                             Rect::from_center_size(picture_area.center(), size * fit * zoom);
-                        let tint = Color32::from_white_alpha((255.0 * (0.55 + 0.45 * eased)) as u8);
+                        let fade = eased * slide_eased;
+                        let tint = Color32::from_white_alpha((255.0 * (0.55 + 0.45 * fade)) as u8);
                         picture_rect = Some(image_rect);
+                        let image_rect = image_rect.translate(Vec2::new(slide_dx, 0.0));
                         theme::rounded_image_tinted(
                             &painter,
                             image_rect,
@@ -2107,8 +2138,10 @@ impl Gallery {
                     );
                     if arrow < 0 {
                         navigate = previous.take();
+                        slide_dir = -1.0;
                     } else if arrow > 0 {
                         navigate = next.take();
+                        slide_dir = 1.0;
                     }
                     let image = (!is_image && !is_audio && self.selected_info.is_some())
                         .then_some(preview_rect);
@@ -2161,6 +2194,10 @@ impl Gallery {
                         }
                         ui.separator();
                         ui.add_space(2.0);
+                        // One row of equal buttons that spans the whole panel, so
+                        // the actions line up with the transport above them.
+                        let gap = ui.spacing().item_spacing.x;
+                        let button = ((width - 3.0 * gap) / 4.0).max(88.0);
                         ui.horizontal_wrapped(|ui| {
                             if !is_image
                                 && !is_audio
@@ -2169,7 +2206,7 @@ impl Gallery {
                                     Icon::Scissors,
                                     t(lang, "edit"),
                                     BtnKind::Primary,
-                                    0.0,
+                                    button,
                                 )
                                 .clicked()
                             {
@@ -2181,7 +2218,7 @@ impl Gallery {
                                 Icon::Pencil,
                                 t(lang, "rename"),
                                 BtnKind::Secondary,
-                                0.0,
+                                button,
                             )
                             .clicked()
                             {
@@ -2198,14 +2235,20 @@ impl Gallery {
                                 Icon::Folder,
                                 t(lang, "open_folder"),
                                 BtnKind::Ghost,
-                                0.0,
+                                button,
                             )
                             .clicked()
                             {
                                 reveal_path(&key);
                             }
-                            if widgets::icon_square(ui, Icon::Trash, t(lang, "delete"), 34.0)
-                                .clicked()
+                            if widgets::icon_button(
+                                ui,
+                                Icon::Trash,
+                                t(lang, "delete"),
+                                BtnKind::Danger,
+                                button,
+                            )
+                            .clicked()
                             {
                                 self.stop_playback();
                                 self.delete = Some(key.clone());
@@ -2232,6 +2275,9 @@ impl Gallery {
         } else if self.rename.is_none() && self.delete.is_none() && (close || escape) {
             self.close_modal();
         } else if let Some(clip) = navigate {
+            // The next clip rides in from the right, the previous one from the left.
+            self.slide_at = Some(ctx.input(|input| input.time));
+            self.slide_dir = slide_dir;
             self.open_clip(&clip);
         }
     }

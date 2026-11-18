@@ -179,6 +179,9 @@ pub struct CutGutApp {
     pending_theme: Option<PendingTheme>,
     theme_reveal: Option<theme::Reveal>,
     show_settings: bool,
+    /// Small textures of the background themes, decoded the first time the picker
+    /// is opened and reused afterwards.
+    theme_thumbs: std::collections::HashMap<&'static str, egui::TextureHandle>,
     show_keybinds: bool,
     gallery: Gallery,
     toast: Option<(String, Instant)>,
@@ -261,6 +264,7 @@ impl CutGutApp {
             pending_theme: None,
             theme_reveal: None,
             show_settings: false,
+            theme_thumbs: std::collections::HashMap::new(),
             show_keybinds: false,
             gallery,
             toast: None,
@@ -2565,6 +2569,7 @@ impl CutGutApp {
                             };
                             ui.label(label);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let is_default = self.settings.background_theme.is_empty();
                                 let selected =
                                     theme::background_preset(&self.settings.background_theme)
                                         .map_or(default, |preset| preset.label(lang));
@@ -2574,21 +2579,25 @@ impl CutGutApp {
                                     .selected_text(selected)
                                     .show_ui(ui, |ui| {
                                         widgets::animate_menu(ui);
-                                        changed |= ui
-                                            .selectable_value(
-                                                &mut self.settings.background_theme,
-                                                String::new(),
-                                                default,
-                                            )
-                                            .changed();
+                                        if widgets::theme_row(ui, None, default, is_default)
+                                            .clicked()
+                                        {
+                                            self.settings.background_theme.clear();
+                                            changed = true;
+                                        }
                                         for preset in theme::BACKGROUND_PRESETS {
-                                            if ui
-                                                .selectable_label(
-                                                    self.settings.background_theme == preset.id,
-                                                    preset.label(lang),
-                                                )
-                                                .clicked()
-                                                && self.settings.background_theme != preset.id
+                                            let thumb =
+                                                preset_thumb(ctx, &mut self.theme_thumbs, preset);
+                                            let selected =
+                                                self.settings.background_theme == preset.id;
+                                            if widgets::theme_row(
+                                                ui,
+                                                thumb.as_ref(),
+                                                preset.label(lang),
+                                                selected,
+                                            )
+                                            .clicked()
+                                                && !selected
                                             {
                                                 self.settings.background_theme =
                                                     preset.id.to_owned();
@@ -2705,13 +2714,13 @@ impl CutGutApp {
                             changed = true;
                         }
                         ui.separator();
-                        changed |= widgets::switch(
+                        changed |= widgets::switch_row(
                             ui,
                             &mut self.settings.pause_overlay,
                             t(lang, "pause_overlay"),
                         )
                         .changed();
-                        changed |= widgets::switch(
+                        changed |= widgets::switch_row(
                             ui,
                             &mut self.settings.gallery_on_startup,
                             t(lang, "gallery_startup"),
@@ -2925,6 +2934,27 @@ fn choose_folder(ui: &mut egui::Ui, lang: Lang, label: &str, path: &mut String) 
 }
 
 /// Interactively links the segments to the category icons and their totals.
+/// Decodes (once) the small preview of a background theme for the settings picker.
+fn preset_thumb(
+    ctx: &egui::Context,
+    cache: &mut std::collections::HashMap<&'static str, egui::TextureHandle>,
+    preset: &theme::BackgroundPreset,
+) -> Option<egui::TextureHandle> {
+    if let Some(texture) = cache.get(preset.id) {
+        return Some(texture.clone());
+    }
+    let bytes = preset.thumbnail()?;
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
+    let image = image.into_rgba8();
+    let pixels = egui::ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    );
+    let texture = ctx.load_texture(preset.id, pixels, egui::TextureOptions::LINEAR);
+    cache.insert(preset.id, texture.clone());
+    Some(texture)
+}
+
 fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang) {
     let palette = Palette::get(ui);
     let mut usage = gallery.usage(lang);

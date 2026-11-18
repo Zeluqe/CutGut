@@ -1,6 +1,6 @@
 use eframe::egui::{
-    self, pos2, vec2, Align2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense,
-    Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, Response,
+    RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
 use crate::i18n::{t, Lang};
@@ -129,6 +129,93 @@ fn action_color(icon: Icon, palette: Palette) -> Color32 {
     };
     let (r, g, b) = if palette.dark { pair.0 } else { pair.1 };
     Color32::from_rgb(r, g, b)
+}
+
+/// Size of the theme preview drawn in the background-theme picker.
+const PREVIEW_WIDTH: f32 = 58.0;
+const PREVIEW_HEIGHT: f32 = 24.0;
+
+/// Row of the background-theme picker: a small preview of the theme, its name and
+/// a check mark on the active one.
+pub fn theme_row(
+    ui: &mut Ui,
+    thumb: Option<&egui::TextureHandle>,
+    label: &str,
+    selected: bool,
+) -> Response {
+    let palette = Palette::get(ui);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), palette.text);
+    // Wide enough for the longest theme name, so the popup grows instead of
+    // clipping it.
+    let width = ui
+        .available_width()
+        .max(6.0 + PREVIEW_WIDTH + 12.0 + galley.size().x + 26.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 38.0), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
+    let hovered = response.hovered();
+    if selected || hovered {
+        ui.painter().rect_filled(
+            rect,
+            6,
+            if hovered {
+                palette.raised
+            } else {
+                palette.accent_tint
+            },
+        );
+    }
+    let preview = Rect::from_min_size(
+        pos2(rect.left() + 6.0, rect.center().y - PREVIEW_HEIGHT * 0.5),
+        vec2(PREVIEW_WIDTH, PREVIEW_HEIGHT),
+    );
+    match thumb {
+        Some(texture) => {
+            egui::Image::new((texture.id(), preview.size()))
+                .uv(theme::cover_uv(texture.size_vec2(), preview.size()))
+                .corner_radius(4)
+                .paint_at(ui, preview);
+        }
+        None => {
+            ui.painter()
+                .rect_filled(preview, 4, palette.raised.gamma_multiply(0.9));
+            icons::paint(
+                ui.painter(),
+                Icon::Image,
+                Rect::from_center_size(preview.center(), Vec2::splat(13.0)),
+                palette.muted,
+                1.5,
+            );
+        }
+    }
+    ui.painter().galley(
+        pos2(
+            preview.right() + 12.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        palette.text,
+    );
+    if selected {
+        let center = pos2(rect.right() - 15.0, rect.center().y);
+        ui.painter().add(Shape::line(
+            vec![
+                center + vec2(-4.0, 0.0),
+                center + vec2(-1.0, 3.0),
+                center + vec2(4.0, -3.0),
+            ],
+            Stroke::new(1.5_f32, palette.accent),
+        ));
+    }
+    finish(ui, response, rect, 6)
 }
 
 pub fn animate_menu(ui: &mut Ui) {
@@ -360,13 +447,8 @@ pub fn language_picker(ui: &mut Ui, lang: &mut Lang) -> bool {
         if open { 1.0 } else { hover(ui, &response) },
     );
     let painter = ui.painter();
+    // Flat surface: the hairline outline made these chips look boxed in.
     painter.rect_filled(rect, 8, fill);
-    painter.rect_stroke(
-        rect,
-        8,
-        Stroke::new(1.0_f32, palette.line),
-        StrokeKind::Inside,
-    );
     flag(painter, pos2(rect.left() + 17.0, rect.center().y), *lang);
     painter.text(
         pos2(rect.left() + 34.0, rect.center().y),
@@ -941,13 +1023,22 @@ pub fn choice(ui: &mut Ui, label: &str, selected: bool) -> Response {
     finish(ui, response, rect, 6)
 }
 
-pub fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
+/// Settings row: the label sits on the left and the switch is pushed to the right
+/// edge, so every control in the dialog ends on the same vertical line.
+pub fn switch_row(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            switch_impl(ui, value, label)
+        })
+        .inner
+    })
+    .inner
+}
+
+fn switch_impl(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
     let palette = Palette::get(ui);
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), palette.text);
-    let (rect, mut response) =
-        ui.allocate_exact_size(vec2(48.0 + galley.size().x, 28.0), Sense::click());
+    let (rect, mut response) = ui.allocate_exact_size(vec2(40.0, 28.0), Sense::click());
     if response.clicked() {
         *value = !*value;
         response.mark_changed();
@@ -970,12 +1061,6 @@ pub fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
         10,
         icons::lerp_color(palette.raised, enabled, progress),
     );
-    painter.rect_stroke(
-        track,
-        10,
-        Stroke::new(1.0_f32, palette.line),
-        StrokeKind::Inside,
-    );
     let center = pos2(track.left() + 10.0 + 20.0 * progress, track.center().y);
     painter.circle_filled(center + vec2(0.7, 1.2), 9.0, Color32::from_black_alpha(95));
     let mut mesh = egui::Mesh::default();
@@ -997,8 +1082,6 @@ pub fn switch(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
         8.0,
         Stroke::new(1.0_f32, Color32::from_white_alpha(92)),
     );
-    let pos = pos2(rect.left() + 48.0, rect.center().y - galley.size().y * 0.5);
-    painter.galley(pos, galley, palette.text);
     finish(ui, response, rect, 7)
 }
 
@@ -1071,12 +1154,6 @@ pub fn theme_switch(ui: &mut Ui, dark: bool, lang: Lang) -> Response {
             Color32::from_rgb(155, 151, 135).gamma_multiply(progress),
         );
     }
-    painter.rect_stroke(
-        rect,
-        9,
-        Stroke::new(1.0_f32, palette.line),
-        StrokeKind::Inside,
-    );
     finish(ui, response, rect, 9).on_hover_text(label)
 }
 
