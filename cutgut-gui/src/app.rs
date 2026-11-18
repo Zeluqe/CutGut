@@ -1113,6 +1113,7 @@ impl eframe::App for CutGutApp {
         self.update_plan();
         self.handle_shortcuts(ctx);
         self.handle_dropped_files(ctx);
+        self.gallery.sync_window(ctx);
 
         let glass = !self.settings.background_theme.is_empty();
         self.background.paint(
@@ -1120,7 +1121,14 @@ impl eframe::App for CutGutApp {
             &self.settings.background_theme,
             self.settings.dark_theme,
         );
-        self.top_bar(ctx);
+        // A fullscreen preview owns the whole window; the top bar would only
+        // peek through at the edges.
+        let fullscreen_preview = self.show_gallery
+            && self.gallery.has_modal()
+            && ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        if !fullscreen_preview {
+            self.top_bar(ctx);
+        }
         let margin = if self.show_gallery {
             egui::Margin {
                 bottom: 10,

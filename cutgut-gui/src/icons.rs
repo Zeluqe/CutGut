@@ -29,6 +29,8 @@ pub enum Icon {
     Sort,
     Previous,
     Next,
+    Fullscreen,
+    FullscreenExit,
 }
 
 pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, width: f32) {
@@ -85,6 +87,24 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 ],
                 stroke,
             ));
+        }
+        Icon::Fullscreen => {
+            // Wide brackets sitting on the corners, arms pointing inwards.
+            for (x, y) in [(0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85)] {
+                let dx = if x < 0.5 { 0.23 } else { -0.23 };
+                let dy = if y < 0.5 { 0.23 } else { -0.23 };
+                painter.line_segment([p(x, y), p(x + dx, y)], stroke);
+                painter.line_segment([p(x, y), p(x, y + dy)], stroke);
+            }
+        }
+        Icon::FullscreenExit => {
+            // The same brackets folded back in towards the middle.
+            for (x, y) in [(0.34, 0.34), (0.66, 0.34), (0.34, 0.66), (0.66, 0.66)] {
+                let dx = if x < 0.5 { -0.15 } else { 0.15 };
+                let dy = if y < 0.5 { -0.15 } else { 0.15 };
+                painter.line_segment([p(x, y), p(x + dx, y)], stroke);
+                painter.line_segment([p(x, y), p(x, y + dy)], stroke);
+            }
         }
         Icon::Previous | Icon::Next => {
             let (outer, tip) = if matches!(icon, Icon::Previous) {

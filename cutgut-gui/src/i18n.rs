@@ -126,6 +126,20 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Next clip"
             }
         }
+        "fullscreen" => {
+            if pl {
+                "Pełny ekran (F)"
+            } else {
+                "Fullscreen (F)"
+            }
+        }
+        "exit_fullscreen" => {
+            if pl {
+                "Wyjdź z pełnego ekranu (F)"
+            } else {
+                "Exit fullscreen (F)"
+            }
+        }
         "kb_gallery_navigation" => {
             if pl {
                 "Poprzedni / następny klip w podglądzie galerii"

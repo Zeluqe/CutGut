@@ -203,6 +203,8 @@ pub struct Gallery {
     backdrop_rx: Option<Receiver<Option<egui::ColorImage>>>,
     /// Time the preview modal appeared, used for the smooth zoom-in animation.
     modal_opened_at: Option<f64>,
+    /// The preview asked for a fullscreen window, so closing it gives the frame back.
+    preview_fullscreen: bool,
     volume: Volume,
     /// Volume just changed by the user; the app persists it in the settings file.
     volume_change: Option<f32>,
@@ -282,6 +284,7 @@ impl Gallery {
             still: StillPreview::new(ctx),
             backdrop_rx: None,
             modal_opened_at: None,
+            preview_fullscreen: false,
             volume: Volume::default(),
             volume_change: None,
         }
@@ -478,6 +481,15 @@ impl Gallery {
             self.library = library;
         }
         self.start_scan();
+    }
+
+    /// Whoever closed the preview (button, Escape, view switch), the window frame
+    /// comes back once no clip is open any more. Called every frame by the app.
+    pub fn sync_window(&mut self, ctx: &egui::Context) {
+        if self.preview_fullscreen && self.selected.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            self.preview_fullscreen = false;
+        }
     }
 
     pub fn close_modal(&mut self) {
@@ -1862,6 +1874,16 @@ impl Gallery {
                 }
             });
         }
+        // Fullscreen: the window itself goes fullscreen and the preview uses all
+        // of it; there is no top bar, no outer gap and no rounded panel.
+        let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        let view = if fullscreen { ctx.content_rect() } else { view };
+        // F / F11 toggle the window fullscreen, like in any video player.
+        let hotkey = !ctx.wants_keyboard_input()
+            && !egui::Popup::is_any_open(ctx)
+            && ctx.input(|input| {
+                input.key_pressed(egui::Key::F) || input.key_pressed(egui::Key::F11)
+            });
         let key = clip.path.to_string_lossy().to_string();
         let backdrop_alpha = ctx.animate_bool(
             egui::Id::new("backdrop_fade").with(&key),
@@ -1885,17 +1907,22 @@ impl Gallery {
         }
         // The preview fills the gallery area and only dims the blurred backdrop by
         // 20%, instead of being a small centred card.
-        const OUTER_GAP: f32 = 8.0;
+        let outer_gap = if fullscreen { 0.0 } else { 8.0 };
         const HEADER_ROW: f32 = 38.0;
         const CONTROLS_ROW: f32 = 38.0;
         const ACTION_ROW: f32 = 50.0;
         const DIALOG_MARGIN: f32 = 5.0;
-        let view = view.shrink(OUTER_GAP);
+        let view = view.shrink(outer_gap);
         let inner_height = (view.height() - 2.0 * DIALOG_MARGIN).max(240.0);
         let mut close = false;
         let style = ctx.style();
         let frame = theme::dialog(&style);
         let frame = frame.fill(frame.fill.gamma_multiply(1.0 - backdrop_alpha * 0.04));
+        let frame = if fullscreen {
+            frame.corner_radius(0)
+        } else {
+            frame
+        };
         egui::Area::new(egui::Id::new("gallery_preview"))
             .order(egui::Order::Foreground)
             .fixed_pos(view.min)
@@ -1949,6 +1976,25 @@ impl Gallery {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close = widgets::icon_square(ui, Icon::Close, t(lang, "close"), 32.0)
                                 .clicked();
+                            let label = t(
+                                lang,
+                                if fullscreen {
+                                    "exit_fullscreen"
+                                } else {
+                                    "fullscreen"
+                                },
+                            );
+                            let icon = if fullscreen {
+                                Icon::FullscreenExit
+                            } else {
+                                Icon::Fullscreen
+                            };
+                            if widgets::icon_square(ui, icon, label, 32.0).clicked() || hotkey {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                                    !fullscreen,
+                                ));
+                                self.preview_fullscreen = !fullscreen;
+                            }
                             let (rect, response) =
                                 ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
                             if widgets::favorite(
@@ -2144,7 +2190,11 @@ impl Gallery {
                 }
             });
         let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        if self.rename.is_none() && self.delete.is_none() && (close || escape) {
+        if escape && fullscreen && self.rename.is_none() && self.delete.is_none() {
+            // First Escape gives the window frame back, the second closes the clip.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            self.preview_fullscreen = false;
+        } else if self.rename.is_none() && self.delete.is_none() && (close || escape) {
             self.close_modal();
         } else if let Some(clip) = navigate {
             self.open_clip(&clip);
