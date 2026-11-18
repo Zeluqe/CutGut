@@ -793,6 +793,11 @@ impl Gallery {
     /// on screen this frame. Evicted entries forget their version too, so the
     /// card asks for the thumbnail again and it is reloaded from the JPG cache.
     fn trim_textures(&mut self, visible: &[String]) {
+        // Steady state: nothing to evict and the order list has no stale entries.
+        if self.texture_order.len() == self.textures.len() && self.textures.len() <= TEXTURE_BUDGET
+        {
+            return;
+        }
         let visible: HashSet<&str> = visible.iter().map(String::as_str).collect();
         let excess = self.textures.len().saturating_sub(TEXTURE_BUDGET);
         let mut evicted = 0;
