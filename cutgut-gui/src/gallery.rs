@@ -121,6 +121,12 @@ type GameCache = BTreeMap<PathBuf, (u64, u64, Option<String>)>;
 /// frame or two, which is why the budget can be this small.
 const TEXTURE_BUDGET: usize = 200;
 
+/// How long the fullscreen transport bar stays up after the mouse stops moving.
+const FULLSCREEN_BAR_IDLE: f64 = 2.6;
+
+/// Height of the fullscreen transport bar.
+const FULLSCREEN_BAR_HEIGHT: f32 = 54.0;
+
 /// Probed durations keyed by path, with the (mtime, size) they were probed at.
 type DurationCache = BTreeMap<PathBuf, (u64, u64, f64)>;
 
@@ -205,6 +211,10 @@ pub struct Gallery {
     modal_opened_at: Option<f64>,
     /// The preview asked for a fullscreen window, so closing it gives the frame back.
     preview_fullscreen: bool,
+    /// Where the fullscreen transport bar sits, so hovering it keeps it visible.
+    fullscreen_bar: Option<Rect>,
+    /// Last time the pointer moved in a fullscreen preview.
+    fullscreen_bar_shown: Option<f64>,
     volume: Volume,
     /// Volume just changed by the user; the app persists it in the settings file.
     volume_change: Option<f32>,
@@ -285,6 +295,8 @@ impl Gallery {
             backdrop_rx: None,
             modal_opened_at: None,
             preview_fullscreen: false,
+            fullscreen_bar: None,
+            fullscreen_bar_shown: None,
             volume: Volume::default(),
             volume_change: None,
         }
@@ -508,6 +520,8 @@ impl Gallery {
         self.still.clear();
         self.backdrop_rx = None;
         self.modal_opened_at = None;
+        self.fullscreen_bar = None;
+        self.fullscreen_bar_shown = None;
         self.open_on_scan = false;
         self.play_on_probe = false;
     }
@@ -1743,6 +1757,8 @@ impl Gallery {
         if self.preview_press.cancel() {
             self.playback_rate = PlaybackRate::Normal;
         }
+        // Show the fullscreen controls again for every freshly opened clip.
+        self.fullscreen_bar = None;
         // Opening the highlighted clip ends its highlight.
         if self.highlight.as_deref() == Some(clip.path.as_path()) {
             self.highlight = None;
@@ -1909,17 +1925,27 @@ impl Gallery {
         // 20%, instead of being a small centred card.
         let outer_gap = if fullscreen { 0.0 } else { 8.0 };
         const HEADER_ROW: f32 = 38.0;
+        /// Width of the black bar the picture keeps free on each side for the
+        /// previous/next arrows, so they never cover the video itself.
+        const ARROW_RESERVE: f32 = 50.0;
         const CONTROLS_ROW: f32 = 38.0;
         const ACTION_ROW: f32 = 50.0;
         const DIALOG_MARGIN: f32 = 5.0;
         let view = view.shrink(outer_gap);
-        let inner_height = (view.height() - 2.0 * DIALOG_MARGIN).max(240.0);
+        let dialog_margin = if fullscreen { 0.0 } else { DIALOG_MARGIN };
+        let inner_height = (view.height() - 2.0 * dialog_margin).max(240.0);
         let mut close = false;
         let style = ctx.style();
         let frame = theme::dialog(&style);
         let frame = frame.fill(frame.fill.gamma_multiply(1.0 - backdrop_alpha * 0.04));
         let frame = if fullscreen {
-            frame.corner_radius(0)
+            // A fullscreen preview is the video and nothing else: no window
+            // margin and no rounded corners around it.
+            frame
+                .inner_margin(0)
+                .corner_radius(0)
+                .stroke(Stroke::NONE)
+                .shadow(egui::epaint::Shadow::NONE)
         } else {
             frame
         };
@@ -1945,73 +1971,47 @@ impl Gallery {
                     let width = ui.available_width();
                     let preview_height = if is_audio {
                         90.0
+                    } else if fullscreen {
+                        // Fullscreen: the picture owns the whole panel. Header,
+                        // transport and actions float on top of it instead.
+                        inner_height
                     } else {
                         (inner_height - HEADER_ROW - CONTROLS_ROW - ACTION_ROW - 42.0).max(150.0)
                     };
                     let palette = Palette::get(ui);
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_max_width(width - 151.0);
-                            ui.add(
-                                egui::Label::new(RichText::new(clip.name()).size(19.0).strong())
+                    if !fullscreen {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_max_width(width - 151.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(clip.name()).size(19.0).strong(),
+                                    )
                                     .truncate(),
-                            )
-                            .on_hover_text(&key);
-                            let date = recording_date(&clip)
-                                .unwrap_or_else(|| format_clip_date(clip.mtime));
-                            let group = match clip.group.as_str() {
-                                "" => t(lang, "imported"),
-                                OUTPUT_GROUP => t(lang, "cutgut_output"),
-                                game => game,
-                            };
-                            ui.label(
-                                theme::mono(format!(
-                                    "{date}  ·  {:.1} MB  ·  {group}",
-                                    clip.size as f64 / 1_000_000.0
-                                ))
-                                .size(11.0)
-                                .color(palette.muted),
-                            );
+                                )
+                                .on_hover_text(&key);
+                                let date = recording_date(&clip)
+                                    .unwrap_or_else(|| format_clip_date(clip.mtime));
+                                let group = match clip.group.as_str() {
+                                    "" => t(lang, "imported"),
+                                    OUTPUT_GROUP => t(lang, "cutgut_output"),
+                                    game => game,
+                                };
+                                ui.label(
+                                    theme::mono(format!(
+                                        "{date}  ·  {:.1} MB  ·  {group}",
+                                        clip.size as f64 / 1_000_000.0
+                                    ))
+                                    .size(11.0)
+                                    .color(palette.muted),
+                                );
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                close = self.preview_buttons(ui, lang, &clip, fullscreen, hotkey);
+                            });
                         });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            close = widgets::icon_square(ui, Icon::Close, t(lang, "close"), 32.0)
-                                .clicked();
-                            let label = t(
-                                lang,
-                                if fullscreen {
-                                    "exit_fullscreen"
-                                } else {
-                                    "fullscreen"
-                                },
-                            );
-                            let icon = if fullscreen {
-                                Icon::FullscreenExit
-                            } else {
-                                Icon::Fullscreen
-                            };
-                            if widgets::icon_square(ui, icon, label, 32.0).clicked() || hotkey {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
-                                    !fullscreen,
-                                ));
-                                self.preview_fullscreen = !fullscreen;
-                            }
-                            let (rect, response) =
-                                ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-                            if widgets::favorite(
-                                ui,
-                                rect,
-                                response,
-                                self.library.favorites.contains(&clip.path),
-                                lang,
-                                false,
-                            )
-                            .clicked()
-                            {
-                                self.toggle_favorite(&clip.path, lang);
-                            }
-                        });
-                    });
-                    ui.add_space(4.0);
+                        ui.add_space(4.0);
+                    }
                     let (preview_rect, preview_response) = ui.allocate_exact_size(
                         Vec2::new(width, preview_height),
                         Sense::click_and_drag(),
@@ -2025,7 +2025,16 @@ impl Gallery {
                         ctx.request_repaint();
                     }
                     let painter = ui.painter_at(preview_rect);
-                    painter.rect_filled(preview_rect, 10, Color32::from_rgb(13, 15, 17));
+                    let corner = if fullscreen { 0 } else { 10 };
+                    painter.rect_filled(preview_rect, corner, Color32::from_rgb(13, 15, 17));
+                    // Reserve a gutter on both sides so the navigation arrows never
+                    // sit on top of the picture. Only clips with a neighbour need it.
+                    let gutter = if (previous.is_some() || next.is_some()) && !is_audio {
+                        ARROW_RESERVE
+                    } else {
+                        0.0
+                    };
+                    let picture_area = preview_rect.shrink2(Vec2::new(gutter, 0.0));
                     // The fitted picture, used to place the navigation arrows inside
                     // the black bars beside it.
                     let mut picture_rect: Option<Rect> = None;
@@ -2044,16 +2053,16 @@ impl Gallery {
                     } else if let Some(texture) = texture {
                         let size = texture.size_vec2();
                         let fit =
-                            (preview_rect.width() / size.x).min(preview_rect.height() / size.y);
+                            (picture_area.width() / size.x).min(picture_area.height() / size.y);
                         let zoom = 0.90 + 0.10 * eased;
                         let image_rect =
-                            Rect::from_center_size(preview_rect.center(), size * fit * zoom);
+                            Rect::from_center_size(picture_area.center(), size * fit * zoom);
                         let tint = Color32::from_white_alpha((255.0 * (0.55 + 0.45 * eased)) as u8);
                         picture_rect = Some(image_rect);
                         theme::rounded_image_tinted(
                             &painter,
                             image_rect,
-                            CornerRadius::same(9),
+                            CornerRadius::same(if fullscreen { 0 } else { 9 }),
                             texture.id(),
                             Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
                             tint,
@@ -2122,63 +2131,89 @@ impl Gallery {
                             _ => {}
                         }
                     }
-                    preview_response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if !is_image {
-                        self.controls_row(ui, lang, width);
+                    if fullscreen {
+                        // In fullscreen the header row is gone, so its buttons float
+                        // over the top right corner of the video instead.
+                        let row = Rect::from_min_size(
+                            Pos2::new(preview_rect.right() - 132.0, preview_rect.top() + 12.0),
+                            Vec2::new(120.0, 34.0),
+                        );
+                        ui.painter().rect_filled(
+                            row.expand2(Vec2::new(6.0, 4.0)),
+                            CornerRadius::same(10),
+                            Color32::from_black_alpha(96),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(row)
+                                .layout(Layout::right_to_left(Align::Center)),
+                            |ui| {
+                                close |= self.preview_buttons(ui, lang, &clip, true, hotkey);
+                            },
+                        );
                     }
-                    ui.separator();
-                    ui.add_space(2.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if !is_image
-                            && !is_audio
-                            && widgets::icon_button(
+                    preview_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if fullscreen {
+                        self.fullscreen_controls(ui, ctx, lang, preview_rect, is_image);
+                    } else {
+                        if !is_image {
+                            self.controls_row(ui, lang, width);
+                        }
+                        ui.separator();
+                        ui.add_space(2.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if !is_image
+                                && !is_audio
+                                && widgets::icon_button(
+                                    ui,
+                                    Icon::Scissors,
+                                    t(lang, "edit"),
+                                    BtnKind::Primary,
+                                    0.0,
+                                )
+                                .clicked()
+                            {
+                                self.edit_request = Some(key.clone());
+                                close = true;
+                            }
+                            if widgets::icon_button(
                                 ui,
-                                Icon::Scissors,
-                                t(lang, "edit"),
-                                BtnKind::Primary,
+                                Icon::Pencil,
+                                t(lang, "rename"),
+                                BtnKind::Secondary,
                                 0.0,
                             )
                             .clicked()
-                        {
-                            self.edit_request = Some(key.clone());
-                            close = true;
-                        }
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Pencil,
-                            t(lang, "rename"),
-                            BtnKind::Secondary,
-                            0.0,
-                        )
-                        .clicked()
-                        {
-                            let stem = Path::new(&key)
-                                .file_stem()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
-                            // Renaming must not interrupt playback.
-                            self.rename = Some((key.clone(), stem));
-                        }
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Folder,
-                            t(lang, "open_folder"),
-                            BtnKind::Ghost,
-                            0.0,
-                        )
-                        .clicked()
-                        {
-                            reveal_path(&key);
-                        }
-                        if widgets::icon_square(ui, Icon::Trash, t(lang, "delete"), 34.0).clicked()
-                        {
-                            self.stop_playback();
-                            self.delete = Some(key.clone());
-                        }
-                    });
-                    // Keep the action row off the panel edge.
-                    ui.add_space(8.0);
+                            {
+                                let stem = Path::new(&key)
+                                    .file_stem()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                // Renaming must not interrupt playback.
+                                self.rename = Some((key.clone(), stem));
+                            }
+                            if widgets::icon_button(
+                                ui,
+                                Icon::Folder,
+                                t(lang, "open_folder"),
+                                BtnKind::Ghost,
+                                0.0,
+                            )
+                            .clicked()
+                            {
+                                reveal_path(&key);
+                            }
+                            if widgets::icon_square(ui, Icon::Trash, t(lang, "delete"), 34.0)
+                                .clicked()
+                            {
+                                self.stop_playback();
+                                self.delete = Some(key.clone());
+                            }
+                        });
+                        // Keep the action row off the panel edge.
+                        ui.add_space(8.0);
+                    }
                 });
                 // A click on the dimmed margin around the panel closes the preview;
                 // clicks on the panel itself (padding included) belong to it.
@@ -2201,6 +2236,111 @@ impl Gallery {
         }
     }
 
+    /// Transport controls floating over the bottom of a fullscreen preview.
+    ///
+    /// They fade away while the pointer rests so the video stays unobstructed, and
+    /// come back on any mouse movement, on a click or while the bar is hovered.
+    fn fullscreen_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        lang: Lang,
+        area: Rect,
+        is_image: bool,
+    ) {
+        if is_image {
+            return;
+        }
+        let now = ctx.input(|input| input.time);
+        let active =
+            ctx.input(|input| input.pointer.delta() != Vec2::ZERO || input.pointer.any_click());
+        if active || self.fullscreen_bar.is_none() {
+            self.fullscreen_bar_shown = Some(now);
+        }
+        let last = *self.fullscreen_bar_shown.get_or_insert(now);
+        let hovered = ctx
+            .pointer_hover_pos()
+            .is_some_and(|pos| self.fullscreen_bar.is_some_and(|bar| bar.contains(pos)));
+        let visible = now - last < FULLSCREEN_BAR_IDLE || hovered || self.seeking;
+        if visible {
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+        let bar = Rect::from_min_max(
+            Pos2::new(area.left(), area.bottom() - FULLSCREEN_BAR_HEIGHT),
+            area.max,
+        );
+        self.fullscreen_bar = Some(bar);
+        if !visible {
+            return;
+        }
+        // A scrim keeps the controls readable over bright frames.
+        let painter = ui.painter_at(bar);
+        painter.rect_filled(bar, 0, Color32::from_black_alpha(132));
+        painter.rect_filled(
+            Rect::from_min_size(
+                Pos2::new(bar.left(), bar.top()),
+                Vec2::new(bar.width(), 1.0),
+            ),
+            0,
+            Color32::from_white_alpha(14),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(bar.shrink2(Vec2::new(14.0, 7.0)))
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                self.controls_row(ui, lang, bar.width() - 60.0);
+            },
+        );
+    }
+
+    /// Close, fullscreen and favourite buttons of the preview header.
+    ///
+    /// In fullscreen they float over the top right corner of the video instead of
+    /// sitting in a header row. Returns `true` when the close button was clicked.
+    fn preview_buttons(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: Lang,
+        clip: &Clip,
+        fullscreen: bool,
+        hotkey: bool,
+    ) -> bool {
+        let close = widgets::icon_square(ui, Icon::Close, t(lang, "close"), 32.0).clicked();
+        let label = t(
+            lang,
+            if fullscreen {
+                "exit_fullscreen"
+            } else {
+                "fullscreen"
+            },
+        );
+        let icon = if fullscreen {
+            Icon::FullscreenExit
+        } else {
+            Icon::Fullscreen
+        };
+        if widgets::icon_square(ui, icon, label, 32.0).clicked() || hotkey {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+            self.preview_fullscreen = !fullscreen;
+        }
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+        if widgets::favorite(
+            ui,
+            rect,
+            response,
+            self.library.favorites.contains(&clip.path),
+            lang,
+            false,
+        )
+        .clicked()
+        {
+            self.toggle_favorite(&clip.path, lang);
+        }
+        close
+    }
+
     /// Draws the previous/next clip arrows over the preview.
     ///
     /// Each arrow sits in the middle of the black bar beside the picture; when the
@@ -2214,59 +2354,54 @@ impl Gallery {
         previous: Option<&str>,
         next: Option<&str>,
     ) -> i8 {
-        let size = 56.0_f32.min(area.height() * 0.62);
-        if size < 22.0 {
+        // Each black bar beside the picture is one big button: the chevron is just
+        // a hint in the middle of it, so clicking anywhere in the bar navigates.
+        let bar = (picture.left() - area.left())
+            .min(area.right() - picture.right())
+            .max(0.0);
+        const BAR_MIN: f32 = 18.0;
+        if bar < BAR_MIN {
             return 0;
         }
-        let left_bar = (picture.left() - area.left()).max(0.0);
-        let right_bar = (area.right() - picture.right()).max(0.0);
-        let inset = 14.0;
-        let left_x = if left_bar >= size + 10.0 {
-            picture.left() - left_bar * 0.5
-        } else {
-            area.left() + inset + size * 0.5
-        };
-        let right_x = if right_bar >= size + 10.0 {
-            picture.right() + right_bar * 0.5
-        } else {
-            area.right() - inset - size * 0.5
-        };
-        let y = area.center().y;
+        let chevron = (bar * 0.50).clamp(14.0, 34.0);
         let painter = ui.painter_at(area);
 
         let mut clicked = 0;
-        for (x, icon, hint, delta, id) in [
-            (left_x, Icon::Previous, previous, -1, "preview_previous"),
-            (right_x, Icon::Next, next, 1, "preview_next"),
+        for (strip, icon, hint, delta, id) in [
+            (
+                Rect::from_min_max(area.left_top(), Pos2::new(picture.left(), area.bottom())),
+                Icon::Previous,
+                previous,
+                -1,
+                "preview_previous",
+            ),
+            (
+                Rect::from_min_max(Pos2::new(picture.right(), area.top()), area.right_bottom()),
+                Icon::Next,
+                next,
+                1,
+                "preview_next",
+            ),
         ] {
-            let rect = Rect::from_center_size(Pos2::new(x, y), Vec2::splat(size + 10.0));
-            let response = ui.interact(rect, egui::Id::new(id), Sense::click());
+            let response = ui.interact(strip, egui::Id::new(id), Sense::click());
             let enabled = hint.is_some();
             let hovered = enabled && response.hovered();
             let glow = ui
                 .ctx()
-                .animate_bool_with_time(response.id.with("hover"), hovered, 0.14);
-            let radius = size * (0.47 + 0.06 * glow);
-            let center = rect.center();
-            painter.circle_filled(
-                center,
-                radius,
-                Color32::from_black_alpha((128.0 + 62.0 * glow) as u8),
-            );
-            painter.circle_stroke(
-                center,
-                radius,
-                Stroke::new(
-                    1.2_f32,
-                    Color32::from_white_alpha((44.0 + 56.0 * glow) as u8),
-                ),
-            );
-            let icon_alpha = if enabled { 220.0 + 35.0 * glow } else { 88.0 };
+                .animate_bool_with_time(response.id.with("hover"), hovered, 0.12);
+            if glow > 0.0 {
+                // A faint sheen across the whole bar, so the target is obvious.
+                painter.rect_filled(strip, 0, Color32::from_white_alpha((16.0 * glow) as u8));
+            }
+            let alpha = if enabled { 182.0 + 73.0 * glow } else { 62.0 };
+            let center = Pos2::new(strip.center().x, area.center().y);
+            // The chevron grows a touch and brightens under the pointer.
+            let size = chevron * (1.0 + 0.10 * glow);
             icons::paint(
                 &painter,
                 icon,
-                Rect::from_center_size(center, Vec2::splat(size * 0.32)),
-                Color32::from_white_alpha(icon_alpha as u8),
+                Rect::from_center_size(center, Vec2::splat(size)),
+                Color32::from_white_alpha(alpha as u8),
                 2.2,
             );
             if let Some(hint) = hint {
