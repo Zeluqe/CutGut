@@ -12,6 +12,12 @@ pub const VIDEO_EXTS: &[&str] = &[
     "3gp",
 ];
 
+/// Metadata probes give up here; a slower answer means a stuck filesystem.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+/// A single decoded frame, or the whole filmstrip grid, must be quick.
+const THUMBNAIL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+const FILMSTRIP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 pub fn get_base_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("CUTGUT_BASE_DIR") {
         let p = PathBuf::from(custom);
@@ -37,6 +43,38 @@ pub fn get_temp_dir() -> PathBuf {
     let dir = get_base_dir().join("temp");
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// Deletes leftover `.cg_tmp_*` intermediates from `dir`.
+///
+/// An encode writes into a hidden temp file next to the output and renames it on
+/// success, so a crash or a kill leaves it behind in the user's output folder
+/// forever. Only files at least `max_age` old are removed, which keeps a second
+/// running instance from losing an encode that is still in flight.
+pub fn sweep_stale_temp_files(dir: &Path, max_age: std::time::Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !name.starts_with(".cg_tmp_") || !path.is_file() {
+            continue;
+        }
+        let age = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok());
+        if age.map(|age| age >= max_age).unwrap_or(false) && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }
 
 /// Returns the NVIDIA clips folder (`Videos/NVIDIA`) only when it exists.
@@ -368,7 +406,7 @@ fn info_from_flat(map: &HashMap<String, String>) -> Option<VideoInfo> {
 
 fn fallback_probe(path: &str) -> VideoInfo {
     let args: Vec<String> = vec!["-i".into(), path.to_string()];
-    let out = ffmpeg::run_process(&ffmpeg::ffmpeg_path(), &args);
+    let out = ffmpeg::run_process_timeout(&ffmpeg::ffmpeg_path(), &args, PROBE_TIMEOUT);
     let stderr = out
         .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
         .unwrap_or_default();
@@ -501,7 +539,7 @@ pub fn extract_frame_png(
         output_path.into(),
     ]);
 
-    let out = ffmpeg::run_process(&ffmpeg::ffmpeg_path(), &args)?;
+    let out = ffmpeg::run_process_timeout(&ffmpeg::ffmpeg_path(), &args, THUMBNAIL_TIMEOUT)?;
     if !out.status.success() || !Path::new(output_path).exists() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("{} {}", i18n::t("err_thumbnail"), err.trim()));
@@ -557,7 +595,7 @@ pub fn generate_thumbnail(
         output_path.into(),
     ];
 
-    let out = ffmpeg::run_process(&ffmpeg::ffmpeg_path(), &args)?;
+    let out = ffmpeg::run_process_timeout(&ffmpeg::ffmpeg_path(), &args, THUMBNAIL_TIMEOUT)?;
     if !out.status.success() || !Path::new(output_path).exists() {
         return Err(i18n::t("err_thumbnail_failed").to_string());
     }
@@ -615,7 +653,7 @@ pub fn generate_filmstrip(
         output_path.into(),
     ];
 
-    let out = ffmpeg::run_process(&ffmpeg::ffmpeg_path(), &args)?;
+    let out = ffmpeg::run_process_timeout(&ffmpeg::ffmpeg_path(), &args, FILMSTRIP_TIMEOUT)?;
     if !out.status.success() || !Path::new(output_path).exists() {
         return Err(i18n::t("err_filmstrip_failed").to_string());
     }
@@ -923,6 +961,38 @@ mod tests {
         assert_ne!(first, second);
         assert!(second.to_string_lossy().contains("(2)"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stale_temp_files_are_swept_but_live_ones_are_kept() {
+        let dir = std::env::temp_dir().join(format!("cutgut_sweep_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join(".cg_tmp_1_2_3_clip.mp4");
+        let live = dir.join(".cg_tmp_4_5_6_clip.mp4");
+        let user_file = dir.join("clip.mp4");
+        for path in [&stale, &live, &user_file] {
+            std::fs::write(path, b"x").unwrap();
+        }
+
+        // A generous age keeps everything: an in-flight encode must survive.
+        assert_eq!(
+            sweep_stale_temp_files(&dir, std::time::Duration::from_secs(3600)),
+            0
+        );
+        assert!(live.exists() && stale.exists());
+
+        // Zero age matches every leftover, but never a normal output file.
+        assert_eq!(sweep_stale_temp_files(&dir, std::time::Duration::ZERO), 2);
+        assert!(!stale.exists() && !live.exists());
+        assert!(user_file.exists(), "user data must never be touched");
+
+        assert_eq!(sweep_stale_temp_files(&dir, std::time::Duration::ZERO), 0);
+        assert_eq!(
+            sweep_stale_temp_files(&dir.join("missing"), std::time::Duration::ZERO),
+            0
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

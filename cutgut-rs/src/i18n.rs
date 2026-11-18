@@ -94,6 +94,13 @@ fn lookup(pl: bool, key: &str) -> &'static str {
                 "The operation was cancelled by the user."
             }
         }
+        "err_timeout" => {
+            if pl {
+                "Przekroczono czas oczekiwania na FFmpeg"
+            } else {
+                "Timed out waiting for FFmpeg"
+            }
+        }
         "err_ffmpeg" => {
             if pl {
                 "Błąd FFmpeg:"

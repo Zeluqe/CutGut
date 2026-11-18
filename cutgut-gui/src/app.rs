@@ -192,6 +192,12 @@ impl CutGutApp {
         );
         let lang = settings.lang;
         cutgut::i18n::set_lang(lang.code());
+        // An encode that was killed mid-way leaves `.cg_tmp_*` files in the
+        // output folder; clear the ones that can no longer belong to a job.
+        cutgut::media::sweep_stale_temp_files(
+            std::path::Path::new(&settings.output_dir),
+            std::time::Duration::from_secs(6 * 60 * 60),
+        );
         let ctx = cc.egui_ctx.clone();
         let mut gallery = Gallery::new(settings.gallery_dir.clone(), ctx.clone());
         gallery.set_output_dir(&settings.output_dir);

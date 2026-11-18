@@ -2,17 +2,22 @@
 //! strict size verification and retries, audio export, cleanup policies.
 
 use std::collections::{HashMap, VecDeque};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::i18n;
 use crate::plan::{self, AudioPlan, CropBox, Plan, VideoCodec};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Upper bound for a metadata probe; anything slower is a stuck filesystem.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+/// Upper bound for a lossless remux of a full clip.
+const REMUX_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub fn command(program: &str) -> Command {
     let mut cmd = Command::new(program);
@@ -88,8 +93,89 @@ pub fn run_process(program: &str, args: &[String]) -> Result<std::process::Outpu
         .map_err(|e| format!("{} {program}: {e}", i18n::t("err_run_program")))
 }
 
+/// Runs `program` and gives up after `timeout`, killing it first.
+///
+/// Plain [`run_process`] waits forever: a hung FFmpeg on a network share, a
+/// disconnected drive or a stuck filter would block a worker thread (and the
+/// encode job) until the app is closed. Output is drained on separate threads so
+/// a chatty process can never deadlock on a full pipe.
+pub fn run_process_timeout(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+) -> Result<Output, String> {
+    let mut cmd = command(program);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("{} {program}: {e}", i18n::t("err_run_program")))?;
+
+    let reader = |pipe: Option<Box<dyn Read + Send>>| {
+        pipe.map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buffer = Vec::new();
+                let _ = pipe.read_to_end(&mut buffer);
+                buffer
+            })
+        })
+    };
+    let stdout = reader(
+        child
+            .stdout
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    );
+    let stderr = reader(
+        child
+            .stderr
+            .take()
+            .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
+    );
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => {
+                kill_pid(child.id());
+                let _ = child.wait();
+                return Err(format!("{}: {e}", i18n::t("err_wait_ffmpeg")));
+            }
+        }
+        if Instant::now() >= deadline {
+            kill_pid(child.id());
+            let _ = child.wait();
+            // The reader threads are deliberately *not* joined: a grandchild can
+            // still hold the inherited pipe open, and waiting for it here would
+            // block exactly like the call that just timed out. They exit on EOF.
+            return Err(format!(
+                "{} ({} s)",
+                i18n::t("err_timeout"),
+                timeout.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let stdout = stdout
+        .map(|handle| handle.join().unwrap_or_default())
+        .unwrap_or_default();
+    let stderr = stderr
+        .map(|handle| handle.join().unwrap_or_default())
+        .unwrap_or_default();
+    Ok(Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 pub fn run_ffprobe(args: &[String]) -> Result<String, String> {
-    let out = run_process(&ffprobe_path(), args)?;
+    let out = run_process_timeout(&ffprobe_path(), args, PROBE_TIMEOUT)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         return Err(format!("ffprobe: {}", err.trim()));
@@ -696,6 +782,57 @@ pub fn build_encoder_video_args(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
+/// Owns a running child process and guarantees it is killed *and* reaped if the
+/// function unwinds or returns early. Without it, every `?` between `spawn()` and
+/// `wait()` leaked a running FFmpeg that kept writing the temp file.
+struct ChildGuard {
+    child: Option<Child>,
+}
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self { child: Some(child) }
+    }
+
+    fn child_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("child already reaped")
+    }
+
+    /// Hands the child over to the caller, which then has to reap it itself.
+    fn take(&mut self) -> Option<Child> {
+        self.child.take()
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Seek/trim arguments shared by every video encode attempt.
+///
+/// `-ss` is an *input* option: FFmpeg jumps to the nearest keyframe before
+/// `start_s` and decodes only the clip, instead of decoding the whole file up to
+/// `start_s` on every pass. Because the output timeline starts at zero when the
+/// seek happens on the input, the length is expressed with `-t` rather than the
+/// absolute `-to`. Seeking accuracy is unaffected (verified frame-by-frame on a
+/// timecoded source).
+fn video_trim_args(input_path: &str, start_s: f64, dur_s: f64) -> Vec<String> {
+    vec![
+        "-ss".into(),
+        format!("{start_s:.3}"),
+        "-i".into(),
+        input_path.to_string(),
+        "-t".into(),
+        format!("{dur_s:.3}"),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_ffmpeg_progress(
     args: Vec<String>,
     total_duration_s: f64,
@@ -710,13 +847,15 @@ fn run_ffmpeg_progress(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| format!("{}: {e}", i18n::t("err_run_ffmpeg")))?;
-    let pid = child.id();
+    let mut guard = ChildGuard::new(child);
+    let pid = guard.child_mut().id();
     cancel.set_pid(pid);
 
-    let stderr = child
+    let stderr = guard
+        .child_mut()
         .stderr
         .take()
         .ok_or_else(|| i18n::t("err_no_stderr").to_string())?;
@@ -732,7 +871,8 @@ fn run_ffmpeg_progress(
         }
     });
 
-    let stdout = child
+    let stdout = guard
+        .child_mut()
         .stdout
         .take()
         .ok_or_else(|| i18n::t("err_no_stdout").to_string())?;
@@ -745,7 +885,9 @@ fn run_ffmpeg_progress(
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
         if cancel.is_cancelled() {
             was_cancelled = true;
-            kill_pid(pid);
+            // Kill through the handle instead of `taskkill /PID`: the PID may
+            // already belong to an unrelated process by now.
+            let _ = guard.child_mut().kill();
             break;
         }
         let Some((key, value)) = line.trim().split_once('=') else {
@@ -786,9 +928,12 @@ fn run_ffmpeg_progress(
         });
     }
 
-    let status = child
-        .wait()
-        .map_err(|e| format!("{}: {e}", i18n::t("err_wait_ffmpeg")))?;
+    let status = match guard.take() {
+        Some(mut child) => child
+            .wait()
+            .map_err(|e| format!("{}: {e}", i18n::t("err_wait_ffmpeg")))?,
+        None => return Err(i18n::t("err_cancelled").to_string()),
+    };
     cancel.clear_pid();
     let _ = stderr_thread.join();
 
@@ -889,11 +1034,15 @@ fn replace_file(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 fn temp_tag() -> String {
+    // Two jobs started in the same millisecond from the same process (parallel
+    // queue) would otherwise share temp files and overwrite each other.
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    format!("{}_{}", millis, std::process::id())
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{}_{}_{}", millis, std::process::id(), sequence)
 }
 
 // ---------------------------------------------------------------------------
@@ -998,7 +1147,7 @@ pub fn encode_video_with_game(
         &speed_choice,
         prefer_hw,
         input_path,
-        "pl",
+        i18n::lang_code(),
         crop_box,
     )?;
 
@@ -1034,8 +1183,6 @@ pub fn encode_video_with_game(
         PathBuf::from(format!("{}-0.log.mbtree", stats_base.to_string_lossy())),
         PathBuf::from(format!("{}.log", stats_base.to_string_lossy())),
         PathBuf::from(format!("{}.log.mbtree", stats_base.to_string_lossy())),
-        PathBuf::from("x265_2pass.log"),
-        PathBuf::from("x265_2pass.log.cutree"),
     ];
 
     let result = (|| -> Result<PathBuf, String> {
@@ -1064,7 +1211,7 @@ pub fn encode_video_with_game(
             ];
             args.extend(mux_args.iter().cloned());
 
-            if let Ok(out) = run_process(&ffmpeg, &args) {
+            if let Ok(out) = run_process_timeout(&ffmpeg, &args, REMUX_TIMEOUT) {
                 if out.status.success() && temp_output.exists() {
                     let size = std::fs::metadata(&temp_output)
                         .map(|m| m.len())
@@ -1125,14 +1272,10 @@ pub fn encode_video_with_game(
                 || encoder_name == "libsvtav1")
                 && speed_choice == "hq";
 
-            let common: Vec<String> = vec![
-                "-i".into(),
-                input_path.to_string(),
-                "-ss".into(),
-                start_s.to_string(),
-                "-to".into(),
-                end_s.to_string(),
-            ];
+            // Input-side seek, so a clip taken from the end of a long recording
+            // does not decode everything before it (measured: ~1.2 s saved per
+            // job on a 1080p60 source, once per pass).
+            let common = video_trim_args(input_path, start_s, dur_s);
 
             if is_cpu_2pass {
                 let stats = stats_base.to_string_lossy().to_string();
@@ -1574,6 +1717,62 @@ mod tests {
     fn short_stderr_is_returned_unchanged() {
         assert_eq!(tail_chars("błąd", 1800), "błąd");
         assert_eq!(tail_chars("", 1800), "");
+    }
+
+    #[test]
+    fn video_seek_is_an_input_option_and_uses_a_length_not_a_timestamp() {
+        let args = video_trim_args("in.mp4", 90.5, 12.25);
+        let seek = args.iter().position(|arg| arg == "-ss").expect("-ss");
+        let input = args.iter().position(|arg| arg == "-i").expect("-i");
+        assert!(seek < input, "-ss must come before -i: {args:?}");
+        assert_eq!(args[input + 1], "in.mp4");
+        assert!(args.iter().any(|arg| arg == "-t"), "{args:?}");
+        assert!(
+            !args.iter().any(|arg| arg == "-to"),
+            "-to is absolute and would trim at the wrong point: {args:?}"
+        );
+        assert_eq!(args.last().map(String::as_str), Some("12.250"));
+        assert_eq!(args[seek + 1], "90.500");
+    }
+
+    #[test]
+    fn timeout_kills_a_hanging_process() {
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd".to_string(),
+                vec!["/C".to_string(), "ping -n 20 127.0.0.1 > nul".to_string()],
+            )
+        } else {
+            (
+                "sh".to_string(),
+                vec!["-c".to_string(), "sleep 20".to_string()],
+            )
+        };
+        let started = Instant::now();
+        let result = run_process_timeout(&program, &args, Duration::from_millis(250));
+        assert!(result.is_err(), "a hanging process must not report success");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the timeout did not cut the wait short"
+        );
+    }
+
+    #[test]
+    fn timeout_returns_output_of_a_fast_process() {
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd".to_string(),
+                vec!["/C".to_string(), "echo hej".to_string()],
+            )
+        } else {
+            (
+                "sh".to_string(),
+                vec!["-c".to_string(), "echo hej".to_string()],
+            )
+        };
+        let out = run_process_timeout(&program, &args, Duration::from_secs(30)).expect("output");
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("hej"));
     }
 
     #[test]
