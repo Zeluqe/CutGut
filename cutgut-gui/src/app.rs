@@ -764,7 +764,15 @@ impl CutGutApp {
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "clip".into());
-        let output = media::generate_output_filepath(&self.settings.output_dir, &base, &extension);
+        // The export belongs to the original recording, so it keeps that date
+        // instead of being stamped with the day it was cut.
+        let date = self.gallery.recording_day(Path::new(&video.path));
+        let output = media::generate_output_filepath_dated(
+            &self.settings.output_dir,
+            &base,
+            &extension,
+            &date,
+        );
 
         let path = video.path.clone();
         let game = self.gallery.source_game(Path::new(&path));

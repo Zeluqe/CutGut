@@ -160,7 +160,13 @@ pub fn playback_speed(ui: &mut Ui, speed: &mut PlaybackRate, lang: Lang) -> bool
     response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), label));
     let hover = hover(ui, &response);
     let panel = opaque(palette.panel);
-    let fill = icons::lerp_color(panel, opaque(palette.raised), hover);
+    // The speed pill sits on a dark control row, so it needs a surface that is
+    // actually lighter than the row instead of blending into it.
+    let fill = icons::lerp_color(
+        opaque(palette.raised),
+        opaque(palette.text),
+        0.06 + hover * 0.06,
+    );
     let radius = 7;
     ui.painter().rect_filled(rect, radius, fill);
     ui.painter().text(
@@ -576,12 +582,16 @@ pub fn icon_button(
     } else {
         icons::rounded_gradient(painter, rect, f32::from(radius), top, bottom);
     }
-    painter.rect_stroke(
-        rect,
-        radius,
-        button_border(ui, Stroke::new(1.0_f32, border)),
-        StrokeKind::Inside,
-    );
+    // Only the filled kinds keep an outline; plain buttons read as flat surfaces
+    // (the hairline border on every button made the UI look generated).
+    if matches!(kind, BtnKind::Primary | BtnKind::Danger) {
+        painter.rect_stroke(
+            rect,
+            radius,
+            button_border(ui, Stroke::new(1.0_f32, border)),
+            StrokeKind::Inside,
+        );
+    }
     let start = rect.center().x - (text_width + 24.0) * 0.5;
     let icon_rect = Rect::from_center_size(pos2(start + 8.0, rect.center().y), Vec2::splat(16.0));
     let icon_color = if kind == BtnKind::Primary || !response.enabled() || kind == BtnKind::Danger {
@@ -628,7 +638,7 @@ fn square_at(ui: &mut Ui, rect: Rect, response: Response, icon: Icon, label: &st
     } else {
         TOOLBAR_TINT
     };
-    let (background, border) = toolbar_surface(palette, accent, strength, t);
+    let (background, _border) = toolbar_surface(palette, accent, strength, t);
     let background = if palette.glass && matches!(icon, Icon::Play | Icon::Pause) {
         icons::lerp_color(opaque(palette.panel), accent, 0.14 + t * 0.08).gamma_multiply(0.9)
     } else {
@@ -640,12 +650,6 @@ fn square_at(ui: &mut Ui, rect: Rect, response: Response, icon: Icon, label: &st
         rect
     };
     painter.rect_filled(rect, 8, background);
-    painter.rect_stroke(
-        rect,
-        8,
-        button_border(ui, Stroke::new(1.0_f32, border)),
-        StrokeKind::Inside,
-    );
     let icon_size = if matches!(icon, Icon::Camera) {
         23.0
     } else {

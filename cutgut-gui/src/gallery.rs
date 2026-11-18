@@ -28,7 +28,7 @@ use crate::still_preview::StillPreview;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, BtnKind, Volume};
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Filter {
     #[default]
     All,
@@ -131,6 +131,8 @@ pub struct Gallery {
     groups: Groups,
     game_icons: GameIcons,
     filter: Filter,
+    /// Filter to return to when the active game chip is clicked again.
+    filter_before_group: Filter,
     sort_by: SortBy,
     descending: bool,
     sort_dirty: bool,
@@ -223,6 +225,7 @@ impl Gallery {
             groups: Vec::new(),
             game_icons: GameIcons::new(&ctx),
             filter: Filter::All,
+            filter_before_group: Filter::All,
             sort_by: SortBy::Date,
             descending: true,
             sort_dirty: true,
@@ -870,6 +873,8 @@ impl Gallery {
         pause_overlay: bool,
         scroll_locked: bool,
     ) {
+        // The preview modal fills exactly this area, leaving the top bar visible.
+        let view = ui.max_rect();
         self.poll_scan();
         self.game_icons.poll(ctx);
         self.poll_thumbnails(ctx);
@@ -1245,7 +1250,7 @@ impl Gallery {
             crate::drag_out::drag_file_out(&path);
         }
         if self.selected.is_some() {
-            self.modal(ctx, lang, pause_overlay, scroll_locked);
+            self.modal(ctx, lang, pause_overlay, scroll_locked, view);
         }
         self.rename_delete_modals(ctx, lang);
     }
@@ -1394,7 +1399,7 @@ impl Gallery {
                             Some(&icon),
                         );
                         if response.clicked() {
-                            filter = Some(Filter::Group(name.clone()));
+                            filter = Some(self.chip_filter(name, selected));
                         }
                         usage_menu(
                             &response,
@@ -1414,6 +1419,10 @@ impl Gallery {
         ui.style_mut().always_scroll_the_only_direction = old_wheel_behavior;
         if let Some(filter) = filter {
             if self.filter != filter {
+                // Remember where to go back to when a game chip is clicked twice.
+                if !matches!(self.filter, Filter::Group(_)) {
+                    self.filter_before_group = self.filter.clone();
+                }
                 self.filter = filter;
                 self.reset_scroll = true;
             }
@@ -1826,7 +1835,14 @@ impl Gallery {
         (None, None)
     }
 
-    fn modal(&mut self, ctx: &egui::Context, lang: Lang, pause_overlay: bool, blocked: bool) {
+    fn modal(
+        &mut self,
+        ctx: &egui::Context,
+        lang: Lang,
+        pause_overlay: bool,
+        blocked: bool,
+        view: Rect,
+    ) {
         let Some(clip) = self.selected.clone() else {
             return;
         };
@@ -1847,257 +1863,288 @@ impl Gallery {
             });
         }
         let key = clip.path.to_string_lossy().to_string();
-        let screen = ctx.content_rect();
-        let fade = if ctx.style().visuals.dark_mode {
-            192
-        } else {
-            158
-        };
         let backdrop_alpha = ctx.animate_bool(
             egui::Id::new("backdrop_fade").with(&key),
             self.backdrop.is_some(),
         );
+        // The blur covers the gallery only, so the top bar stays sharp and usable.
         if let Some(texture) = &self.backdrop {
             egui::Area::new(egui::Id::new("preview_backdrop"))
                 .order(egui::Order::Middle)
                 .interactable(false)
-                .fixed_pos(screen.min)
+                .fixed_pos(view.min)
                 .show(ctx, |ui| {
-                    ui.set_min_size(screen.size());
+                    ui.set_min_size(view.size());
                     ui.painter().image(
                         texture.id(),
-                        screen,
-                        theme::cover_uv(texture.size_vec2(), screen.size()),
+                        view,
+                        theme::cover_uv(texture.size_vec2(), view.size()),
                         Color32::WHITE.gamma_multiply(backdrop_alpha),
                     );
                 });
         }
-        let preview_width = (screen.width() - 32.0)
-            .min((screen.height() - 145.0) * 16.0 / 9.0)
-            .max(320.0);
-        let preview_height = if is_audio {
-            90.0
-        } else {
-            preview_width * 9.0 / 16.0
-        };
+        // The preview fills the gallery area and only dims the blurred backdrop by
+        // 20%, instead of being a small centred card.
+        const OUTER_GAP: f32 = 8.0;
+        const HEADER_ROW: f32 = 38.0;
+        const CONTROLS_ROW: f32 = 38.0;
+        const ACTION_ROW: f32 = 50.0;
+        const DIALOG_MARGIN: f32 = 5.0;
+        let view = view.shrink(OUTER_GAP);
+        let inner_height = (view.height() - 2.0 * DIALOG_MARGIN).max(240.0);
         let mut close = false;
         let style = ctx.style();
         let frame = theme::dialog(&style);
         let frame = frame.fill(frame.fill.gamma_multiply(1.0 - backdrop_alpha * 0.04));
-        let modal = egui::Modal::new(egui::Id::new("gallery_preview"))
-            .backdrop_color(Color32::from_black_alpha(fade))
-            .frame(frame)
+        egui::Area::new(egui::Id::new("gallery_preview"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(view.min)
             .show(ctx, |ui| {
-                ui.set_width(preview_width);
-                let palette = Palette::get(ui);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_max_width(preview_width - 151.0);
-                        ui.add(
-                            egui::Label::new(RichText::new(clip.name()).size(19.0).strong())
-                                .truncate(),
-                        )
-                        .on_hover_text(&key);
-                        let date =
-                            recording_date(&clip).unwrap_or_else(|| format_clip_date(clip.mtime));
-                        let group = match clip.group.as_str() {
-                            "" => t(lang, "imported"),
-                            OUTPUT_GROUP => t(lang, "cutgut_output"),
-                            game => game,
-                        };
-                        ui.label(
-                            theme::mono(format!(
-                                "{date}  ·  {:.1} MB  ·  {group}",
-                                clip.size as f64 / 1_000_000.0
-                            ))
-                            .size(11.0)
-                            .color(palette.muted),
-                        );
+                ui.set_min_size(view.size());
+                ui.set_max_size(view.size());
+                // 20% dim over the blurred screenshot behind the panel.
+                ui.painter()
+                    .rect_filled(view, 0, Color32::from_black_alpha(51));
+                // Consumes clicks that would otherwise reach the gallery grid
+                // underneath; whether they close the preview is decided below,
+                // once the panel rect is known.
+                let backdrop =
+                    ui.interact(view, egui::Id::new("preview_backdrop_hit"), Sense::click());
+                let panel = frame.show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_min_height(inner_height);
+                    // Size everything from the real content width so the picture is
+                    // never inset inside the panel.
+                    let width = ui.available_width();
+                    let preview_height = if is_audio {
+                        90.0
+                    } else {
+                        (inner_height - HEADER_ROW - CONTROLS_ROW - ACTION_ROW - 42.0).max(150.0)
+                    };
+                    let palette = Palette::get(ui);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_max_width(width - 151.0);
+                            ui.add(
+                                egui::Label::new(RichText::new(clip.name()).size(19.0).strong())
+                                    .truncate(),
+                            )
+                            .on_hover_text(&key);
+                            let date = recording_date(&clip)
+                                .unwrap_or_else(|| format_clip_date(clip.mtime));
+                            let group = match clip.group.as_str() {
+                                "" => t(lang, "imported"),
+                                OUTPUT_GROUP => t(lang, "cutgut_output"),
+                                game => game,
+                            };
+                            ui.label(
+                                theme::mono(format!(
+                                    "{date}  ·  {:.1} MB  ·  {group}",
+                                    clip.size as f64 / 1_000_000.0
+                                ))
+                                .size(11.0)
+                                .color(palette.muted),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            close = widgets::icon_square(ui, Icon::Close, t(lang, "close"), 32.0)
+                                .clicked();
+                            let (rect, response) =
+                                ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                            if widgets::favorite(
+                                ui,
+                                rect,
+                                response,
+                                self.library.favorites.contains(&clip.path),
+                                lang,
+                                false,
+                            )
+                            .clicked()
+                            {
+                                self.toggle_favorite(&clip.path, lang);
+                            }
+                            let next_clicked = ui
+                                .add_enabled_ui(can_navigate && next.is_some(), |ui| {
+                                    widgets::icon_square(ui, Icon::Next, t(lang, "next_clip"), 32.0)
+                                })
+                                .inner
+                                .clicked();
+                            let previous_clicked = ui
+                                .add_enabled_ui(can_navigate && previous.is_some(), |ui| {
+                                    widgets::icon_square(
+                                        ui,
+                                        Icon::Previous,
+                                        t(lang, "previous_clip"),
+                                        32.0,
+                                    )
+                                })
+                                .inner
+                                .clicked();
+                            if next_clicked {
+                                navigate = next.take();
+                            } else if previous_clicked {
+                                navigate = previous.take();
+                            }
+                        });
                     });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        close =
-                            widgets::icon_square(ui, Icon::Close, t(lang, "close"), 32.0).clicked();
-                        let (rect, response) =
-                            ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
-                        if widgets::favorite(
-                            ui,
-                            rect,
-                            response,
-                            self.library.favorites.contains(&clip.path),
-                            lang,
-                            false,
-                        )
-                        .clicked()
-                        {
-                            self.toggle_favorite(&clip.path, lang);
-                        }
-                        let next_clicked = ui
-                            .add_enabled_ui(can_navigate && next.is_some(), |ui| {
-                                widgets::icon_square(ui, Icon::Next, t(lang, "next_clip"), 32.0)
-                            })
-                            .inner
-                            .clicked();
-                        let previous_clicked = ui
-                            .add_enabled_ui(can_navigate && previous.is_some(), |ui| {
-                                widgets::icon_square(
-                                    ui,
-                                    Icon::Previous,
-                                    t(lang, "previous_clip"),
-                                    32.0,
-                                )
-                            })
-                            .inner
-                            .clicked();
-                        if next_clicked {
-                            navigate = next.take();
-                        } else if previous_clicked {
-                            navigate = previous.take();
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                let (preview_rect, preview_response) = ui.allocate_exact_size(
-                    Vec2::new(preview_width, preview_height),
-                    Sense::click_and_drag(),
-                );
-                // Smooth "zoom in" of the picture: 0.90 -> 1.0 scale + fade.
-                let now = ctx.input(|input| input.time);
-                let opened = *self.modal_opened_at.get_or_insert(now);
-                let progress = (((now - opened) as f32) / 0.22).clamp(0.0, 1.0);
-                let eased = 1.0 - (1.0 - progress).powi(3);
-                if progress < 1.0 {
-                    ctx.request_repaint();
-                }
-                let painter = ui.painter_at(preview_rect);
-                painter.rect_filled(preview_rect, 10, Color32::from_rgb(13, 15, 17));
-                let texture = self
-                    .preview_tex
-                    .as_ref()
-                    .or_else(|| self.textures.get(&key));
-                if is_audio {
-                    icons::paint(
-                        &painter,
-                        Icon::Audio,
-                        Rect::from_center_size(preview_rect.center(), Vec2::splat(32.0)),
-                        Palette::get(ui).accent,
-                        2.0,
+                    ui.add_space(4.0);
+                    let (preview_rect, preview_response) = ui.allocate_exact_size(
+                        Vec2::new(width, preview_height),
+                        Sense::click_and_drag(),
                     );
-                } else if let Some(texture) = texture {
-                    let size = texture.size_vec2();
-                    let fit = (preview_rect.width() / size.x).min(preview_rect.height() / size.y);
-                    let zoom = 0.90 + 0.10 * eased;
-                    let image_rect =
-                        Rect::from_center_size(preview_rect.center(), size * fit * zoom);
-                    let tint = Color32::from_white_alpha((255.0 * (0.55 + 0.45 * eased)) as u8);
-                    theme::rounded_image_tinted(
-                        &painter,
-                        image_rect,
-                        CornerRadius::same(9),
-                        texture.id(),
-                        Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                        tint,
-                    );
-                } else {
-                    painter.text(
-                        preview_rect.center(),
-                        Align2::CENTER_CENTER,
-                        t(
-                            lang,
-                            if self.probe.is_some() || self.still.pending {
-                                "loading"
-                            } else {
-                                "media_missing"
-                            },
-                        ),
-                        FontId::proportional(13.0),
-                        Color32::from_gray(177),
-                    );
-                }
-
-                if pause_overlay && !is_audio {
-                    self.flash_overlay(ctx, &painter, preview_rect);
-                }
-                let play_label = t(lang, if self.playing { "pause" } else { "play" });
-                preview_response.widget_info(|| {
-                    egui::WidgetInfo::labeled(
-                        egui::WidgetType::Button,
-                        preview_response.enabled(),
-                        play_label,
-                    )
-                });
-                use widgets::PreviewAction;
-                let image = (!is_image && !is_audio && self.selected_info.is_some())
-                    .then_some(preview_rect);
-                match self
-                    .preview_press
-                    .update(&preview_response, image, can_navigate)
-                {
-                    PreviewAction::Drag => crate::drag_out::drag_file_out(&clip.path),
-                    PreviewAction::Click if !is_image => self.toggle_play(),
-                    PreviewAction::Hold(rate) => {
-                        self.change_preview_rate(rate);
-                        if !self.playing {
-                            self.toggle_play();
-                        }
+                    // Smooth "zoom in" of the picture: 0.90 -> 1.0 scale + fade.
+                    let now = ctx.input(|input| input.time);
+                    let opened = *self.modal_opened_at.get_or_insert(now);
+                    let progress = (((now - opened) as f32) / 0.22).clamp(0.0, 1.0);
+                    let eased = 1.0 - (1.0 - progress).powi(3);
+                    if progress < 1.0 {
+                        ctx.request_repaint();
                     }
-                    PreviewAction::Release => self.change_preview_rate(PlaybackRate::Normal),
-                    _ => {}
-                }
-                preview_response.on_hover_cursor(egui::CursorIcon::PointingHand);
-                if !is_image {
-                    self.controls_row(ui, lang, preview_width);
-                }
-                ui.separator();
-                ui.horizontal_wrapped(|ui| {
-                    if !is_image
-                        && !is_audio
-                        && widgets::icon_button(
+                    let painter = ui.painter_at(preview_rect);
+                    painter.rect_filled(preview_rect, 10, Color32::from_rgb(13, 15, 17));
+                    let texture = self
+                        .preview_tex
+                        .as_ref()
+                        .or_else(|| self.textures.get(&key));
+                    if is_audio {
+                        icons::paint(
+                            &painter,
+                            Icon::Audio,
+                            Rect::from_center_size(preview_rect.center(), Vec2::splat(32.0)),
+                            Palette::get(ui).accent,
+                            2.0,
+                        );
+                    } else if let Some(texture) = texture {
+                        let size = texture.size_vec2();
+                        let fit =
+                            (preview_rect.width() / size.x).min(preview_rect.height() / size.y);
+                        let zoom = 0.90 + 0.10 * eased;
+                        let image_rect =
+                            Rect::from_center_size(preview_rect.center(), size * fit * zoom);
+                        let tint = Color32::from_white_alpha((255.0 * (0.55 + 0.45 * eased)) as u8);
+                        theme::rounded_image_tinted(
+                            &painter,
+                            image_rect,
+                            CornerRadius::same(9),
+                            texture.id(),
+                            Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                            tint,
+                        );
+                    } else {
+                        painter.text(
+                            preview_rect.center(),
+                            Align2::CENTER_CENTER,
+                            t(
+                                lang,
+                                if self.probe.is_some() || self.still.pending {
+                                    "loading"
+                                } else {
+                                    "media_missing"
+                                },
+                            ),
+                            FontId::proportional(13.0),
+                            Color32::from_gray(177),
+                        );
+                    }
+
+                    if pause_overlay && !is_audio {
+                        self.flash_overlay(ctx, &painter, preview_rect);
+                    }
+                    let play_label = t(lang, if self.playing { "pause" } else { "play" });
+                    preview_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Button,
+                            preview_response.enabled(),
+                            play_label,
+                        )
+                    });
+                    use widgets::PreviewAction;
+                    let image = (!is_image && !is_audio && self.selected_info.is_some())
+                        .then_some(preview_rect);
+                    match self
+                        .preview_press
+                        .update(&preview_response, image, can_navigate)
+                    {
+                        PreviewAction::Drag => crate::drag_out::drag_file_out(&clip.path),
+                        PreviewAction::Click if !is_image => self.toggle_play(),
+                        PreviewAction::Hold(rate) => {
+                            self.change_preview_rate(rate);
+                            if !self.playing {
+                                self.toggle_play();
+                            }
+                        }
+                        PreviewAction::Release => self.change_preview_rate(PlaybackRate::Normal),
+                        _ => {}
+                    }
+                    preview_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if !is_image {
+                        self.controls_row(ui, lang, width);
+                    }
+                    ui.separator();
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if !is_image
+                            && !is_audio
+                            && widgets::icon_button(
+                                ui,
+                                Icon::Scissors,
+                                t(lang, "edit"),
+                                BtnKind::Primary,
+                                0.0,
+                            )
+                            .clicked()
+                        {
+                            self.edit_request = Some(key.clone());
+                            close = true;
+                        }
+                        if widgets::icon_button(
                             ui,
-                            Icon::Scissors,
-                            t(lang, "edit"),
-                            BtnKind::Primary,
+                            Icon::Pencil,
+                            t(lang, "rename"),
+                            BtnKind::Secondary,
                             0.0,
                         )
                         .clicked()
-                    {
-                        self.edit_request = Some(key.clone());
-                        close = true;
-                    }
-                    if widgets::icon_button(
-                        ui,
-                        Icon::Pencil,
-                        t(lang, "rename"),
-                        BtnKind::Secondary,
-                        0.0,
-                    )
-                    .clicked()
-                    {
-                        let stem = Path::new(&key)
-                            .file_stem()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .into_owned();
-                        // Renaming must not interrupt playback.
-                        self.rename = Some((key.clone(), stem));
-                    }
-                    if widgets::icon_button(
-                        ui,
-                        Icon::Folder,
-                        t(lang, "open_folder"),
-                        BtnKind::Ghost,
-                        0.0,
-                    )
-                    .clicked()
-                    {
-                        reveal_path(&key);
-                    }
-                    if widgets::icon_square(ui, Icon::Trash, t(lang, "delete"), 34.0).clicked() {
-                        self.stop_playback();
-                        self.delete = Some(key.clone());
-                    }
+                        {
+                            let stem = Path::new(&key)
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            // Renaming must not interrupt playback.
+                            self.rename = Some((key.clone(), stem));
+                        }
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Folder,
+                            t(lang, "open_folder"),
+                            BtnKind::Ghost,
+                            0.0,
+                        )
+                        .clicked()
+                        {
+                            reveal_path(&key);
+                        }
+                        if widgets::icon_square(ui, Icon::Trash, t(lang, "delete"), 34.0).clicked()
+                        {
+                            self.stop_playback();
+                            self.delete = Some(key.clone());
+                        }
+                    });
+                    // Keep the action row off the panel edge.
+                    ui.add_space(8.0);
                 });
+                // A click on the dimmed margin around the panel closes the preview;
+                // clicks on the panel itself (padding included) belong to it.
+                let pointer = ctx
+                    .input(|input| input.pointer.interact_pos())
+                    .unwrap_or(egui::Pos2::new(-1.0, -1.0));
+                if backdrop.clicked() && !panel.response.rect.contains(pointer) {
+                    close = true;
+                }
             });
-        if close || (self.rename.is_none() && self.delete.is_none() && modal.should_close()) {
+        let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        if self.rename.is_none() && self.delete.is_none() && (close || escape) {
             self.close_modal();
         } else if let Some(clip) = navigate {
             self.open_clip(&clip);
@@ -2236,11 +2283,19 @@ impl Gallery {
                     self.playing = false;
                 }
                 self.position = time_at(pointer.x);
+                // Show the frame under the cursor while the user is still dragging.
+                self.request_frame();
             }
         }
         if response.dragged() {
             if let Some(pointer) = response.interact_pointer_pos() {
-                self.position = time_at(pointer.x);
+                let target = time_at(pointer.x);
+                // Only ask for a new still when the position actually moved a
+                // frame's worth; the decoder coalesces the rest on its own.
+                if (target - self.position).abs() >= 1.0 / 60.0 {
+                    self.position = target;
+                    self.request_frame();
+                }
             }
         }
         if (response.drag_stopped() || response.clicked()) && self.seeking {
@@ -2458,6 +2513,39 @@ impl Gallery {
             );
         } else {
             self.game_icons.paint(painter, name, rect);
+        }
+    }
+
+    /// `YYYY-MM-DD` of the recording behind `path`, falling back to today.
+    ///
+    /// Exports inherit this date so a clip cut from a 2025 recording is still
+    /// dated 2025 instead of the day the cut happened.
+    pub fn recording_day(&self, path: &Path) -> String {
+        if let Some(clip) = self.all_clips().find(|clip| clip.path.as_path() == path) {
+            if let Some(date) = recording_datetime(clip) {
+                return date.format("%Y-%m-%d").to_string();
+            }
+            if let Some(date) = chrono::Local
+                .timestamp_opt(clip.mtime as i64, 0)
+                .single()
+                .map(|date| date.naive_local())
+            {
+                return date.format("%Y-%m-%d").to_string();
+            }
+        }
+        media::today_string()
+    }
+
+    /// Filter to switch to when a game chip is clicked.
+    ///
+    /// The chips behave like a toggle: clicking the active one returns to whatever
+    /// was selected before (All, Favorites, ...) instead of trapping the user in
+    /// the category.
+    fn chip_filter(&self, name: &str, selected: bool) -> Filter {
+        if selected {
+            self.filter_before_group.clone()
+        } else {
+            Filter::Group(name.to_owned())
         }
     }
 
@@ -3312,6 +3400,21 @@ mod tests {
         assert_eq!(updates, [false, true, true]);
         let valorant = groups.iter().find(|(game, _)| game == "Valorant").unwrap();
         assert_eq!(valorant.1.len(), 2);
+    }
+
+    #[test]
+    fn clicking_the_active_game_chip_returns_to_the_previous_filter() {
+        let root = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::new(root.path().to_string_lossy().into_owned(), ctx);
+        gallery.filter_before_group = Filter::Favorites;
+        gallery.filter = Filter::Group("Valorant".to_owned());
+
+        assert_eq!(gallery.chip_filter("Valorant", true), Filter::Favorites);
+        assert_eq!(
+            gallery.chip_filter("Overwatch 2", false),
+            Filter::Group("Overwatch 2".to_owned())
+        );
     }
 
     #[test]

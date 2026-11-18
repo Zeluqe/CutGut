@@ -684,6 +684,19 @@ pub fn sanitize_base_name(name: &str) -> String {
 }
 
 pub fn generate_output_filepath(output_dir: &str, base_name: &str, extension: &str) -> PathBuf {
+    generate_output_filepath_dated(output_dir, base_name, extension, &today_string())
+}
+
+/// Like [`generate_output_filepath`], but with an explicit date stamp.
+///
+/// Exports of an existing recording keep that recording's date instead of the
+/// day the cut was made, so the output sorts and reads like the source.
+pub fn generate_output_filepath_dated(
+    output_dir: &str,
+    base_name: &str,
+    extension: &str,
+    date: &str,
+) -> PathBuf {
     let target_dir = if !output_dir.is_empty() && Path::new(output_dir).exists() {
         PathBuf::from(output_dir)
     } else {
@@ -696,7 +709,6 @@ pub fn generate_output_filepath(output_dir: &str, base_name: &str, extension: &s
         ext = format!(".{ext}");
     }
 
-    let date = today_string();
     let base = sanitize_base_name(base_name);
     let filename = format!("{base} - CG {date}{ext}");
 
@@ -993,6 +1005,21 @@ mod tests {
             sweep_stale_temp_files(&dir.join("missing"), std::time::Duration::ZERO),
             0
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_name_uses_the_recording_date() {
+        let dir = std::env::temp_dir().join(format!("cutgut_dated_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_str = dir.to_string_lossy().to_string();
+
+        let path = generate_output_filepath_dated(&dir_str, "Clip", ".mp4", "2025-03-04");
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.contains("CG 2025-03-04"), "{name}");
+        assert!(!name.contains(&today_string()) || today_string() == "2025-03-04");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

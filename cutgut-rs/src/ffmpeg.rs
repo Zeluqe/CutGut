@@ -1033,6 +1033,20 @@ fn replace_file(src: &Path, dst: &Path) -> Result<(), String> {
     std::fs::rename(src, dst).map_err(|e| e.to_string())
 }
 
+/// Gives `target` the modification time of `source`.
+///
+/// A trimmed export is a brand new file, but it is the same *recording*: keeping
+/// the source timestamp means the gallery, the date sorter and Windows Explorer
+/// all still show when the clip was captured instead of when it was cut.
+fn copy_modified_time(source: &Path, target: &Path) {
+    let Ok(modified) = std::fs::metadata(source).and_then(|meta| meta.modified()) else {
+        return;
+    };
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(target) {
+        let _ = file.set_modified(modified);
+    }
+}
+
 fn temp_tag() -> String {
     // Two jobs started in the same millisecond from the same process (parallel
     // queue) would otherwise share temp files and overwrite each other.
@@ -1218,6 +1232,7 @@ pub fn encode_video_with_game(
                         .unwrap_or(0) as i64;
                     if size > 1000 && size <= hard_limit_bytes {
                         replace_file(&temp_output, Path::new(output_path))?;
+                        copy_modified_time(Path::new(input_path), Path::new(output_path));
                         progress(&ProgressUpdate {
                             stage: i18n::t("stage_done").to_string(),
                             percent: 100.0,
@@ -1378,6 +1393,7 @@ pub fn encode_video_with_game(
                     return Err(i18n::t("err_encode_corrupt").to_string());
                 }
                 replace_file(&temp_output, Path::new(output_path))?;
+                copy_modified_time(Path::new(input_path), Path::new(output_path));
                 return Ok(PathBuf::from(output_path));
             }
 
@@ -1538,6 +1554,7 @@ pub fn encode_audio(
 
             if within_limit {
                 replace_file(&temp_output, Path::new(output_path))?;
+                copy_modified_time(Path::new(input_path), Path::new(output_path));
                 return Ok(PathBuf::from(output_path));
             }
 
