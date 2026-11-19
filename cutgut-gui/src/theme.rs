@@ -292,6 +292,15 @@ pub fn surface(ui: &Ui) -> Frame {
         .inner_margin(5)
 }
 
+/// The window fill with full alpha.
+///
+/// Glass themes scale the fill with `gamma_multiply`, which also scales alpha, so
+/// the blurred wallpaper would show through a panel that must stay solid.
+pub fn opaque_window_fill(style: &egui::Style) -> Color32 {
+    let fill = style.visuals.window_fill;
+    Color32::from_rgb(fill.r(), fill.g(), fill.b())
+}
+
 pub fn dialog(style: &egui::Style) -> Frame {
     Frame::window(style).inner_margin(5).corner_radius(16)
 }

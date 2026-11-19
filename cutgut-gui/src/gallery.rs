@@ -2005,7 +2005,7 @@ impl Gallery {
         // The preview fills the gallery area and only dims the blurred backdrop by
         // 20%, instead of being a small centred card.
         let outer_gap = if fullscreen { 0.0 } else { 8.0 };
-        const HEADER_ROW: f32 = 38.0;
+        const HEADER_ROW: f32 = 48.0;
         /// Width of the black bar the picture keeps free on each side for the
         /// previous/next arrows, so they never cover the video itself.
         const ARROW_RESERVE: f32 = 50.0;
@@ -2018,15 +2018,17 @@ impl Gallery {
         let mut close = false;
         let style = ctx.style();
         let frame = theme::dialog(&style);
-        let frame = frame.fill(frame.fill.gamma_multiply(1.0 - backdrop_alpha * 0.04));
+        // The preview panel must be solid: a translucent fill lets the blurred
+        // gallery show through the header strip and its rounded corners.
+        // Its shadow is dropped as well - the area clips it, which leaves a
+        // translucent rectangle hanging off the rounded corners.
+        let frame = frame
+            .fill(theme::opaque_window_fill(&style))
+            .shadow(egui::epaint::Shadow::NONE);
         let frame = if fullscreen {
             // A fullscreen preview is the video and nothing else: no window
             // margin and no rounded corners around it.
-            frame
-                .inner_margin(0)
-                .corner_radius(0)
-                .stroke(Stroke::NONE)
-                .shadow(egui::epaint::Shadow::NONE)
+            frame.inner_margin(0).corner_radius(0).stroke(Stroke::NONE)
         } else {
             frame
         };
@@ -2061,12 +2063,19 @@ impl Gallery {
                     };
                     let palette = Palette::get(ui);
                     if !fullscreen {
-                        // A small breathing room on the left, so the title does not
-                        // sit right on the panel edge.
-                        ui.add_space(6.0);
+                        // The buttons own the full height of the header row, so they
+                        // read as targets rather than icons.
+                        const HEADER_BUTTON: f32 = 44.0;
+                        ui.add_space(2.0);
                         ui.horizontal(|ui| {
+                            ui.add_space(14.0);
                             ui.vertical(|ui| {
-                                ui.set_max_width(width - 151.0);
+                                // Title and details sit close together: the gap is
+                                // mostly wasted space above the picture.
+                                ui.spacing_mut().item_spacing.y *= 0.3;
+                                let reserved =
+                                    3.0 * HEADER_BUTTON + 2.0 * ui.spacing().item_spacing.x + 18.0;
+                                ui.set_max_width((width - reserved).max(80.0));
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(clip.name()).size(19.0).strong(),
@@ -2106,10 +2115,17 @@ impl Gallery {
                                 });
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                close = self.preview_buttons(ui, lang, &clip, fullscreen, hotkey);
+                                close = self.preview_buttons(
+                                    ui,
+                                    lang,
+                                    &clip,
+                                    fullscreen,
+                                    hotkey,
+                                    HEADER_BUTTON,
+                                );
                             });
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(2.0);
                     }
                     let (preview_rect, preview_response) = ui.allocate_exact_size(
                         Vec2::new(width, preview_height),
@@ -2251,9 +2267,16 @@ impl Gallery {
                     if fullscreen {
                         // In fullscreen the header row is gone, so its buttons float
                         // over the top right corner of the video instead.
+                        // The three buttons fill a 38 px tall capsule in the corner.
+                        const FLOAT_BUTTON: f32 = 38.0;
+                        let gap = ui.spacing().item_spacing.x;
+                        let width = 3.0 * FLOAT_BUTTON + 2.0 * gap;
                         let row = Rect::from_min_size(
-                            Pos2::new(preview_rect.right() - 132.0, preview_rect.top() + 12.0),
-                            Vec2::new(120.0, 34.0),
+                            Pos2::new(
+                                preview_rect.right() - width - 12.0,
+                                preview_rect.top() + 12.0,
+                            ),
+                            Vec2::new(width, FLOAT_BUTTON),
                         );
                         ui.painter().rect_filled(
                             row.expand2(Vec2::new(6.0, 4.0)),
@@ -2265,7 +2288,14 @@ impl Gallery {
                                 .max_rect(row)
                                 .layout(Layout::right_to_left(Align::Center)),
                             |ui| {
-                                close |= self.preview_buttons(ui, lang, &clip, true, hotkey);
+                                close |= self.preview_buttons(
+                                    ui,
+                                    lang,
+                                    &clip,
+                                    true,
+                                    hotkey,
+                                    FLOAT_BUTTON,
+                                );
                             },
                         );
                     }
@@ -2435,8 +2465,9 @@ impl Gallery {
         clip: &Clip,
         fullscreen: bool,
         hotkey: bool,
+        size: f32,
     ) -> bool {
-        let close = widgets::icon_square(ui, Icon::Close, t(lang, "close"), 32.0).clicked();
+        let close = widgets::icon_square(ui, Icon::Close, t(lang, "close"), size).clicked();
         let label = t(
             lang,
             if fullscreen {
@@ -2450,12 +2481,12 @@ impl Gallery {
         } else {
             Icon::Fullscreen
         };
-        if widgets::icon_square(ui, icon, label, 32.0).clicked() || hotkey {
+        if widgets::icon_square(ui, icon, label, size).clicked() || hotkey {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
             self.preview_fullscreen = !fullscreen;
         }
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
         if widgets::favorite(
             ui,
             rect,

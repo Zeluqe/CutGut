@@ -2725,6 +2725,13 @@ impl CutGutApp {
                         }
                         let mut folders = self.settings.gallery_folders();
                         if gallery_folders_ui(ui, lang, &mut folders) {
+                            if folders.is_empty() {
+                                folders.push(
+                                    cutgut::media::default_gallery_dir()
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                );
+                            }
                             self.settings.gallery_dirs = folders;
                             self.settings.gallery_dir = self
                                 .settings
@@ -2946,30 +2953,28 @@ fn gallery_folders_ui(ui: &mut egui::Ui, lang: Lang, folders: &mut Vec<String>) 
     });
     for (index, dir) in folders.iter().enumerate() {
         ui.horizontal(|ui| {
+            ui.add_space(2.0);
             let (slot, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-            icons::paint(ui.painter(), Icon::Folder, slot, palette.muted, 1.3);
-            if folders.len() > 1 {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let trash = ui.add(
-                        egui::Button::new(RichText::new("×").size(13.0).color(palette.muted))
-                            .frame(false)
-                            .min_size(Vec2::splat(16.0)),
-                    );
-                    if trash
-                        .on_hover_text(t(lang, "remove_folder"))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked()
-                    {
-                        remove = Some(index);
-                    }
-                });
-            }
-            ui.add(
-                egui::Label::new(RichText::new(dir).size(11.5).color(palette.muted))
-                    .truncate()
-                    .sense(Sense::hover()),
-            )
-            .on_hover_text(dir.as_str());
+            icons::paint(ui.painter(), Icon::Folder, slot, palette.accent, 1.3);
+            // The bin sits at the far right, one per folder, so any root can go.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if widgets::icon_square(ui, Icon::Trash, t(lang, "remove_folder"), 24.0).clicked() {
+                    remove = Some(index);
+                }
+                let width = (ui.available_width() - 4.0).max(40.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(width, 16.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(dir).size(11.5).color(palette.muted))
+                                .truncate()
+                                .sense(Sense::hover()),
+                        )
+                        .on_hover_text(dir.as_str());
+                    },
+                );
+            });
         });
     }
     if let Some(index) = remove {
@@ -3086,9 +3091,7 @@ fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang, pie: &mut 
         .unwrap_or(0);
     let mut active = selected;
     if *pie {
-        if let Some(picked) =
-            storage_pie_ui(ui, &usage, total, selected, state_id, gallery, palette)
-        {
+        if let Some(picked) = storage_pie_ui(ui, &usage, total, selected, state_id, gallery, lang) {
             active = picked;
             ui.data_mut(|data| data.insert_temp(state_id, usage[picked].name.clone()));
         }
@@ -3234,14 +3237,16 @@ fn storage_pie_ui(
     selected: usize,
     state_id: egui::Id,
     gallery: &Gallery,
-    palette: Palette,
+    lang: Lang,
 ) -> Option<usize> {
-    const SIZE: f32 = 104.0;
+    const SIZE: f32 = 112.0;
+    let palette = Palette::get(ui);
+    const HOLE: f32 = 0.46;
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), SIZE + 8.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), SIZE + 10.0), Sense::click());
     let center = rect.center();
     let radius = SIZE * 0.5;
-    let inner = radius * 0.46;
+    let inner = radius * HOLE;
     // Slices start at twelve o'clock and run clockwise.
     let start = -std::f32::consts::FRAC_PI_2;
     let mut bounds = Vec::with_capacity(usage.len());
@@ -3275,44 +3280,91 @@ fn storage_pie_ui(
     let picked = if response.clicked() { hovered } else { None };
     let active = hovered.unwrap_or(selected);
     let painter = ui.painter();
-    // A darker ring behind the slices gives the chart an edge without a border.
+    // A darker disc behind the slices gives the ring an edge without a border.
     painter.circle_filled(center, radius + 1.0, palette.well);
 
-    let gap = if usage.len() > 1 { 0.014 } else { 0.0 };
     for (index, (item, (from, sweep))) in usage.iter().zip(&bounds).enumerate() {
         let emphasis =
             ui.ctx()
                 .animate_bool_with_time(state_id.with(&item.name), active == index, 0.15);
-        let color = icons::lerp_color(item.color, palette.text, 0.16 * emphasis);
-        let (begin, end) = (from + gap, from + sweep - gap);
-        if end <= begin {
+        let fill = icons::lerp_color(item.color, palette.text, 0.16 * emphasis);
+        if *sweep <= 0.0 {
             continue;
         }
-        let steps = ((sweep / 0.09).ceil() as usize).max(2);
-        let mut points = Vec::with_capacity(steps + 3);
+        // A triangle strip between the two arcs keeps the ring smooth at any
+        // sweep; a filled polygon would break on slices wider than a half circle.
+        let steps = ((sweep / 0.035).ceil() as usize).max(3);
+        let mut mesh = egui::Mesh::default();
         for step in 0..=steps {
-            let a = begin + (end - begin) * (step as f32 / steps as f32);
-            points.push(center + Vec2::new(a.cos(), a.sin()) * radius);
+            let a = from + sweep * (step as f32 / steps as f32);
+            let (sin, cos) = a.sin_cos();
+            mesh.colored_vertex(center + Vec2::new(cos, sin) * radius, fill);
+            mesh.colored_vertex(center + Vec2::new(cos, sin) * inner, fill);
         }
-        // Back along the inner edge, so the slice is a closed ring segment.
-        let steps_inner = steps;
-        for step in (0..=steps_inner).rev() {
-            let a = begin + (end - begin) * (step as f32 / steps_inner as f32);
-            points.push(center + Vec2::new(a.cos(), a.sin()) * inner);
+        for step in 0..steps {
+            let outer = (step * 2) as u32;
+            mesh.add_triangle(outer, outer + 1, outer + 2);
+            mesh.add_triangle(outer + 1, outer + 3, outer + 2);
         }
-        painter.add(egui::Shape::convex_polygon(
-            points,
-            color,
-            Stroke::new(1.0_f32, palette.panel),
-        ));
+        painter.add(egui::Shape::mesh(mesh));
     }
+    // A crisp hole, so the middle reads as part of the panel.
+    painter.circle_filled(center, inner, palette.panel);
 
     // The active category sits in the hole, so the chart reads without a legend.
     let item = &usage[active];
-    let icon = Rect::from_center_size(center, Vec2::splat(inner * 1.05));
+    let icon = Rect::from_center_size(center, Vec2::splat(inner * 1.2));
     match &item.game {
         Some(game) => gallery.paint_game_icon(painter, game, icon),
         None => icons::paint(painter, Icon::Upload, icon, palette.muted, 1.4),
+    }
+
+    // Hovering a slice slides out a small card: name, then share, clips, space.
+    if let Some(pos) = pointer.filter(|_| hovered.is_some()) {
+        let slide =
+            ui.ctx()
+                .animate_bool_with_time(state_id.with("pie_card"), hovered.is_some(), 0.14);
+        let name = item.name.clone();
+        let details = format!(
+            "{:.1}%  ·  {} {}  ·  {}",
+            item.size as f64 / total as f64 * 100.0,
+            item.count,
+            t(lang, "clips_short"),
+            format_size(item.size)
+        );
+        let font = FontId::proportional(12.0);
+        let name_galley = painter.layout_no_wrap(name.clone(), font.clone(), palette.text);
+        let info_galley =
+            painter.layout_no_wrap(details, FontId::proportional(10.5), palette.muted);
+        let width = name_galley.size().x.max(info_galley.size().x) + 20.0;
+        let height = name_galley.size().y + info_galley.size().y + 14.0;
+        // Anchor beside the pointer, kept inside the settings dialog.
+        let bounds = ui.ctx().content_rect().shrink(6.0);
+        let mut origin = pos + Vec2::new(16.0, 10.0);
+        origin.x = origin.x.min(bounds.right() - width);
+        origin.y = origin.y.min(bounds.bottom() - height).max(bounds.top());
+        origin.x -= (1.0 - slide) * 8.0;
+        let card = Rect::from_min_size(origin, Vec2::new(width, height));
+        let alpha = (255.0 * slide) as u8;
+        let layer = egui::LayerId::new(egui::Order::Tooltip, state_id.with("pie_card_layer"));
+        let painter = ui.ctx().layer_painter(layer);
+        painter.rect_filled(card, 7, palette.panel.gamma_multiply(alpha as f32 / 255.0));
+        painter.rect_stroke(
+            card,
+            7,
+            Stroke::new(1.0_f32, palette.line.gamma_multiply(slide)),
+            egui::StrokeKind::Inside,
+        );
+        painter.galley(
+            card.min + Vec2::new(10.0, 6.0),
+            name_galley.clone(),
+            palette.text.gamma_multiply(slide),
+        );
+        painter.galley(
+            card.min + Vec2::new(10.0, 6.0 + name_galley.size().y + 1.0),
+            info_galley,
+            palette.muted.gamma_multiply(slide),
+        );
     }
 
     response.widget_info(|| {
@@ -3323,12 +3375,6 @@ fn storage_pie_ui(
             format!("{} · {}", item.name, format_size(item.size)),
         )
     });
-    response.clone().on_hover_text(format!(
-        "{}\n{} · {:.1}%",
-        item.name,
-        format_size(item.size),
-        item.size as f64 / total as f64 * 100.0
-    ));
     picked
 }
 
