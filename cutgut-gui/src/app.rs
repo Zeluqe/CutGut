@@ -179,6 +179,8 @@ pub struct CutGutApp {
     pending_theme: Option<PendingTheme>,
     theme_reveal: Option<theme::Reveal>,
     show_settings: bool,
+    /// Storage section shows a pie chart instead of the bar.
+    storage_pie: bool,
     /// Small textures of the background themes, decoded the first time the picker
     /// is opened and reused afterwards.
     theme_thumbs: std::collections::HashMap<&'static str, egui::TextureHandle>,
@@ -264,6 +266,7 @@ impl CutGutApp {
             pending_theme: None,
             theme_reveal: None,
             show_settings: false,
+            storage_pie: false,
             theme_thumbs: std::collections::HashMap::new(),
             show_keybinds: false,
             gallery,
@@ -283,13 +286,14 @@ impl CutGutApp {
             None => false,
         };
         if app.settings.gallery_on_startup && !video_arg {
-            if !std::path::Path::new(&app.settings.gallery_dir).is_dir() {
+            let folders = app.settings.gallery_folders();
+            if !folders.iter().any(|dir| std::path::Path::new(dir).is_dir()) {
                 if let Some(dir) = media::nvidia_gallery_dir() {
                     app.settings.gallery_dir = dir.to_string_lossy().to_string();
                 }
             }
             app.show_gallery = true;
-            app.gallery.set_dir(app.settings.gallery_dir.clone());
+            app.gallery.set_dirs(app.settings.gallery_folders());
         }
         if args.len() >= 3 && args[1] == "--screenshot" {
             app.screenshot_path = Some(PathBuf::from(&args[2]));
@@ -299,6 +303,7 @@ impl CutGutApp {
             if args.get(3).map(|s| s.as_str()) == Some("--gallery") {
                 if let Some(dir) = args.get(4) {
                     app.settings.gallery_dir = dir.clone();
+                    app.settings.gallery_dirs = vec![dir.clone()];
                     app.gallery.set_dir(dir.clone());
                     app.show_gallery = true;
                     if args.iter().any(|arg| arg == "--open-first") {
@@ -1255,7 +1260,7 @@ impl CutGutApp {
         self.view_entered = Some(Instant::now());
         if gallery {
             self.pause_playback();
-            self.gallery.set_dir(self.settings.gallery_dir.clone());
+            self.gallery.set_dirs(self.settings.gallery_folders());
         } else {
             self.gallery.close_modal();
         }
@@ -2526,7 +2531,7 @@ impl CutGutApp {
         }
         if !self.show_gallery {
             self.gallery
-                .poll_usage(self.settings.gallery_dir.clone(), ctx);
+                .poll_usage(self.settings.gallery_folders(), ctx);
         }
         let lang = self.lang;
         let had_glass = !self.settings.background_theme.is_empty();
@@ -2561,6 +2566,12 @@ impl CutGutApp {
                             });
                         });
                         ui.separator();
+                        // "Custom media" shows the image it last used, so the entry is
+                        // recognisable without opening anything.
+                        let custom_thumb = theme::background_preset("custom-media")
+                            .and_then(|preset| self.background.recent_previews(preset, ctx).ok())
+                            .and_then(|previews| previews.first())
+                            .map(|preview| preview.texture.clone());
                         ui.horizontal(|ui| {
                             let (label, default) = if lang == Lang::Pl {
                                 ("Motyw tła", "Domyślny")
@@ -2586,8 +2597,11 @@ impl CutGutApp {
                                             changed = true;
                                         }
                                         for preset in theme::BACKGROUND_PRESETS {
-                                            let thumb =
-                                                preset_thumb(ctx, &mut self.theme_thumbs, preset);
+                                            let thumb = if preset.id == "custom-media" {
+                                                custom_thumb.clone()
+                                            } else {
+                                                preset_thumb(ctx, &mut self.theme_thumbs, preset)
+                                            };
                                             let selected =
                                                 self.settings.background_theme == preset.id;
                                             if widgets::theme_row(
@@ -2709,8 +2723,16 @@ impl CutGutApp {
                             self.gallery.set_output_dir(&self.settings.output_dir);
                             changed = true;
                         }
-                        if choose_folder(ui, lang, "gallery_dir", &mut self.settings.gallery_dir) {
-                            self.gallery.set_dir(self.settings.gallery_dir.clone());
+                        let mut folders = self.settings.gallery_folders();
+                        if gallery_folders_ui(ui, lang, &mut folders) {
+                            self.settings.gallery_dirs = folders;
+                            self.settings.gallery_dir = self
+                                .settings
+                                .gallery_dirs
+                                .first()
+                                .cloned()
+                                .unwrap_or_default();
+                            self.gallery.set_dirs(self.settings.gallery_folders());
                             changed = true;
                         }
                         ui.separator();
@@ -2730,24 +2752,28 @@ impl CutGutApp {
                             ui.label(t(lang, "original_cleanup"));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 egui::ComboBox::from_id_salt("original_cleanup_mode")
-                                    .width(130.0)
+                                    .width(202.0)
                                     .selected_text(t(lang, self.settings.original_cleanup.label()))
                                     .show_ui(ui, |ui| {
                                         widgets::animate_menu(ui);
+                                        ui.set_min_width(202.0);
+                                        ui.spacing_mut().item_spacing.y = 2.0;
                                         for (mode, label) in OriginalCleanup::OPTIONS {
-                                            changed |= select_value(
-                                                ui,
-                                                &mut self.settings.original_cleanup,
-                                                mode,
-                                                t(lang, label),
-                                            );
+                                            let selected = self.settings.original_cleanup == mode;
+                                            if widgets::menu_row(ui, None, t(lang, label), selected)
+                                                .clicked()
+                                                && !selected
+                                            {
+                                                self.settings.original_cleanup = mode;
+                                                changed = true;
+                                            }
                                         }
                                     });
                             });
                         });
                         ui.add_space(2.0);
                         ui.separator();
-                        storage_usage_ui(ui, &self.gallery, lang);
+                        storage_usage_ui(ui, &self.gallery, lang, &mut self.storage_pie);
                         ui.add_space(2.0);
                         ui.separator();
                         if widgets::inset_footer_button(ui, t(lang, "keybinds")).clicked() {
@@ -2902,6 +2928,74 @@ fn parse_hex_color(text: &str) -> Color32 {
     }
 }
 
+/// Gallery folder list: one row per folder, each removable, plus "Add folder".
+fn gallery_folders_ui(ui: &mut egui::Ui, lang: Lang, folders: &mut Vec<String>) -> bool {
+    let palette = Palette::get(ui);
+    let mut changed = false;
+    let mut remove = None;
+    let mut add = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(t(lang, "gallery_dir")).strong());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if widgets::icon_button(ui, Icon::Folder, t(lang, "add_folder"), BtnKind::Ghost, 0.0)
+                .clicked()
+            {
+                add = true;
+            }
+        });
+    });
+    for (index, dir) in folders.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let (slot, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+            icons::paint(ui.painter(), Icon::Folder, slot, palette.muted, 1.3);
+            if folders.len() > 1 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let trash = ui.add(
+                        egui::Button::new(RichText::new("×").size(13.0).color(palette.muted))
+                            .frame(false)
+                            .min_size(Vec2::splat(16.0)),
+                    );
+                    if trash
+                        .on_hover_text(t(lang, "remove_folder"))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        remove = Some(index);
+                    }
+                });
+            }
+            ui.add(
+                egui::Label::new(RichText::new(dir).size(11.5).color(palette.muted))
+                    .truncate()
+                    .sense(Sense::hover()),
+            )
+            .on_hover_text(dir.as_str());
+        });
+    }
+    if let Some(index) = remove {
+        folders.remove(index);
+        changed = true;
+    }
+    if add {
+        if let Some(folder) = rfd::FileDialog::new()
+            .set_directory(
+                folders
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or_else(|| "C:\\"),
+            )
+            .pick_folder()
+        {
+            let folder = folder.to_string_lossy().into_owned();
+            if !folders.iter().any(|known| known == &folder) {
+                folders.push(folder);
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 fn choose_folder(ui: &mut egui::Ui, lang: Lang, label: &str, path: &mut String) -> bool {
     let palette = Palette::get(ui);
     let mut picked = None;
@@ -2955,7 +3049,7 @@ fn preset_thumb(
     Some(texture)
 }
 
-fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang) {
+fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang, pie: &mut bool) {
     let palette = Palette::get(ui);
     let mut usage = gallery.usage(lang);
     usage.retain(|item| item.size > 0);
@@ -2979,6 +3073,8 @@ fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang) {
                     .strong()
                     .color(palette.text),
             );
+            ui.add_space(6.0);
+            widgets::chart_toggle(ui, pie, lang);
         });
     });
 
@@ -2988,108 +3084,117 @@ fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang) {
         .iter()
         .position(|item| Some(&item.name) == previous.as_ref())
         .unwrap_or(0);
-    const ICON: f32 = 16.0;
-    const ICON_INSET: f32 = 4.0;
-    let (track, _) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width(), ICON + 2.0 * ICON_INSET),
-        Sense::hover(),
-    );
-    let mut cumulative = 0;
-    let mut left = track.left();
-    let mut hovered = None;
-    let mut segments = Vec::with_capacity(usage.len());
-    for (index, item) in usage.iter().enumerate() {
-        cumulative += item.size;
-        let right = track.left() + track.width() * (cumulative as f64 / total as f64) as f32;
-        let rect = Rect::from_min_max(
-            egui::pos2(left, track.top()),
-            egui::pos2(right, track.bottom()),
+    let mut active = selected;
+    if *pie {
+        if let Some(picked) =
+            storage_pie_ui(ui, &usage, total, selected, state_id, gallery, palette)
+        {
+            active = picked;
+            ui.data_mut(|data| data.insert_temp(state_id, usage[picked].name.clone()));
+        }
+    } else {
+        const ICON: f32 = 16.0;
+        const ICON_INSET: f32 = 4.0;
+        let (track, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), ICON + 2.0 * ICON_INSET),
+            Sense::hover(),
         );
-        left = right;
-        let response = ui
-            .interact(rect, state_id.with(("segment", index)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if response.clicked() {
-            selected = index;
-            ui.data_mut(|data| data.insert_temp(state_id, item.name.clone()));
-        }
-        if response.hovered() {
-            hovered = Some(index);
-        }
-        segments.push((rect, response));
-    }
-
-    let active = hovered.unwrap_or(selected);
-    let painter = ui.painter();
-    painter.rect_filled(track, 6, palette.well);
-    for (index, (item, (segment, response))) in usage.iter().zip(segments).enumerate() {
-        let emphasis =
-            ui.ctx()
-                .animate_bool_with_time(state_id.with(&item.name), active == index, 0.15);
-        let is_first = index == 0;
-        let is_last = index + 1 == usage.len();
-        let radius = egui::CornerRadius {
-            nw: if is_first { 6 } else { 0 },
-            sw: if is_first { 6 } else { 0 },
-            ne: if is_last { 6 } else { 0 },
-            se: if is_last { 6 } else { 0 },
-        };
-        let gap = if is_last {
-            0.0
-        } else {
-            (segment.width() * 0.2).min(2.0)
-        };
-        let segment = Rect::from_min_max(segment.min, segment.max - Vec2::new(gap, 0.0));
-        let fill = icons::lerp_color(item.color, palette.panel, 0.34 * (1.0 - emphasis));
-        painter.rect_filled(segment, radius, fill);
-        if segment.width() >= 12.0 {
-            let inset = if is_first || is_last { 5.0 } else { 2.0 };
-            painter.hline(
-                (segment.left() + inset)..=(segment.right() - inset),
-                segment.top() + 2.0,
-                Stroke::new(
-                    1.0_f32,
-                    Color32::from_white_alpha((24.0 + 48.0 * emphasis) as u8),
-                ),
+        let mut cumulative = 0;
+        let mut left = track.left();
+        let mut hovered = None;
+        let mut segments = Vec::with_capacity(usage.len());
+        for (index, item) in usage.iter().enumerate() {
+            cumulative += item.size;
+            let right = track.left() + track.width() * (cumulative as f64 / total as f64) as f32;
+            let rect = Rect::from_min_max(
+                egui::pos2(left, track.top()),
+                egui::pos2(right, track.bottom()),
             );
+            left = right;
+            let response = ui
+                .interact(rect, state_id.with(("segment", index)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if response.clicked() {
+                selected = index;
+                ui.data_mut(|data| data.insert_temp(state_id, item.name.clone()));
+            }
+            if response.hovered() {
+                hovered = Some(index);
+            }
+            segments.push((rect, response));
         }
 
-        let share = item.size as f64 / total as f64 * 100.0;
-        let details = format!(
-            "{} · {:.1}% · {} {}",
-            format_size(item.size),
-            share,
-            item.count,
-            t(lang, "clips_short")
-        );
-        response.widget_info(|| {
-            egui::WidgetInfo::selected(
-                egui::WidgetType::SelectableLabel,
-                response.enabled(),
-                selected == index,
-                format!("{} · {details}", item.name),
-            )
-        });
-        response
-            .clone()
-            .on_hover_text(format!("{}\n{details}", item.name));
-        if response.has_focus() {
-            painter.rect_stroke(
-                segment,
-                radius,
-                Stroke::new(1.0_f32, palette.text),
-                egui::StrokeKind::Inside,
+        active = hovered.unwrap_or(selected);
+        let painter = ui.painter();
+        painter.rect_filled(track, 6, palette.well);
+        for (index, (item, (segment, response))) in usage.iter().zip(segments).enumerate() {
+            let emphasis =
+                ui.ctx()
+                    .animate_bool_with_time(state_id.with(&item.name), active == index, 0.15);
+            let is_first = index == 0;
+            let is_last = index + 1 == usage.len();
+            let radius = egui::CornerRadius {
+                nw: if is_first { 6 } else { 0 },
+                sw: if is_first { 6 } else { 0 },
+                ne: if is_last { 6 } else { 0 },
+                se: if is_last { 6 } else { 0 },
+            };
+            let gap = if is_last {
+                0.0
+            } else {
+                (segment.width() * 0.2).min(2.0)
+            };
+            let segment = Rect::from_min_max(segment.min, segment.max - Vec2::new(gap, 0.0));
+            let fill = icons::lerp_color(item.color, palette.panel, 0.34 * (1.0 - emphasis));
+            painter.rect_filled(segment, radius, fill);
+            if segment.width() >= 12.0 {
+                let inset = if is_first || is_last { 5.0 } else { 2.0 };
+                painter.hline(
+                    (segment.left() + inset)..=(segment.right() - inset),
+                    segment.top() + 2.0,
+                    Stroke::new(
+                        1.0_f32,
+                        Color32::from_white_alpha((24.0 + 48.0 * emphasis) as u8),
+                    ),
+                );
+            }
+
+            let share = item.size as f64 / total as f64 * 100.0;
+            let details = format!(
+                "{} · {:.1}% · {} {}",
+                format_size(item.size),
+                share,
+                item.count,
+                t(lang, "clips_short")
             );
-        }
-        if segment.width() >= ICON + 4.0 {
-            let icon = Rect::from_center_size(segment.center(), Vec2::splat(ICON));
-            match &item.game {
-                Some(game) => gallery.paint_game_icon(painter, game, icon),
-                None => icons::paint(painter, Icon::Upload, icon, Color32::from_gray(24), 1.4),
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::SelectableLabel,
+                    response.enabled(),
+                    selected == index,
+                    format!("{} · {details}", item.name),
+                )
+            });
+            response
+                .clone()
+                .on_hover_text(format!("{}\n{details}", item.name));
+            if response.has_focus() {
+                painter.rect_stroke(
+                    segment,
+                    radius,
+                    Stroke::new(1.0_f32, palette.text),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if segment.width() >= ICON + 4.0 {
+                let icon = Rect::from_center_size(segment.center(), Vec2::splat(ICON));
+                match &item.game {
+                    Some(game) => gallery.paint_game_icon(painter, game, icon),
+                    None => icons::paint(painter, Icon::Upload, icon, Color32::from_gray(24), 1.4),
+                }
             }
         }
     }
-
     let item = &usage[active];
     let share = item.size as f64 / total as f64 * 100.0;
     ui.horizontal(|ui| {
@@ -3119,6 +3224,112 @@ fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang) {
         );
         ui.label(RichText::new(metrics).size(11.0).color(palette.muted));
     });
+}
+
+/// Donut chart of the categories; returns the slice the user just clicked.
+fn storage_pie_ui(
+    ui: &mut egui::Ui,
+    usage: &[crate::gallery::CategoryUsage],
+    total: u64,
+    selected: usize,
+    state_id: egui::Id,
+    gallery: &Gallery,
+    palette: Palette,
+) -> Option<usize> {
+    const SIZE: f32 = 104.0;
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), SIZE + 8.0), Sense::click());
+    let center = rect.center();
+    let radius = SIZE * 0.5;
+    let inner = radius * 0.46;
+    // Slices start at twelve o'clock and run clockwise.
+    let start = -std::f32::consts::FRAC_PI_2;
+    let mut bounds = Vec::with_capacity(usage.len());
+    let mut angle = start;
+    for item in usage {
+        let sweep = (item.size as f64 / total as f64) as f32 * std::f32::consts::TAU;
+        bounds.push((angle, sweep));
+        angle += sweep;
+    }
+
+    let pointer = response.hover_pos();
+    let hovered = pointer.and_then(|pos| {
+        let offset = pos - center;
+        if offset.length() > radius + 2.0 || offset.length() < inner - 2.0 {
+            return None;
+        }
+        let mut turn = offset.y.atan2(offset.x) - start;
+        while turn < 0.0 {
+            turn += std::f32::consts::TAU;
+        }
+        let mut reach = 0.0;
+        for (index, (_, sweep)) in bounds.iter().enumerate() {
+            reach += sweep;
+            if turn < reach {
+                return Some(index);
+            }
+        }
+        None
+    });
+
+    let picked = if response.clicked() { hovered } else { None };
+    let active = hovered.unwrap_or(selected);
+    let painter = ui.painter();
+    // A darker ring behind the slices gives the chart an edge without a border.
+    painter.circle_filled(center, radius + 1.0, palette.well);
+
+    let gap = if usage.len() > 1 { 0.014 } else { 0.0 };
+    for (index, (item, (from, sweep))) in usage.iter().zip(&bounds).enumerate() {
+        let emphasis =
+            ui.ctx()
+                .animate_bool_with_time(state_id.with(&item.name), active == index, 0.15);
+        let color = icons::lerp_color(item.color, palette.text, 0.16 * emphasis);
+        let (begin, end) = (from + gap, from + sweep - gap);
+        if end <= begin {
+            continue;
+        }
+        let steps = ((sweep / 0.09).ceil() as usize).max(2);
+        let mut points = Vec::with_capacity(steps + 3);
+        for step in 0..=steps {
+            let a = begin + (end - begin) * (step as f32 / steps as f32);
+            points.push(center + Vec2::new(a.cos(), a.sin()) * radius);
+        }
+        // Back along the inner edge, so the slice is a closed ring segment.
+        let steps_inner = steps;
+        for step in (0..=steps_inner).rev() {
+            let a = begin + (end - begin) * (step as f32 / steps_inner as f32);
+            points.push(center + Vec2::new(a.cos(), a.sin()) * inner);
+        }
+        painter.add(egui::Shape::convex_polygon(
+            points,
+            color,
+            Stroke::new(1.0_f32, palette.panel),
+        ));
+    }
+
+    // The active category sits in the hole, so the chart reads without a legend.
+    let item = &usage[active];
+    let icon = Rect::from_center_size(center, Vec2::splat(inner * 1.05));
+    match &item.game {
+        Some(game) => gallery.paint_game_icon(painter, game, icon),
+        None => icons::paint(painter, Icon::Upload, icon, palette.muted, 1.4),
+    }
+
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            response.enabled(),
+            true,
+            format!("{} · {}", item.name, format_size(item.size)),
+        )
+    });
+    response.clone().on_hover_text(format!(
+        "{}\n{} · {:.1}%",
+        item.name,
+        format_size(item.size),
+        item.size as f64 / total as f64 * 100.0
+    ));
+    picked
 }
 
 fn format_size(size: u64) -> String {

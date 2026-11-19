@@ -492,9 +492,23 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
         }
         "gallery_dir" => {
             if pl {
-                "Folder galerii"
+                "Foldery galerii"
             } else {
-                "Gallery folder"
+                "Gallery folders"
+            }
+        }
+        "add_folder" => {
+            if pl {
+                "Dodaj folder"
+            } else {
+                "Add folder"
+            }
+        }
+        "remove_folder" => {
+            if pl {
+                "Usuń folder z galerii"
+            } else {
+                "Remove folder from gallery"
             }
         }
         "close" => {
@@ -616,6 +630,13 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Cancel"
             }
         }
+        "keep_clip" => {
+            if pl {
+                "Oszczędź tego klipa"
+            } else {
+                "Save this clip"
+            }
+        }
         "new_name" => {
             if pl {
                 "Nowa nazwa pliku"
@@ -708,7 +729,14 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Choose files or drop them here"
             }
         }
-        "cutgut_output" => "CutGut Output",
+        "cutgut_output" => {
+            if pl {
+                "Edytowane klipy"
+            } else {
+                "Edited clips"
+            }
+        }
+        "fav_chip" => "Fav",
         "imported" => {
             if pl {
                 "Dodane ręcznie"
@@ -875,6 +903,35 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Największy klip"
             } else {
                 "Largest clip"
+            }
+        }
+        "clip_length" => {
+            if pl {
+                "Długość"
+            } else {
+                "Length"
+            }
+        }
+        "clip_type" => "Format",
+        "file_size" => {
+            if pl {
+                "Rozmiar"
+            } else {
+                "Size"
+            }
+        }
+        "media_video" => {
+            if pl {
+                "wideo"
+            } else {
+                "video"
+            }
+        }
+        "media_image" => {
+            if pl {
+                "obraz"
+            } else {
+                "image"
             }
         }
         "share" => {

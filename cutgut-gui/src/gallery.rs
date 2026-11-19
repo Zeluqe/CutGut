@@ -57,6 +57,17 @@ impl SortBy {
         Self::Duration,
     ];
 
+    /// A small icon that identifies the criterion in the sort menu.
+    fn icon(self) -> Option<Icon> {
+        Some(match self {
+            Self::Date => Icon::Calendar,
+            Self::Name => Icon::Text,
+            Self::FileType => Icon::Film,
+            Self::Size => Icon::Storage,
+            Self::Duration => Icon::Clock,
+        })
+    }
+
     fn label(self, lang: Lang) -> &'static str {
         match (self, lang) {
             (Self::Date, Lang::Pl) => "Data",
@@ -135,6 +146,8 @@ type DurationCache = BTreeMap<PathBuf, (u64, u64, f64)>;
 
 pub struct Gallery {
     pub dir: String,
+    /// Every scanned folder; `dir` mirrors the first one.
+    dirs: Vec<String>,
     output_dir: PathBuf,
     output_paths: HashSet<PathBuf>,
     groups: Groups,
@@ -214,6 +227,10 @@ pub struct Gallery {
     modal_opened_at: Option<f64>,
     /// The preview asked for a fullscreen window, so closing it gives the frame back.
     preview_fullscreen: bool,
+    /// Middle-button panning of the grid: pointer y and offset when it started.
+    pan: Option<(f32, f32)>,
+    /// Last known vertical scroll offset of the grid.
+    grid_offset: f32,
     /// When the last clip change happened and which way it came from (-1 / +1),
     /// used for the slide-in animation.
     slide_at: Option<f64>,
@@ -238,6 +255,7 @@ impl Gallery {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         Self {
+            dirs: vec![dir.clone()],
             dir,
             output_dir: PathBuf::new(),
             output_paths: Default::default(),
@@ -302,6 +320,8 @@ impl Gallery {
             backdrop_rx: None,
             modal_opened_at: None,
             preview_fullscreen: false,
+            pan: None,
+            grid_offset: 0.0,
             slide_at: None,
             slide_dir: 1.0,
             fullscreen_bar: None,
@@ -323,8 +343,18 @@ impl Gallery {
     }
 
     pub fn set_dir(&mut self, dir: String) {
-        let changed = self.dir != dir;
-        self.dir = dir;
+        self.set_dirs(vec![dir]);
+    }
+
+    /// Every folder the gallery scans; the first one is the primary folder.
+    pub fn set_dirs(&mut self, dirs: Vec<String>) {
+        let changed = self.dirs != dirs;
+        self.dirs = dirs;
+        self.dir = self
+            .dirs
+            .first()
+            .cloned()
+            .unwrap_or_else(|| media::default_gallery_dir().to_string_lossy().into_owned());
         if changed || (!self.scanned && self.scan.is_none()) {
             self.reset_scroll = true;
             self.reload();
@@ -629,7 +659,7 @@ impl Gallery {
         self.scan_cancel.store(true, Ordering::Relaxed);
         self.scan_cancel = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&self.scan_cancel);
-        let dir = self.dir.clone();
+        let roots: Vec<PathBuf> = self.dirs.iter().map(PathBuf::from).collect();
         let output_dir = self.output_dir.clone();
         let export_games = self.library.export_games.clone();
         let cache_dir = self.thumb_cache_dir.clone();
@@ -638,7 +668,7 @@ impl Gallery {
         self.scan = Some(rx);
         std::thread::spawn(move || {
             scan_gallery(
-                Path::new(&dir),
+                &roots,
                 &output_dir,
                 &export_games,
                 &cache_dir,
@@ -929,7 +959,15 @@ impl Gallery {
             .inner_margin(egui::Margin::symmetric(4, 0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let path_width = (ui.available_width() - 395.0).clamp(120.0, 580.0);
+                    // The search field grows with the query; the folder path gives
+                    // up the space it needs instead of being pushed out.
+                    let search_width =
+                        widgets::search_width(ui, &self.search, 224.0, 224.0 + 280.0);
+                    let path_width = (ui.available_width()
+                        - 395.0
+                        - (search_width - 224.0)
+                        - ui.spacing().item_spacing.x)
+                        .clamp(60.0, 580.0);
                     ui.allocate_ui_with_layout(
                         egui::vec2(path_width, widgets::TOOLBAR_HEIGHT),
                         Layout::left_to_right(Align::Center),
@@ -976,9 +1014,14 @@ impl Gallery {
                             widgets::TOOLBAR_HEIGHT,
                         );
                         self.sort_menu(ui, lang);
-                        self.reset_scroll |=
-                            widgets::search(ui, &mut self.search, t(lang, "search"), 224.0)
-                                .changed();
+                        self.reset_scroll |= widgets::search(
+                            ui,
+                            &mut self.search,
+                            t(lang, "search"),
+                            search_width,
+                            search_width,
+                        )
+                        .changed();
                     });
                 });
 
@@ -988,9 +1031,7 @@ impl Gallery {
                     ctx, filter_id, true,
                 );
                 filters.set_open(self.filters_open);
-                filters.show_body_unindented(ui, |ui| {
-                    self.filter_bar(ui, lang, total, favorites, scroll_locked)
-                });
+                filters.show_body_unindented(ui, |ui| self.filter_bar(ui, lang, total, favorites));
             });
 
         if !self.scanned && total == 0 {
@@ -1006,6 +1047,27 @@ impl Gallery {
             foreground_color: true,
             ..egui::style::ScrollStyle::solid()
         };
+        let grid_rect = ui.available_rect_before_wrap();
+        // Middle-button drag pans the grid, exactly like dragging empty space.
+        let middle = ctx.input(|input| {
+            (
+                input.pointer.middle_down(),
+                input.pointer.button_pressed(egui::PointerButton::Middle),
+                input.pointer.interact_pos(),
+            )
+        });
+        if self.has_modal() || scroll_locked {
+            self.pan = None;
+        } else if middle.1 {
+            if let Some(pos) = middle.2.filter(|pos| grid_rect.contains(*pos)) {
+                self.pan = Some((pos.y, self.grid_offset));
+            }
+        } else if !middle.0 {
+            self.pan = None;
+        }
+        if self.pan.is_some() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("gallery_grid_scroll")
             .scroll_source(if scroll_locked {
@@ -1016,6 +1078,10 @@ impl Gallery {
             .auto_shrink([false, false]);
         if self.reset_scroll {
             scroll = scroll.vertical_scroll_offset(0.0);
+        }
+        if let (Some((start_y, start_offset)), Some(pos)) = (self.pan, middle.2) {
+            scroll = scroll.vertical_scroll_offset((start_offset - (pos.y - start_y)).max(0.0));
+            ctx.request_repaint();
         }
         // One-shot jump to the highlighted card, once its position was located
         // during a previous frame's layout (the scan may still be running).
@@ -1032,7 +1098,6 @@ impl Gallery {
         let mut visible_without_duration = Vec::new();
         // Keys of the thumbnails painted this frame; they must survive eviction.
         let mut visible_textures: Vec<String> = Vec::new();
-        let grid_rect = ui.available_rect_before_wrap();
         let can_wheel = !scroll_locked
             && !self.has_modal()
             && !egui::Popup::is_any_open(ctx)
@@ -1243,6 +1308,7 @@ impl Gallery {
         self.trim_textures(&visible_textures);
 
         let offset = scroll_output.state.offset.y;
+        self.grid_offset = offset;
         let height = scroll_output.inner_rect.height();
         let can_scroll = scroll_output.content_size.y > height + 1.0;
         if highlight_applied {
@@ -1309,150 +1375,134 @@ impl Gallery {
         }
     }
 
-    fn filter_bar(
-        &mut self,
-        ui: &mut egui::Ui,
-        lang: Lang,
-        total: usize,
-        favorites: usize,
-        scroll_locked: bool,
-    ) {
+    fn filter_bar(&mut self, ui: &mut egui::Ui, lang: Lang, total: usize, favorites: usize) {
         let palette = Palette::get(ui);
         let mut filter = None;
-        let old_wheel_behavior = ui.style().always_scroll_the_only_direction;
-        ui.style_mut().always_scroll_the_only_direction = true;
-        egui::ScrollArea::horizontal()
-            .id_salt("gallery_filter_row")
-            .scroll_source(if scroll_locked {
-                egui::scroll_area::ScrollSource::NONE
-            } else {
-                egui::scroll_area::ScrollSource::ALL
-            })
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    let digits = total.to_string().len();
-                    let response = widgets::filter_tab(
-                        ui,
-                        t(lang, "all"),
-                        total,
-                        digits,
-                        self.filter == Filter::All,
-                        None,
-                    );
-                    if response.clicked() {
-                        filter = Some(Filter::All);
-                    }
-                    usage_menu(
-                        &response,
-                        t(lang, "all"),
-                        || (self.category_stats(&Filter::All), self.total_bytes()),
-                        lang,
-                        None,
-                    );
+        // Chips wrap onto another line instead of hiding behind a scrollbar, so
+        // every category stays one click away.
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+            let digits = total.to_string().len();
+            let response = widgets::filter_tab(
+                ui,
+                t(lang, "all"),
+                total,
+                digits,
+                self.filter == Filter::All,
+                None,
+            );
+            if response.clicked() {
+                filter = Some(Filter::All);
+            }
+            usage_menu(
+                &response,
+                t(lang, "all"),
+                || (self.category_stats(&Filter::All), self.total_bytes()),
+                lang,
+            );
 
-                    let response = widgets::filter_tab(
-                        ui,
-                        t(lang, "favorites"),
-                        favorites,
-                        digits,
-                        self.filter == Filter::Favorites,
-                        None,
-                    );
-                    if response.clicked() {
-                        filter = Some(Filter::Favorites);
-                    }
-                    usage_menu(
-                        &response,
-                        t(lang, "favorites"),
-                        || (self.category_stats(&Filter::Favorites), self.total_bytes()),
-                        lang,
-                        None,
-                    );
+            // A pink heart marks favourites at a glance.
+            let heart = |p: &egui::Painter, rect| {
+                let pink = if palette.dark {
+                    Color32::from_rgb(255, 122, 163)
+                } else {
+                    Color32::from_rgb(214, 69, 125)
+                };
+                icons::heart(p, rect, pink, 1.0);
+            };
+            let response = widgets::filter_tab(
+                ui,
+                t(lang, "fav_chip"),
+                favorites,
+                digits,
+                self.filter == Filter::Favorites,
+                Some(&heart),
+            );
+            if response.clicked() {
+                filter = Some(Filter::Favorites);
+            }
+            usage_menu(
+                &response,
+                t(lang, "favorites"),
+                || (self.category_stats(&Filter::Favorites), self.total_bytes()),
+                lang,
+            );
 
-                    let output = |p: &egui::Painter, rect| {
-                        icons::paint(p, Icon::Folder, rect, palette.muted, 1.4)
-                    };
-                    let output_count = self.output_paths.len();
-                    let response = widgets::filter_tab(
-                        ui,
-                        t(lang, "cutgut_output"),
-                        output_count,
-                        output_count.to_string().len(),
-                        self.filter == Filter::Output,
-                        Some(&output),
-                    );
-                    if response.clicked() {
-                        filter = Some(Filter::Output);
-                    }
-                    usage_menu(
-                        &response,
-                        t(lang, "cutgut_output"),
-                        || (self.category_stats(&Filter::Output), self.total_bytes()),
-                        lang,
-                        None,
-                    );
+            let output =
+                |p: &egui::Painter, rect| icons::paint(p, Icon::Folder, rect, palette.muted, 1.4);
+            let output_count = self.output_paths.len();
+            let response = widgets::filter_tab(
+                ui,
+                t(lang, "cutgut_output"),
+                output_count,
+                output_count.to_string().len(),
+                self.filter == Filter::Output,
+                Some(&output),
+            );
+            if response.clicked() {
+                filter = Some(Filter::Output);
+            }
+            usage_menu(
+                &response,
+                t(lang, "cutgut_output"),
+                || (self.category_stats(&Filter::Output), self.total_bytes()),
+                lang,
+            );
 
-                    if !self.imported.is_empty() || self.filter == Filter::Imported {
-                        let upload = |p: &egui::Painter, rect| {
-                            icons::paint(p, Icon::Upload, rect, palette.muted, 1.4)
-                        };
-                        let count = self.imported.len();
-                        let response = widgets::filter_tab(
-                            ui,
-                            t(lang, "imported"),
-                            count,
-                            count.to_string().len(),
-                            self.filter == Filter::Imported,
-                            Some(&upload),
-                        );
-                        if response.clicked() {
-                            filter = Some(Filter::Imported);
-                        }
-                        usage_menu(
-                            &response,
-                            t(lang, "imported"),
-                            || (self.category_stats(&Filter::Imported), self.total_bytes()),
-                            lang,
-                            None,
-                        );
-                    }
-                    for (name, clips) in &self.groups {
-                        if name == OUTPUT_GROUP {
-                            continue;
-                        }
-                        let selected =
-                            matches!(&self.filter, Filter::Group(group) if group == name);
-                        let icon = |p: &egui::Painter, rect| self.game_icons.paint(p, name, rect);
-                        let count = clips.len();
-                        let response = widgets::filter_tab(
-                            ui,
-                            &truncate_middle(name, 24),
-                            count,
-                            count.to_string().len(),
-                            selected,
-                            Some(&icon),
-                        );
-                        if response.clicked() {
-                            filter = Some(self.chip_filter(name, selected));
-                        }
-                        usage_menu(
-                            &response,
-                            name,
-                            || {
-                                (
-                                    self.category_stats(&Filter::Group(name.clone())),
-                                    self.total_bytes(),
-                                )
-                            },
-                            lang,
-                            None,
-                        );
-                    }
-                })
-            });
-        ui.style_mut().always_scroll_the_only_direction = old_wheel_behavior;
+            if !self.imported.is_empty() || self.filter == Filter::Imported {
+                let upload = |p: &egui::Painter, rect| {
+                    icons::paint(p, Icon::Upload, rect, palette.muted, 1.4)
+                };
+                let count = self.imported.len();
+                let response = widgets::filter_tab(
+                    ui,
+                    t(lang, "imported"),
+                    count,
+                    count.to_string().len(),
+                    self.filter == Filter::Imported,
+                    Some(&upload),
+                );
+                if response.clicked() {
+                    filter = Some(Filter::Imported);
+                }
+                usage_menu(
+                    &response,
+                    t(lang, "imported"),
+                    || (self.category_stats(&Filter::Imported), self.total_bytes()),
+                    lang,
+                );
+            }
+            for (name, clips) in &self.groups {
+                if name == OUTPUT_GROUP {
+                    continue;
+                }
+                let selected = matches!(&self.filter, Filter::Group(group) if group == name);
+                let icon = |p: &egui::Painter, rect| self.game_icons.paint(p, name, rect);
+                let count = clips.len();
+                let response = widgets::filter_tab(
+                    ui,
+                    &truncate_middle(name, 24),
+                    count,
+                    count.to_string().len(),
+                    selected,
+                    Some(&icon),
+                );
+                if response.clicked() {
+                    filter = Some(self.chip_filter(name, selected));
+                }
+                usage_menu(
+                    &response,
+                    name,
+                    || {
+                        (
+                            self.category_stats(&Filter::Group(name.clone())),
+                            self.total_bytes(),
+                        )
+                    },
+                    lang,
+                );
+            }
+        });
         if let Some(filter) = filter {
             if self.filter != filter {
                 // Remember where to go back to when a game chip is clicked twice.
@@ -1479,11 +1529,14 @@ impl Gallery {
         let previous = (self.sort_by, self.descending);
         egui::Popup::menu(&button).show(|ui| {
             widgets::animate_menu(ui);
+            ui.set_min_width(196.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
             for sort in SortBy::ALL {
-                if ui
-                    .selectable_value(&mut self.sort_by, sort, sort.label(lang))
-                    .clicked()
+                let selected = self.sort_by == sort;
+                if widgets::menu_row(ui, sort.icon(), sort.label(lang), selected).clicked()
+                    && !selected
                 {
+                    self.sort_by = sort;
                     self.descending =
                         matches!(sort, SortBy::Date | SortBy::Size | SortBy::Duration);
                 }
@@ -1494,8 +1547,15 @@ impl Gallery {
             } else {
                 ("Ascending", "Descending")
             };
-            ui.selectable_value(&mut self.descending, false, ascending);
-            ui.selectable_value(&mut self.descending, true, descending);
+            for (value, icon, label) in [
+                (false, Icon::Ascending, ascending),
+                (true, Icon::Descending, descending),
+            ] {
+                let selected = self.descending == value;
+                if widgets::menu_row(ui, Some(icon), label, selected).clicked() && !selected {
+                    self.descending = value;
+                }
+            }
         });
         if previous != (self.sort_by, self.descending) {
             self.reset_scroll = true;
@@ -1605,20 +1665,14 @@ impl Gallery {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), &title)
         });
         // Right-click: clip details plus the disk usage of its category.
-        let (category, filter) = if clip.group.is_empty() {
-            (t(lang, "imported").to_owned(), Filter::Imported)
+        let category = if clip.group.is_empty() {
+            t(lang, "imported").to_owned()
         } else if clip.group == OUTPUT_GROUP {
-            (t(lang, "cutgut_output").to_owned(), Filter::Output)
+            t(lang, "cutgut_output").to_owned()
         } else {
-            (clip.group.clone(), Filter::Group(clip.group.clone()))
+            clip.group.clone()
         };
-        usage_menu(
-            &response,
-            &category,
-            || (self.category_stats(&filter), self.total_bytes()),
-            lang,
-            Some(clip),
-        );
+        clip_menu(&response, clip, &category, self, lang);
         let hovered = ui.ctx().animate_bool(
             response.id.with("card_hover"),
             response.hovered() || response.has_focus(),
@@ -1995,6 +2049,9 @@ impl Gallery {
                     };
                     let palette = Palette::get(ui);
                     if !fullscreen {
+                        // A small breathing room on the left, so the title does not
+                        // sit right on the panel edge.
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.set_max_width(width - 151.0);
@@ -2012,14 +2069,29 @@ impl Gallery {
                                     OUTPUT_GROUP => t(lang, "cutgut_output"),
                                     game => game,
                                 };
-                                ui.label(
-                                    theme::mono(format!(
-                                        "{date}  ·  {:.1} MB  ·  {group}",
-                                        clip.size as f64 / 1_000_000.0
-                                    ))
-                                    .size(11.0)
-                                    .color(palette.muted),
-                                );
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    ui.label(
+                                        theme::mono(format!(
+                                            "{date}  ·  {:.1} MB  ·",
+                                            clip.size as f64 / 1_000_000.0
+                                        ))
+                                        .size(11.0)
+                                        .color(palette.muted),
+                                    );
+                                    // The game's own icon, right before its name.
+                                    if !matches!(clip.group.as_str(), "" | OUTPUT_GROUP) {
+                                        let (rect, _) = ui
+                                            .allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                                        self.game_icons.paint(ui.painter(), &clip.group, rect);
+                                    }
+                                    ui.label(
+                                        RichText::new(group)
+                                            .size(11.0)
+                                            .family(egui::FontFamily::Monospace)
+                                            .color(palette.muted),
+                                    );
+                                });
                             });
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 close = self.preview_buttons(ui, lang, &clip, fullscreen, hotkey);
@@ -2234,7 +2306,7 @@ impl Gallery {
                                 ui,
                                 Icon::Folder,
                                 t(lang, "open_folder"),
-                                BtnKind::Ghost,
+                                BtnKind::Secondary,
                                 button,
                             )
                             .clicked()
@@ -2632,23 +2704,27 @@ impl Gallery {
             let modal = egui::Modal::new(egui::Id::new("rename"))
                 .frame(theme::dialog(&ctx.style()))
                 .show(ctx, |ui| {
+                    ui.set_width(380.0);
                     widgets::heading(ui, Icon::Pencil, t(lang, "rename"));
-                    ui.label(t(lang, "new_name"));
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(t(lang, "new_name")).color(Palette::get(ui).muted));
                     let entry = ui.add(
                         egui::TextEdit::singleline(buffer)
-                            .margin(egui::Margin::same(5))
-                            .desired_width(330.0),
+                            .margin(egui::Margin::symmetric(9, 7))
+                            .desired_width(ui.available_width()),
                     );
                     confirm =
                         entry.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    ui.add_space(5.0);
+                    ui.add_space(10.0);
+                    let gap = ui.spacing().item_spacing.x;
+                    let button = (ui.available_width() - gap) * 0.5;
                     ui.horizontal(|ui| {
                         confirm |= widgets::icon_button(
                             ui,
                             Icon::Pencil,
                             t(lang, "save"),
                             BtnKind::Primary,
-                            94.0,
+                            button,
                         )
                         .clicked();
                         if widgets::icon_button(
@@ -2656,7 +2732,7 @@ impl Gallery {
                             Icon::Close,
                             t(lang, "cancel"),
                             BtnKind::Secondary,
-                            94.0,
+                            button,
                         )
                         .clicked()
                         {
@@ -2681,37 +2757,63 @@ impl Gallery {
             let modal = egui::Modal::new(egui::Id::new("delete"))
                 .frame(theme::dialog(&ctx.style()))
                 .show(ctx, |ui| {
-                    ui.set_width(380.0);
+                    ui.set_width(392.0);
                     let palette = Palette::get(ui);
                     widgets::heading(ui, Icon::Trash, t(lang, "confirm_delete"));
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(
-                                Path::new(&path)
-                                    .file_name()
-                                    .unwrap_or_default()
-                                    .to_string_lossy(),
-                            )
-                            .strong(),
-                        )
-                        .truncate(),
+                    ui.add_space(4.0);
+                    // The file itself gets its own card, so it is obvious what the
+                    // dialog is about even when several clips are on screen.
+                    let clip = self.all_clips().find(|clip| clip.path == path).cloned();
+                    egui::Frame::new()
+                        .fill(palette.well)
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(11, 9))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let name = Path::new(&path)
+                                .file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
+                            if let Some(clip) = &clip {
+                                let date = recording_date(clip)
+                                    .unwrap_or_else(|| format_clip_date(clip.mtime));
+                                ui.add_space(2.0);
+                                ui.label(
+                                    theme::mono(format!(
+                                        "{date}  ·  {:.1} MB",
+                                        clip.size as f64 / 1_000_000.0
+                                    ))
+                                    .size(11.0)
+                                    .color(palette.muted),
+                                );
+                            }
+                        });
+                    ui.add_space(9.0);
+                    ui.label(
+                        RichText::new(t(lang, "delete_warning"))
+                            .size(12.0)
+                            .color(palette.muted),
                     );
-                    ui.label(RichText::new(t(lang, "delete_warning")).color(palette.muted));
+                    ui.add_space(11.0);
+                    let gap = ui.spacing().item_spacing.x;
+                    let button = (ui.available_width() - gap) * 0.5;
                     ui.horizontal(|ui| {
                         confirm = widgets::icon_button(
                             ui,
                             Icon::Trash,
                             t(lang, "yes"),
                             BtnKind::Danger,
-                            108.0,
+                            button,
                         )
                         .clicked();
                         if widgets::icon_button(
                             ui,
-                            Icon::Close,
-                            t(lang, "no"),
+                            Icon::Check,
+                            t(lang, "keep_clip"),
                             BtnKind::Secondary,
-                            94.0,
+                            button,
                         )
                         .clicked()
                         {
@@ -2861,8 +2963,8 @@ impl Gallery {
         }
     }
 
-    pub fn poll_usage(&mut self, dir: String, ctx: &egui::Context) {
-        self.set_dir(dir);
+    pub fn poll_usage(&mut self, dirs: Vec<String>, ctx: &egui::Context) {
+        self.set_dirs(dirs);
         self.poll_scan();
         self.game_icons.poll(ctx);
     }
@@ -3078,7 +3180,6 @@ fn usage_menu(
     title: &str,
     usage: impl FnOnce() -> ((usize, u64, u64), u64),
     lang: Lang,
-    clip: Option<&Clip>,
 ) {
     egui::Popup::context_menu(response).width(212.0).show(|ui| {
         let (stats, all_bytes) = usage();
@@ -3086,19 +3187,6 @@ fn usage_menu(
         ui.set_width(202.0);
         ui.spacing_mut().item_spacing.y = 3.0;
         widgets::animate_menu(ui);
-        if let Some(clip) = clip {
-            ui.add(egui::Label::new(RichText::new(clip.name()).size(13.0).strong()).truncate());
-            ui.label(
-                theme::mono(format!(
-                    "{}  ·  {}",
-                    format_clip_date(clip.mtime),
-                    format_bytes(clip.size)
-                ))
-                .size(10.5)
-                .color(palette.muted),
-            );
-            ui.separator();
-        }
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
             ui.painter().rect_filled(rect, 2, category_color(title));
@@ -3136,6 +3224,95 @@ fn usage_menu(
             palette.accent,
         );
     });
+}
+
+/// Right-click on a card: everything about that one clip, nothing else.
+fn clip_menu(
+    response: &egui::Response,
+    clip: &Clip,
+    category: &str,
+    gallery: &Gallery,
+    lang: Lang,
+) {
+    egui::Popup::context_menu(response).width(258.0).show(|ui| {
+        clip_menu_body(ui, clip, category, gallery, lang);
+    });
+}
+
+fn clip_menu_body(ui: &mut egui::Ui, clip: &Clip, category: &str, gallery: &Gallery, lang: Lang) {
+    {
+        let palette = Palette::get(ui);
+        ui.set_width(244.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        widgets::animate_menu(ui);
+        ui.add(egui::Label::new(RichText::new(clip.name()).size(13.0).strong()).truncate());
+        let recorded = recording_date(clip).unwrap_or_else(|| format_clip_date(clip.mtime));
+        ui.label(
+            theme::mono(format!("{recorded}  ·  {}", format_bytes(clip.size)))
+                .size(10.5)
+                .color(palette.muted),
+        );
+        ui.separator();
+        ui.horizontal(|ui| {
+            let (slot, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+            gallery.paint_game_icon(ui.painter(), category, slot);
+            ui.add_space(1.0);
+            ui.label(RichText::new(category).size(12.0).strong());
+        });
+        ui.separator();
+        let key = clip.path.to_string_lossy().into_owned();
+        let length = gallery
+            .durations
+            .get(key.as_str())
+            .map(|seconds| format_duration(*seconds));
+        usage_row(
+            ui,
+            t(lang, "clip_length"),
+            length.unwrap_or_else(|| "—".to_owned()),
+            palette.text,
+        );
+        usage_row(
+            ui,
+            t(lang, "clip_type"),
+            clip_kind(clip, lang),
+            palette.text,
+        );
+        let folder = clip
+            .path
+            .parent()
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        ui.add_space(1.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(folder.as_str())
+                    .size(10.5)
+                    .color(palette.muted),
+            )
+            .truncate(),
+        )
+        .on_hover_text(folder);
+    }
+}
+
+/// Short human description of the file, e.g. "MP4 video" or "PNG image".
+fn clip_kind(clip: &Clip, lang: Lang) -> String {
+    let extension = clip
+        .path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or_default()
+        .to_uppercase();
+    let kind = if media::is_gallery_image(&clip.path) {
+        t(lang, "media_image")
+    } else {
+        t(lang, "media_video")
+    };
+    if extension.is_empty() {
+        kind.to_owned()
+    } else {
+        format!("{extension} {kind}")
+    }
 }
 
 fn dated_name(stem: &str) -> Option<(&str, chrono::NaiveDateTime)> {
@@ -3200,14 +3377,27 @@ impl Drop for Gallery {
 }
 
 fn scan_gallery(
-    root: &Path,
+    roots: &[PathBuf],
     output: &Path,
     export_games: &BTreeMap<PathBuf, String>,
     cache_dir: &Path,
     cancel: &AtomicBool,
     mut publish: impl FnMut(GalleryScan, bool) -> bool,
 ) {
-    let groups = media::scan_gallery_media(root);
+    // Several folders merge into one library; categories are keyed by game name,
+    // so clips from different roots simply land in the same group.
+    let mut groups: Vec<(String, Vec<Clip>)> = Vec::new();
+    for root in roots {
+        for (name, clips) in media::scan_gallery_media(root) {
+            match groups.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, existing)) => existing.extend(clips),
+                None => groups.push((name, clips)),
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return;
+        }
+    }
     if cancel.load(Ordering::Relaxed) {
         return;
     }
@@ -3697,7 +3887,7 @@ mod tests {
         let mut updates = Vec::new();
         for _ in 0..2 {
             scan_gallery(
-                root.path(),
+                std::slice::from_ref(&root.path().to_path_buf()),
                 &output,
                 &BTreeMap::new(),
                 &cache,
@@ -3778,7 +3968,7 @@ mod tests {
         let cancelled = AtomicBool::new(true);
         let mut published = 0;
         scan_gallery(
-            root.path(),
+            std::slice::from_ref(&root.path().to_path_buf()),
             &PathBuf::new(),
             &BTreeMap::new(),
             root.path(),

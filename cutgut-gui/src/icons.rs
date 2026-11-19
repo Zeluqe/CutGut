@@ -1,7 +1,7 @@
 //! Hand-drawn vector icons, gradient helpers and small custom widgets used by
 //! the gallery/editor UI (no external icon font needed).
 
-use eframe::egui::{self, pos2, Color32, Pos2, Rect, Shape, Stroke};
+use eframe::egui::{self, pos2, Color32, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 
 #[derive(Clone, Copy)]
 pub enum Icon {
@@ -29,8 +29,17 @@ pub enum Icon {
     Sort,
     Previous,
     Next,
+    Check,
     Fullscreen,
     FullscreenExit,
+    Calendar,
+    Clock,
+    Text,
+    Storage,
+    Ascending,
+    Descending,
+    BarChart,
+    PieChart,
 }
 
 pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, width: f32) {
@@ -105,6 +114,61 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 painter.line_segment([p(x, y), p(x + dx, y)], stroke);
                 painter.line_segment([p(x, y), p(x, y + dy)], stroke);
             }
+        }
+        Icon::Calendar => {
+            painter.rect_stroke(rr(0.16, 0.24, 0.84, 0.84), cr, stroke, StrokeKind::Inside);
+            painter.line_segment([p(0.16, 0.40), p(0.84, 0.40)], stroke);
+            painter.line_segment([p(0.32, 0.14), p(0.32, 0.28)], stroke);
+            painter.line_segment([p(0.68, 0.14), p(0.68, 0.28)], stroke);
+        }
+        Icon::Clock => {
+            painter.circle_stroke(center, rect.width() * 0.33, stroke);
+            painter.line_segment([center, p(0.5, 0.28)], stroke);
+            painter.line_segment([center, p(0.66, 0.56)], stroke);
+        }
+        Icon::Text => {
+            painter.line_segment([p(0.18, 0.30), p(0.82, 0.30)], stroke);
+            painter.line_segment([p(0.18, 0.50), p(0.82, 0.50)], stroke);
+            painter.line_segment([p(0.18, 0.70), p(0.62, 0.70)], stroke);
+        }
+        Icon::Storage => {
+            painter.rect_stroke(rr(0.14, 0.30, 0.86, 0.70), cr, stroke, StrokeKind::Inside);
+            painter.circle_filled(p(0.74, 0.50), rect.width() * 0.035, color);
+        }
+        Icon::Ascending | Icon::Descending => {
+            let up = matches!(icon, Icon::Ascending);
+            let (tail, head) = if up { (0.76, 0.22) } else { (0.22, 0.76) };
+            painter.line_segment([p(0.30, tail), p(0.30, head)], stroke);
+            let dir = if up { -1.0 } else { 1.0 };
+            painter.add(Shape::line(
+                vec![
+                    p(0.18, head + 0.13 * dir),
+                    p(0.30, head),
+                    p(0.42, head + 0.13 * dir),
+                ],
+                stroke,
+            ));
+            for (index, width) in [0.34_f32, 0.52, 0.70].into_iter().enumerate() {
+                let y = 0.34 + index as f32 * 0.15;
+                painter.line_segment([p(0.56, y), p(0.56 + width * 0.36, y)], stroke);
+            }
+        }
+        Icon::BarChart => {
+            for (x, top) in [(0.26_f32, 0.56_f32), (0.5, 0.36), (0.74, 0.46)] {
+                painter.rect_filled(rr(x - 0.075, top, x + 0.075, 0.82), cr, color);
+            }
+        }
+        Icon::PieChart => {
+            painter.circle_stroke(center, rect.width() * 0.32, stroke);
+            // A filled quarter, from twelve o'clock to three o'clock.
+            let r = rect.width() * 0.30;
+            let mut points = vec![center];
+            for step in 0..=8 {
+                let angle = -std::f32::consts::FRAC_PI_2
+                    + std::f32::consts::FRAC_PI_2 * (step as f32 / 8.0);
+                points.push(center + Vec2::new(angle.cos(), angle.sin()) * r);
+            }
+            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
         }
         Icon::Previous | Icon::Next => {
             let (outer, tip) = if matches!(icon, Icon::Previous) {
@@ -231,6 +295,12 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
         Icon::Close => {
             painter.line_segment([p(0.26, 0.26), p(0.74, 0.74)], stroke);
             painter.line_segment([p(0.74, 0.26), p(0.26, 0.74)], stroke);
+        }
+        Icon::Check => {
+            painter.add(Shape::line(
+                vec![p(0.22, 0.52), p(0.42, 0.72), p(0.78, 0.30)],
+                stroke,
+            ));
         }
         Icon::Star => {
             let mut points = Vec::new();

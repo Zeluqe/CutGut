@@ -102,6 +102,8 @@ pub struct Settings {
     pub pause_overlay: bool,
     pub gallery_on_startup: bool,
     pub gallery_dir: String,
+    /// Every folder the gallery shows. `gallery_dir` is always the first entry.
+    pub gallery_dirs: Vec<String>,
     pub original_cleanup: OriginalCleanup,
     pub export: ExportSettings,
     /// Preview volume in percent (0–100), shared by the editor and the gallery.
@@ -123,6 +125,9 @@ impl Default for Settings {
             gallery_dir: cutgut::media::default_gallery_dir()
                 .to_string_lossy()
                 .to_string(),
+            gallery_dirs: vec![cutgut::media::default_gallery_dir()
+                .to_string_lossy()
+                .to_string()],
             original_cleanup: OriginalCleanup::default(),
             export: ExportSettings::default(),
             volume: 100.0,
@@ -173,6 +178,20 @@ impl Settings {
                 "gallery_dir" => {
                     if !value.trim().is_empty() {
                         settings.gallery_dir = value.trim().to_string();
+                        if settings.gallery_dirs.is_empty() {
+                            settings.gallery_dirs.push(settings.gallery_dir.clone());
+                        }
+                    }
+                }
+                "gallery_dirs" => {
+                    let dirs: Vec<String> = value
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|dir| !dir.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    if !dirs.is_empty() {
+                        settings.gallery_dirs = dirs;
                     }
                 }
                 "volume" => {
@@ -201,10 +220,21 @@ impl Settings {
         settings
     }
 
+    /// Folder list without duplicates, with `gallery_dir` first.
+    pub fn gallery_folders(&self) -> Vec<String> {
+        let mut dirs: Vec<String> = Vec::new();
+        for dir in std::iter::once(&self.gallery_dir).chain(self.gallery_dirs.iter()) {
+            if !dir.trim().is_empty() && !dirs.iter().any(|known| known == dir) {
+                dirs.push(dir.clone());
+            }
+        }
+        dirs
+    }
+
     pub fn save(&self) {
         let dir = config_dir();
         let mut text = format!(
-            "version={}\nlang={}\ndark_theme={}\noutput_dir={}\npause_overlay={}\ngallery_on_startup={}\ngallery_dir={}\nvolume={:.0}\noriginal_cleanup={}\n",
+            "version={}\nlang={}\ndark_theme={}\noutput_dir={}\npause_overlay={}\ngallery_on_startup={}\ngallery_dir={}\ngallery_dirs={}\nvolume={:.0}\noriginal_cleanup={}\n",
             self.version,
             self.lang.code(),
             self.dark_theme,
@@ -212,6 +242,7 @@ impl Settings {
             self.pause_overlay,
             self.gallery_on_startup,
             self.gallery_dir,
+            self.gallery_dirs.join(";"),
             self.volume.clamp(0.0, 100.0),
             self.original_cleanup.code(),
         );
@@ -238,6 +269,19 @@ fn parse_bool(value: &str, default: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gallery_folders_keep_the_primary_folder_first() {
+        let mut settings = Settings::default();
+        settings.gallery_dir = "C:/a".to_owned();
+        settings.gallery_dirs = vec!["C:/a".to_owned(), "C:/b".to_owned()];
+        assert_eq!(settings.gallery_folders(), vec!["C:/a", "C:/b"]);
+        // The primary folder is never duplicated, even when it is listed twice.
+        settings.gallery_dirs.insert(0, "C:/a".to_owned());
+        assert_eq!(settings.gallery_folders(), vec!["C:/a", "C:/b"]);
+        settings.gallery_dirs = vec!["  ".to_owned()];
+        assert_eq!(settings.gallery_folders(), vec!["C:/a"]);
+    }
 
     #[test]
     fn export_preferences_round_trip_and_ignore_invalid_values() {

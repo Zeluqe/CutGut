@@ -120,8 +120,8 @@ pub fn inset_footer_button(ui: &mut Ui, label: &str) -> Response {
 
 fn action_color(icon: Icon, palette: Palette) -> Color32 {
     let pair = match icon {
-        Icon::Trash => return palette.danger,
-        Icon::Play | Icon::Pause | Icon::Refresh => return palette.good,
+        Icon::Trash | Icon::Close => return palette.danger,
+        Icon::Play | Icon::Pause | Icon::Refresh | Icon::Check => return palette.good,
         Icon::Scissors | Icon::Folder | Icon::Pencil => return palette.accent,
         Icon::Camera => ((189, 172, 252), (90, 58, 151)),
         Icon::Upload | Icon::Gallery => ((139, 198, 255), (32, 91, 153)),
@@ -134,6 +134,120 @@ fn action_color(icon: Icon, palette: Palette) -> Color32 {
 /// Size of the theme preview drawn in the background-theme picker.
 const PREVIEW_WIDTH: f32 = 58.0;
 const PREVIEW_HEIGHT: f32 = 24.0;
+
+/// Small two-state switch between the bar and pie chart of the storage section.
+pub fn chart_toggle(ui: &mut Ui, pie: &mut bool, lang: Lang) -> Response {
+    let palette = Palette::get(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(52.0, 22.0), Sense::click());
+    if response.clicked() {
+        *pie = !*pie;
+    }
+    let slide = ui
+        .ctx()
+        .animate_bool_with_time(response.id.with("pie"), *pie, 0.18);
+    let hovered = response.hovered();
+    let painter = ui.painter();
+    painter.rect_filled(rect, 7, palette.well);
+    let knob = Rect::from_center_size(
+        pos2(rect.left() + 13.0 + 26.0 * slide, rect.center().y),
+        vec2(24.0, 18.0),
+    );
+    painter.rect_filled(
+        knob,
+        5,
+        icons::lerp_color(palette.raised, palette.accent, 0.16),
+    );
+    for (index, icon) in [Icon::BarChart, Icon::PieChart].into_iter().enumerate() {
+        let active = (index == 1) == *pie;
+        let slot = Rect::from_center_size(
+            pos2(rect.left() + 13.0 + 26.0 * index as f32, rect.center().y),
+            Vec2::splat(13.0),
+        );
+        let color = if active {
+            palette.text
+        } else if hovered {
+            palette.muted
+        } else {
+            palette.muted.gamma_multiply(0.7)
+        };
+        icons::paint(painter, icon, slot, color, 1.35);
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(t(lang, "storage"))
+}
+
+/// Warm, slightly orange highlight used by every dropdown row.
+pub fn menu_hover(palette: Palette) -> Color32 {
+    let warm = Color32::from_rgb(236, 162, 92);
+    icons::lerp_color(palette.raised, warm, if palette.dark { 0.16 } else { 0.13 })
+}
+
+/// One row of a dropdown: optional icon, label and a check mark when selected.
+pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Response {
+    let palette = Palette::get(ui);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), palette.text);
+    let icon_room = if icon.is_some() { 22.0 } else { 0.0 };
+    let width = ui
+        .available_width()
+        .max(8.0 + icon_room + galley.size().x + 28.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
+    let hovered = response.hovered();
+    if selected || hovered {
+        ui.painter().rect_filled(
+            rect,
+            6,
+            if hovered {
+                menu_hover(palette)
+            } else {
+                palette.accent_tint
+            },
+        );
+    }
+    let mut x = rect.left() + 9.0;
+    if let Some(icon) = icon {
+        let icon_rect = Rect::from_center_size(pos2(x + 7.5, rect.center().y), Vec2::splat(15.0));
+        icons::paint(
+            ui.painter(),
+            icon,
+            icon_rect,
+            if selected {
+                palette.accent
+            } else {
+                palette.muted
+            },
+            1.45,
+        );
+        x += icon_room;
+    }
+    ui.painter().galley(
+        pos2(x, rect.center().y - galley.size().y * 0.5),
+        galley,
+        palette.text,
+    );
+    if selected {
+        let center = pos2(rect.right() - 15.0, rect.center().y);
+        ui.painter().add(Shape::line(
+            vec![
+                center + vec2(-4.0, 0.0),
+                center + vec2(-1.0, 3.0),
+                center + vec2(4.0, -3.0),
+            ],
+            Stroke::new(1.5_f32, palette.accent),
+        ));
+    }
+    finish(ui, response, rect, 6)
+}
 
 /// Row of the background-theme picker: a small preview of the theme, its name and
 /// a check mark on the active one.
@@ -167,7 +281,7 @@ pub fn theme_row(
             rect,
             6,
             if hovered {
-                palette.raised
+                menu_hover(palette)
             } else {
                 palette.accent_tint
             },
@@ -490,7 +604,7 @@ pub fn language_picker(ui: &mut Ui, lang: &mut Lang) -> bool {
                         row,
                         5,
                         if response.hovered() {
-                            palette.raised
+                            menu_hover(palette)
                         } else {
                             palette.accent_tint
                         },
@@ -676,8 +790,12 @@ pub fn icon_button(
     }
     let start = rect.center().x - (text_width + 24.0) * 0.5;
     let icon_rect = Rect::from_center_size(pos2(start + 8.0, rect.center().y), Vec2::splat(16.0));
-    let icon_color = if kind == BtnKind::Primary || !response.enabled() || kind == BtnKind::Danger {
-        text
+    let icon_color = if kind != BtnKind::Ghost || !response.enabled() {
+        if kind == BtnKind::Secondary {
+            icons::lerp_color(action_color(icon, palette), palette.text, 0.55)
+        } else {
+            text
+        }
     } else {
         action_color(icon, palette)
     };
@@ -702,9 +820,12 @@ pub fn icon_square(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response 
 }
 
 fn toolbar_surface(palette: Palette, accent: Color32, tint: f32, hover: f32) -> (Color32, Color32) {
+    // Icon buttons sit on a raised surface: on the flat panel colour they were
+    // almost invisible until hovered.
+    let base = icons::lerp_color(palette.panel, palette.raised, 0.75);
     (
-        icons::lerp_color(palette.panel, accent, tint + hover * 0.10),
-        icons::lerp_color(palette.line, accent, tint + hover * 0.20),
+        icons::lerp_color(base, accent, tint + hover * 0.12),
+        icons::lerp_color(palette.line, accent, tint + hover * 0.22),
     )
 }
 
@@ -720,7 +841,13 @@ fn square_at(ui: &mut Ui, rect: Rect, response: Response, icon: Icon, label: &st
     } else {
         TOOLBAR_TINT
     };
-    let (background, _border) = toolbar_surface(palette, accent, strength, t);
+    // A red cross keeps a neutral surface; only the glyph turns red.
+    let surface_tint = if matches!(icon, Icon::Close) {
+        palette.muted
+    } else {
+        accent
+    };
+    let (background, _border) = toolbar_surface(palette, surface_tint, strength, t);
     let background = if palette.glass && matches!(icon, Icon::Play | Icon::Pause) {
         icons::lerp_color(opaque(palette.panel), accent, 0.14 + t * 0.08).gamma_multiply(0.9)
     } else {
@@ -1101,59 +1228,90 @@ pub fn theme_switch(ui: &mut Ui, dark: bool, lang: Lang) -> Response {
         .ctx()
         .animate_bool_with_time(response.id.with("theme"), dark, 0.30);
     let painter = ui.painter();
-    let day = Color32::from_rgb(92, 170, 212);
-    let night = Color32::from_rgb(27, 30, 54);
-    let sky = icons::lerp_color(day, night, progress);
-    let sky = if palette.glass {
-        sky.gamma_multiply(0.68)
+    // A little sky: gradient panel, one sun/moon and a cloud that drifts out of
+    // sight at night. Everything stays inside the rounded corners, so the chip no
+    // longer needs a border to look finished.
+    let day_top = Color32::from_rgb(126, 196, 236);
+    let day_bottom = Color32::from_rgb(78, 152, 199);
+    let night_top = Color32::from_rgb(38, 42, 74);
+    let night_bottom = Color32::from_rgb(20, 23, 42);
+    let top = icons::lerp_color(day_top, night_top, progress);
+    let bottom = icons::lerp_color(day_bottom, night_bottom, progress);
+    let (top, bottom) = if palette.glass {
+        (top.gamma_multiply(0.72), bottom.gamma_multiply(0.72))
     } else {
-        sky
+        (top, bottom)
     };
-    painter.rect_filled(rect, 9, sky);
-    let point = |x, y| rect.min + vec2(x, y);
+    icons::rounded_gradient(painter, rect, 9.0, top, bottom);
+
+    // Stars light up only once the night side takes over.
     for (x, y, size) in [
-        (8.0, 12.0, 1.1),
-        (16.0, 7.0, 1.2),
-        (22.0, 20.0, 1.0),
-        (29.0, 13.0, 1.6),
-        (12.0, 24.0, 1.3),
+        (10.0, 10.0, 1.0),
+        (22.0, 7.0, 1.2),
+        (30.0, 15.0, 0.9),
+        (40.0, 8.0, 1.3),
+        (50.0, 13.0, 1.0),
+        (56.0, 6.0, 0.8),
     ] {
         painter.circle_filled(
-            point(x, y),
+            rect.min + vec2(x, y),
             size,
-            Color32::from_rgb(255, 248, 225).gamma_multiply(progress),
+            Color32::from_rgb(255, 249, 226).gamma_multiply(progress),
         );
     }
-    let clouds = painter.with_clip_rect(rect.shrink(1.0));
-    for (x, y, radius) in [
-        (31.0, 32.0, 7.0),
-        (39.0, 31.0, 9.0),
-        (48.0, 27.0, 9.0),
-        (58.0, 25.0, 10.0),
-    ] {
-        clouds.circle_filled(
-            point(x, y + 10.0 * progress),
-            radius,
-            Color32::from_rgb(240, 247, 252).gamma_multiply(1.0 - progress),
-        );
-    }
-    let center = point(16.0 + 30.0 * progress, rect.height() * 0.5);
-    painter.circle_filled(center + vec2(0.0, 1.0), 13.0, Color32::from_black_alpha(64));
-    let sun = Color32::from_rgb(245, 197, 24);
-    let moon = Color32::from_rgb(216, 212, 192);
-    painter.circle_filled(center, 12.5, icons::lerp_color(sun, moon, progress));
-    painter.circle_stroke(
+
+    // Sun by day, moon by night, sliding across the chip.
+    let center = rect.min + vec2(16.0 + 30.0 * progress, rect.height() * 0.5);
+    painter.circle_filled(
         center,
-        12.0,
-        Stroke::new(1.0_f32, Color32::from_white_alpha(75)),
+        13.5,
+        Color32::from_white_alpha((26.0 * (1.0 - progress)) as u8),
     );
-    for (x, y, radius) in [(-4.0, 1.0, 3.6), (4.0, -4.0, 2.4), (4.5, 5.0, 1.7)] {
+    painter.circle_filled(center + vec2(0.0, 1.0), 10.0, Color32::from_black_alpha(54));
+    let sun = Color32::from_rgb(248, 202, 34);
+    let moon = Color32::from_rgb(226, 224, 206);
+    painter.circle_filled(center, 9.6, icons::lerp_color(sun, moon, progress));
+    for (x, y, radius) in [(-3.1, 0.8, 2.8), (3.1, -3.1, 1.9), (3.5, 3.9, 1.3)] {
         painter.circle_filled(
             center + vec2(x, y),
             radius,
-            Color32::from_rgb(155, 151, 135).gamma_multiply(progress),
+            Color32::from_rgb(160, 156, 140).gamma_multiply(progress),
         );
     }
+
+    // Cloud: three puffs on a soft base, fully inside the chip.
+    let cloud = ((1.0 - progress) * 255.0) as u8;
+    if cloud > 4 {
+        let lift = 6.0 * progress;
+        let parts = [(40.0, 20.0, 6.0), (48.0, 17.5, 7.5), (55.0, 20.5, 5.5)];
+        for (x, y, radius) in parts {
+            painter.circle_filled(
+                rect.min + vec2(x, y + lift),
+                radius,
+                Color32::from_rgb(247, 251, 255).gamma_multiply(cloud as f32 / 255.0),
+            );
+        }
+        painter.rect_filled(
+            Rect::from_min_max(
+                rect.min + vec2(35.0, 20.0 + lift),
+                rect.min + vec2(59.0, 26.0 + lift),
+            ),
+            egui::CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 3,
+                se: 3,
+            },
+            Color32::from_rgb(247, 251, 255).gamma_multiply(cloud as f32 / 255.0),
+        );
+    }
+    // A faint white rim instead of a grey hairline: enough to lift it off the bar.
+    painter.rect_stroke(
+        rect,
+        9,
+        Stroke::new(1.0_f32, Color32::from_white_alpha(30)),
+        StrokeKind::Inside,
+    );
     finish(ui, response, rect, 9).on_hover_text(label)
 }
 
@@ -1207,10 +1365,34 @@ pub fn favorite(
     finish(ui, response, rect, 9).on_hover_text(label)
 }
 
-pub fn search(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Response {
+/// Chrome around the search text: margins, the icon and a little caret room.
+const SEARCH_CHROME: f32 = 8.0 + 8.0 + 16.0 + 6.0 + 14.0;
+
+/// Width the search field needs to keep `value` fully visible, clamped to the
+/// given bounds.
+pub fn search_width(ui: &Ui, value: &str, min: f32, max: f32) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let text = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), font, Color32::WHITE)
+        .size()
+        .x;
+    (text + SEARCH_CHROME).clamp(min, max)
+}
+
+pub fn search(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    min_width: f32,
+    max_width: f32,
+) -> Response {
     let palette = Palette::get(ui);
     let icon_size = Vec2::splat(16.0);
     let gap = 6.0;
+    // The field grows leftwards as the query gets longer, so the whole text stays
+    // visible until it would start pushing the rest of the toolbar.
+    let width = search_width(ui, value, min_width, max_width);
     let padding = egui::Margin::symmetric(8, 0);
     let mut frame = egui::Frame::new()
         .stroke(Stroke::new(1.0_f32, Color32::TRANSPARENT))
@@ -1224,16 +1406,14 @@ pub fn search(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Respon
             ui.spacing_mut().item_spacing.x = gap;
             let id = ui.make_persistent_id("gallery_search_edit");
             let has_focus = ui.memory(|memory| memory.has_focus(id));
-            let show_icon = has_focus || !value.is_empty();
-            if show_icon {
-                let (icon, _) = ui.allocate_exact_size(icon_size, Sense::hover());
-                let color = if has_focus {
-                    palette.accent
-                } else {
-                    palette.muted
-                };
-                icons::paint(ui.painter(), Icon::Search, icon, color, 1.45);
-            }
+            // The icon stays put so the field never changes shape while typing.
+            let (icon, _) = ui.allocate_exact_size(icon_size, Sense::hover());
+            let color = if has_focus {
+                palette.accent
+            } else {
+                palette.muted
+            };
+            icons::paint(ui.painter(), Icon::Search, icon, color, 1.45);
             let available = ui.available_width();
             let request_focus = !has_focus
                 && !ui.ctx().wants_keyboard_input()
