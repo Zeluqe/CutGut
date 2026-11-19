@@ -3239,14 +3239,12 @@ fn storage_pie_ui(
     gallery: &Gallery,
     lang: Lang,
 ) -> Option<usize> {
-    const SIZE: f32 = 112.0;
+    const SIZE: f32 = 132.0;
     let palette = Palette::get(ui);
-    const HOLE: f32 = 0.46;
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), SIZE + 10.0), Sense::click());
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), SIZE + 14.0), Sense::click());
     let center = rect.center();
     let radius = SIZE * 0.5;
-    let inner = radius * HOLE;
     // Slices start at twelve o'clock and run clockwise.
     let start = -std::f32::consts::FRAC_PI_2;
     let mut bounds = Vec::with_capacity(usage.len());
@@ -3260,7 +3258,7 @@ fn storage_pie_ui(
     let pointer = response.hover_pos();
     let hovered = pointer.and_then(|pos| {
         let offset = pos - center;
-        if offset.length() > radius + 2.0 || offset.length() < inner - 2.0 {
+        if offset.length() > radius + 3.0 {
             return None;
         }
         let mut turn = offset.y.atan2(offset.x) - start;
@@ -3279,51 +3277,72 @@ fn storage_pie_ui(
 
     let picked = if response.clicked() { hovered } else { None };
     let active = hovered.unwrap_or(selected);
-    let painter = ui.painter();
-    // A darker disc behind the slices gives the ring an edge without a border.
-    painter.circle_filled(center, radius + 1.0, palette.well);
+    let painter = ui.painter().with_clip_rect(rect.union(response.rect));
 
     for (index, (item, (from, sweep))) in usage.iter().zip(&bounds).enumerate() {
         let emphasis =
             ui.ctx()
                 .animate_bool_with_time(state_id.with(&item.name), active == index, 0.15);
-        let fill = icons::lerp_color(item.color, palette.text, 0.16 * emphasis);
         if *sweep <= 0.0 {
             continue;
         }
-        // A triangle strip between the two arcs keeps the ring smooth at any
-        // sweep; a filled polygon would break on slices wider than a half circle.
-        let steps = ((sweep / 0.035).ceil() as usize).max(3);
+        let fill = icons::lerp_color(item.color, palette.text, 0.12 * emphasis);
+        // The hovered slice lifts out of the pie by a couple of pixels.
+        let mid = from + sweep * 0.5;
+        let lift = Vec2::new(mid.cos(), mid.sin()) * (3.0 * emphasis) - Vec2::splat(1.0);
+        let steps = ((sweep / 0.05).ceil() as usize).max(3);
         let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(center + lift, fill);
         for step in 0..=steps {
             let a = from + sweep * (step as f32 / steps as f32);
             let (sin, cos) = a.sin_cos();
-            mesh.colored_vertex(center + Vec2::new(cos, sin) * radius, fill);
-            mesh.colored_vertex(center + Vec2::new(cos, sin) * inner, fill);
+            mesh.colored_vertex(center + lift + Vec2::new(cos, sin) * radius, fill);
         }
         for step in 0..steps {
-            let outer = (step * 2) as u32;
-            mesh.add_triangle(outer, outer + 1, outer + 2);
-            mesh.add_triangle(outer + 1, outer + 3, outer + 2);
+            let first = 1 + step as u32;
+            mesh.add_triangle(0, first, first + 1);
         }
         painter.add(egui::Shape::mesh(mesh));
-    }
-    // A crisp hole, so the middle reads as part of the panel.
-    painter.circle_filled(center, inner, palette.panel);
 
-    // The active category sits in the hole, so the chart reads without a legend.
-    let item = &usage[active];
-    let icon = Rect::from_center_size(center, Vec2::splat(inner * 1.2));
-    match &item.game {
-        Some(game) => gallery.paint_game_icon(painter, game, icon),
-        None => icons::paint(painter, Icon::Upload, icon, palette.muted, 1.4),
+        // Every slice carries its game's own icon, as long as it is wide enough
+        // to hold one without touching the edges.
+        let icon_size = (sweep * radius * 0.46).min(28.0) + 2.0 * emphasis;
+        if icon_size >= 13.0 {
+            if let Some(game) = &item.game {
+                let slot = Rect::from_center_size(
+                    center + Vec2::new(mid.cos(), mid.sin()) * (radius * 0.64),
+                    Vec2::splat(icon_size),
+                );
+                gallery.paint_game_icon(&painter, game, slot);
+            }
+        }
     }
 
-    // Hovering a slice slides out a small card: name, then share, clips, space.
-    if let Some(pos) = pointer.filter(|_| hovered.is_some()) {
+    // Thin seams between the slices, like a printed pie chart.
+    for (from, sweep) in &bounds {
+        let a = from + sweep;
+        painter.line_segment(
+            [
+                center + Vec2::new(a.cos(), a.sin()) * 2.0,
+                center + Vec2::new(a.cos(), a.sin()) * radius,
+            ],
+            Stroke::new(1.4_f32, palette.panel),
+        );
+    }
+
+    // Hovering a slice slides out a callout: a leader line and a small card with
+    // the name on top and its share, clip count and size underneath.
+    if let Some(index) = hovered {
+        let (from, sweep) = bounds[index];
+        let mid = from + sweep * 0.5;
+        let (sin, cos) = mid.sin_cos();
+        let dir = Vec2::new(cos, sin);
+        let edge = center + dir * (radius + 1.0);
+        let right = dir.x >= 0.0;
+        let item = &usage[index];
         let slide =
             ui.ctx()
-                .animate_bool_with_time(state_id.with("pie_card"), hovered.is_some(), 0.14);
+                .animate_bool_with_time(state_id.with(("pie_callout", &item.name)), true, 0.16);
         let name = item.name.clone();
         let details = format!(
             "{:.1}%  ·  {} {}  ·  {}",
@@ -3332,26 +3351,50 @@ fn storage_pie_ui(
             t(lang, "clips_short"),
             format_size(item.size)
         );
-        let font = FontId::proportional(12.0);
-        let name_galley = painter.layout_no_wrap(name.clone(), font.clone(), palette.text);
+        let name_galley = painter.layout_no_wrap(name, FontId::proportional(12.0), palette.text);
         let info_galley =
             painter.layout_no_wrap(details, FontId::proportional(10.5), palette.muted);
         let width = name_galley.size().x.max(info_galley.size().x) + 20.0;
-        let height = name_galley.size().y + info_galley.size().y + 14.0;
-        // Anchor beside the pointer, kept inside the settings dialog.
-        let bounds = ui.ctx().content_rect().shrink(6.0);
-        let mut origin = pos + Vec2::new(16.0, 10.0);
-        origin.x = origin.x.min(bounds.right() - width);
-        origin.y = origin.y.min(bounds.bottom() - height).max(bounds.top());
-        origin.x -= (1.0 - slide) * 8.0;
-        let card = Rect::from_min_size(origin, Vec2::new(width, height));
-        let alpha = (255.0 * slide) as u8;
-        let layer = egui::LayerId::new(egui::Order::Tooltip, state_id.with("pie_card_layer"));
+        let height = name_galley.size().y + info_galley.size().y + 13.0;
+        let gap = 22.0;
+        let origin_x = if right {
+            center.x + radius + gap
+        } else {
+            center.x - radius - gap - width
+        };
+        let origin_y =
+            (edge.y - height * 0.5).clamp(rect.top() + 2.0, rect.bottom() - height - 2.0);
+        let card = Rect::from_min_size(
+            egui::pos2(
+                origin_x + if right { -1.0 } else { 1.0 } * (1.0 - slide) * 10.0,
+                origin_y,
+            ),
+            Vec2::new(width, height),
+        );
+        let layer = egui::LayerId::new(egui::Order::Tooltip, state_id.with("pie_callout_layer"));
         let painter = ui.ctx().layer_painter(layer);
-        painter.rect_filled(card, 7, palette.panel.gamma_multiply(alpha as f32 / 255.0));
+        // The leader line grows out of the slice.
+        let anchor = egui::pos2(
+            if right { card.left() } else { card.right() },
+            card.center().y,
+        );
+        let elbow = egui::pos2(
+            anchor.x + if right { -10.0 } else { 10.0 } * slide,
+            anchor.y,
+        );
+        painter.line_segment(
+            [edge, elbow],
+            Stroke::new(1.0_f32, palette.line.gamma_multiply(slide)),
+        );
+        painter.line_segment(
+            [elbow, anchor],
+            Stroke::new(1.0_f32, palette.line.gamma_multiply(slide)),
+        );
+        painter.circle_filled(edge, 2.5, item.color);
+        painter.rect_filled(card, 8, palette.raised.gamma_multiply(slide));
         painter.rect_stroke(
             card,
-            7,
+            8,
             Stroke::new(1.0_f32, palette.line.gamma_multiply(slide)),
             egui::StrokeKind::Inside,
         );
@@ -3361,7 +3404,7 @@ fn storage_pie_ui(
             palette.text.gamma_multiply(slide),
         );
         painter.galley(
-            card.min + Vec2::new(10.0, 6.0 + name_galley.size().y + 1.0),
+            card.min + Vec2::new(10.0, 6.0 + name_galley.size().y + 0.5),
             info_galley,
             palette.muted.gamma_multiply(slide),
         );
@@ -3372,7 +3415,11 @@ fn storage_pie_ui(
             egui::WidgetType::SelectableLabel,
             response.enabled(),
             true,
-            format!("{} · {}", item.name, format_size(item.size)),
+            format!(
+                "{} · {}",
+                usage[active].name,
+                format_size(usage[active].size)
+            ),
         )
     });
     picked
