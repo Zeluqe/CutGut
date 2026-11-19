@@ -30,6 +30,7 @@ pub enum Icon {
     Previous,
     Next,
     Check,
+    Copy,
     Fullscreen,
     FullscreenExit,
     Calendar,
@@ -295,6 +296,21 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
         Icon::Close => {
             painter.line_segment([p(0.26, 0.26), p(0.74, 0.74)], stroke);
             painter.line_segment([p(0.74, 0.26), p(0.26, 0.74)], stroke);
+        }
+        Icon::Copy => {
+            // Two offset sheets, the classic "copy" mark.
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.16, 0.16), p(0.66, 0.66)),
+                egui::CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.34, 0.34), p(0.84, 0.84)),
+                egui::CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
         }
         Icon::Check => {
             painter.add(Shape::line(

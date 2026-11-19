@@ -6,6 +6,20 @@ pub fn started(response: &eframe::egui::Response) -> bool {
     cfg!(windows) && response.drag_started_by(eframe::egui::PointerButton::Primary)
 }
 
+/// Puts the file on the Windows clipboard as CF_HDROP, so it can be pasted in
+/// Explorer or attached in another app. Returns `false` when that failed.
+pub fn copy_file_to_clipboard(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        imp::copy_to_clipboard_windows(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 pub fn drag_file_out(path: &Path) {
     #[cfg(windows)]
     imp::drag_file_out_windows(path);
@@ -32,8 +46,8 @@ mod imp {
         GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
     };
     use windows::Win32::System::Ole::{
-        DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize, CF_HDROP,
-        DROPEFFECT, DROPEFFECT_COPY,
+        DoDragDrop, IDropSource, IDropSource_Impl, OleFlushClipboard, OleInitialize,
+        OleSetClipboard, OleUninitialize, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
     };
     use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -195,6 +209,28 @@ mod imp {
 
         fn GiveFeedback(&self, _effect: DROPEFFECT) -> HRESULT {
             DRAGDROP_S_USEDEFAULTCURSORS
+        }
+    }
+
+    pub(super) fn copy_to_clipboard_windows(path: &Path) -> bool {
+        let Ok(path) = std::path::absolute(path) else {
+            return false;
+        };
+        if !path.is_file() {
+            return false;
+        }
+        unsafe {
+            // The window may already have OLE initialised in another apartment
+            // mode; the clipboard still works, so only the balancing call matters.
+            let initialised = OleInitialize(None).is_ok();
+            let data: IDataObject = FileDataObject { path }.into();
+            let copied = OleSetClipboard(&data).is_ok();
+            // Flush renders the data now, so it survives the OLE shutdown below.
+            let flushed = copied && OleFlushClipboard().is_ok();
+            if initialised {
+                OleUninitialize();
+            }
+            copied && flushed
         }
     }
 

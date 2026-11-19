@@ -905,6 +905,76 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Largest clip"
             }
         }
+        "marked_clips" => {
+            if pl {
+                "zaznaczone"
+            } else {
+                "selected"
+            }
+        }
+        "clear_selection" => {
+            if pl {
+                "Wyczyść zaznaczenie"
+            } else {
+                "Clear selection"
+            }
+        }
+        "preview_clip" => {
+            if pl {
+                "Podgląd"
+            } else {
+                "Preview"
+            }
+        }
+        "edit_clip" => {
+            if pl {
+                "Edytuj w CutGut"
+            } else {
+                "Edit in CutGut"
+            }
+        }
+        "copy_path" => {
+            if pl {
+                "Kopiuj ścieżkę"
+            } else {
+                "Copy path"
+            }
+        }
+        "copy_file" => {
+            if pl {
+                "Kopiuj plik"
+            } else {
+                "Copy file"
+            }
+        }
+        "path_copied" => {
+            if pl {
+                "Ścieżka skopiowana"
+            } else {
+                "Path copied"
+            }
+        }
+        "file_copied" => {
+            if pl {
+                "Plik skopiowany do schowka"
+            } else {
+                "File copied to the clipboard"
+            }
+        }
+        "copy_failed" => {
+            if pl {
+                "Nie udało się skopiować pliku"
+            } else {
+                "Could not copy the file"
+            }
+        }
+        "confirm_delete_many" => {
+            if pl {
+                "Usunąć te klipy?"
+            } else {
+                "Delete these clips?"
+            }
+        }
         "group_by" => {
             if pl {
                 "Grupowanie"
@@ -1052,6 +1122,20 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Otwórz film"
             } else {
                 "Open video"
+            }
+        }
+        "kb_gallery_select" => {
+            if pl {
+                "Zaznaczanie klipów"
+            } else {
+                "Select clips"
+            }
+        }
+        "kb_select_all" => {
+            if pl {
+                "Zaznacz wszystko"
+            } else {
+                "Select all"
             }
         }
         "kb_gallery" => {

@@ -1036,16 +1036,23 @@ impl CutGutApp {
             return;
         }
         if self.show_gallery {
-            let (back, import) = ctx.input(|input| {
+            let (back, import, select_all) = ctx.input(|input| {
                 (
                     input.key_pressed(egui::Key::Escape) || input.key_pressed(egui::Key::G),
                     input.modifiers.ctrl && input.key_pressed(egui::Key::O),
+                    (input.modifiers.ctrl || input.modifiers.command)
+                        && input.key_pressed(egui::Key::A),
                 )
             });
             if import {
                 self.gallery.import_dialog(self.lang);
+            } else if select_all {
+                self.gallery.mark_all(self.lang);
             } else if back {
-                self.switch_view(false);
+                // Escape drops a selection first, and only then leaves the gallery.
+                if !self.gallery.clear_marks() {
+                    self.switch_view(false);
+                }
             }
             return;
         }
@@ -2892,6 +2899,13 @@ impl CutGutApp {
                         );
                         keybind_row(ui, t(lang, "kb_open"), &[&["CTRL", "O"]], palette);
                         keybind_row(ui, t(lang, "kb_import"), &[&["CTRL", "O"]], palette);
+                        keybind_row(
+                            ui,
+                            t(lang, "kb_gallery_select"),
+                            &[&["CTRL", "+"], &["SHIFT", "+"]],
+                            palette,
+                        );
+                        keybind_row(ui, t(lang, "kb_select_all"), &[&["CTRL", "A"]], palette);
                         keybind_row(ui, t(lang, "kb_gallery"), &[&["G"]], palette);
                         keybind_row(ui, t(lang, "kb_fullscreen"), &[&["F"]], palette);
                         keybind_row(ui, t(lang, "kb_snapshot"), &[&["S"]], palette);

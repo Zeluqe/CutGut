@@ -204,6 +204,12 @@ enum CardAction {
     Open,
     /// Dragged far enough to start an OS drag of the file out of the app.
     DragOut,
+    /// Ctrl+click: add or remove this clip from the marked set.
+    Mark,
+    /// Shift+click: mark the range from the anchor to this clip.
+    MarkRange,
+    /// A row of the right-click menu was chosen.
+    Menu(ClipCommand),
 }
 
 type Groups = Vec<(String, Vec<Clip>)>;
@@ -290,7 +296,8 @@ pub struct Gallery {
     open_on_scan: bool,
     play_on_probe: bool,
     rename: Option<(String, String)>,
-    delete: Option<String>,
+    /// Clips waiting for the delete confirmation.
+    delete: Option<Vec<String>>,
     edit_request: Option<String>,
     /// Clip to keep highlighted (e.g. just exported) until it is opened.
     highlight: Option<PathBuf>,
@@ -300,6 +307,10 @@ pub struct Gallery {
     highlight_scroll: bool,
     selected: Option<Clip>,
     selected_info: Option<VideoInfo>,
+    /// Clips marked for a bulk action (Ctrl+click, Shift+click, Ctrl+A).
+    marked: Vec<PathBuf>,
+    /// Where a Shift+click range starts.
+    mark_anchor: Option<PathBuf>,
     player: Player,
     preview_tex: Option<TextureHandle>,
     playing: bool,
@@ -401,6 +412,8 @@ impl Gallery {
             highlight_scroll: false,
             selected: None,
             selected_info: None,
+            marked: Vec::new(),
+            mark_anchor: None,
             player: Player::new(ctx.clone()),
             preview_tex: None,
             playing: false,
@@ -599,6 +612,74 @@ impl Gallery {
             library.favorites.insert(path.to_path_buf());
         }
         self.store_library(library, lang);
+    }
+
+    pub fn marked_count(&self) -> usize {
+        self.marked.len()
+    }
+
+    /// Drops the marks; returns `true` when there was something to clear, so the
+    /// caller can let Escape clear a selection instead of leaving the gallery.
+    pub fn clear_marks(&mut self) -> bool {
+        let had = !self.marked.is_empty();
+        self.marked.clear();
+        self.mark_anchor = None;
+        had
+    }
+
+    fn is_marked(&self, path: &Path) -> bool {
+        self.marked.iter().any(|marked| marked == path)
+    }
+
+    fn toggle_mark(&mut self, path: &Path) {
+        match self.marked.iter().position(|marked| marked == path) {
+            Some(index) => {
+                self.marked.remove(index);
+            }
+            None => self.marked.push(path.to_path_buf()),
+        }
+        self.mark_anchor = Some(path.to_path_buf());
+    }
+
+    /// Marks every clip between the anchor and `path`, in display order.
+    fn mark_range(&mut self, path: &Path, lang: Lang) {
+        let order: Vec<PathBuf> = self
+            .sections(lang)
+            .iter()
+            .flat_map(|section| section.clips.iter().map(|clip| clip.path.clone()))
+            .collect();
+        let Some(target) = order.iter().position(|candidate| candidate == path) else {
+            return;
+        };
+        let anchor = self
+            .mark_anchor
+            .as_ref()
+            .and_then(|anchor| order.iter().position(|candidate| candidate == anchor))
+            .unwrap_or(target);
+        let (from, to) = if anchor <= target {
+            (anchor, target)
+        } else {
+            (target, anchor)
+        };
+        self.marked = order[from..=to].to_vec();
+        self.mark_anchor = Some(path.to_path_buf());
+    }
+
+    /// Ctrl+A: mark everything the current filter and search show.
+    pub fn mark_all(&mut self, lang: Lang) {
+        self.marked = self
+            .sections(lang)
+            .iter()
+            .flat_map(|section| section.clips.iter().map(|clip| clip.path.clone()))
+            .collect();
+        self.mark_anchor = self.marked.first().cloned();
+    }
+
+    fn marked_clips(&self) -> Vec<Clip> {
+        self.all_clips()
+            .filter(|clip| self.is_marked(&clip.path))
+            .cloned()
+            .collect()
     }
 
     pub fn has_modal(&self) -> bool {
@@ -1141,6 +1222,10 @@ impl Gallery {
                 );
                 filters.set_open(self.filters_open);
                 filters.show_body_unindented(ui, |ui| self.filter_bar(ui, lang, total, favorites));
+                if self.marked_count() > 0 {
+                    ui.add_space(3.0);
+                    self.marked_bar(ui, lang);
+                }
             });
 
         if !self.scanned && total == 0 {
@@ -1201,6 +1286,9 @@ impl Gallery {
 
         let mut opened = None;
         let mut drag_out = None;
+        let mut mark_toggle: Option<Clip> = None;
+        let mut mark_range: Option<Clip> = None;
+        let mut menu_command: Option<(ClipCommand, Clip)> = None;
         let mut found_highlight_y = None;
         let mut dismiss_highlight = false;
         let mut visible_without_thumbnail = Vec::new();
@@ -1394,7 +1482,12 @@ impl Gallery {
                                 match action {
                                     CardAction::Open => opened = Some(clip.clone()),
                                     CardAction::DragOut => drag_out = Some(clip.path.clone()),
-                                    _ => {}
+                                    CardAction::Mark => mark_toggle = Some(clip.clone()),
+                                    CardAction::MarkRange => mark_range = Some(clip.clone()),
+                                    CardAction::Menu(command) => {
+                                        menu_command = Some((command, clip.clone()));
+                                    }
+                                    CardAction::None => {}
                                 }
                             }
                         }
@@ -1461,7 +1554,18 @@ impl Gallery {
             self.highlight_y = None;
             self.highlight_scroll = false;
         }
+        if let Some(clip) = mark_toggle {
+            self.toggle_mark(&clip.path);
+        }
+        if let Some(clip) = mark_range {
+            self.mark_range(&clip.path, lang);
+        }
+        if let Some(command) = menu_command {
+            self.run_clip_command(command.0, &command.1, lang);
+        }
         if let Some(clip) = opened {
+            // Opening a clip is an explicit "just this one" gesture.
+            self.marked.clear();
             self.open_clip(&clip);
         }
         if let Some(path) = drag_out {
@@ -1628,6 +1732,132 @@ impl Gallery {
                 self.filter = filter;
                 self.reset_scroll = true;
             }
+        }
+    }
+
+    /// Bar shown while clips are marked: how many, and what can be done with them.
+    fn marked_bar(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let palette = Palette::get(ui);
+        let count = self.marked_count();
+        let mut clear = false;
+        let mut favorite = false;
+        let mut copy = false;
+        let mut reveal = false;
+        let mut delete: Option<Vec<String>> = None;
+        egui::Frame::new()
+            .fill(
+                palette
+                    .accent_tint
+                    .gamma_multiply(if palette.dark { 0.5 } else { 0.75 }),
+            )
+            .corner_radius(7)
+            .inner_margin(egui::Margin::symmetric(8, 3))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (slot, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    icons::paint(ui.painter(), Icon::Check, slot, palette.accent, 1.8);
+                    ui.label(
+                        RichText::new(format!("{count} {}", t(lang, "marked_clips")))
+                            .size(11.5)
+                            .strong(),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_square(ui, Icon::Close, t(lang, "clear_selection"), 24.0)
+                            .clicked()
+                        {
+                            clear = true;
+                        }
+                        if widgets::icon_square(ui, Icon::Trash, t(lang, "delete"), 24.0).clicked()
+                        {
+                            delete = Some(
+                                self.marked
+                                    .iter()
+                                    .map(|path| path.to_string_lossy().into_owned())
+                                    .collect(),
+                            );
+                        }
+                        if widgets::icon_square(ui, Icon::Folder, t(lang, "open_folder"), 24.0)
+                            .clicked()
+                        {
+                            reveal = true;
+                        }
+                        if widgets::icon_square(ui, Icon::Copy, t(lang, "copy_path"), 24.0)
+                            .clicked()
+                        {
+                            copy = true;
+                        }
+                        let all_favorite = self
+                            .marked_clips()
+                            .iter()
+                            .all(|clip| self.library.favorites.contains(&clip.path));
+                        if widgets::icon_square(
+                            ui,
+                            Icon::Star,
+                            t(
+                                lang,
+                                if all_favorite {
+                                    "remove_favorite"
+                                } else {
+                                    "add_favorite"
+                                },
+                            ),
+                            24.0,
+                        )
+                        .clicked()
+                        {
+                            favorite = true;
+                        }
+                    });
+                });
+            });
+        if clear {
+            self.clear_marks();
+        }
+        if favorite {
+            let clips = self.marked_clips();
+            let all_favorite = clips
+                .iter()
+                .all(|clip| self.library.favorites.contains(&clip.path));
+            let mut library = self.library.clone();
+            for clip in &clips {
+                if all_favorite {
+                    library.favorites.remove(&clip.path);
+                } else {
+                    library.favorites.insert(clip.path.clone());
+                }
+            }
+            if !self.store_library(library.clone(), lang) {
+                self.library = library;
+            }
+        }
+        if copy {
+            let text = self
+                .marked
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("\n");
+            ui.ctx().copy_text(text);
+            self.notice = Some(t(lang, "path_copied").to_owned());
+        }
+        if reveal {
+            let mut folders: Vec<String> = Vec::new();
+            for clip in self.marked_clips().iter().take(3) {
+                if let Some(parent) = clip.path.parent() {
+                    let parent = parent.to_string_lossy().into_owned();
+                    if !folders.contains(&parent) {
+                        folders.push(parent);
+                    }
+                }
+            }
+            for folder in folders {
+                open_folder(&folder);
+            }
+        }
+        if let Some(paths) = delete {
+            self.stop_playback();
+            self.delete = Some(paths);
         }
     }
 
@@ -1916,7 +2146,7 @@ impl Gallery {
         } else {
             clip.group.clone()
         };
-        clip_menu(&response, clip, &category, self, lang);
+        let menu = clip_menu(&response, clip, &category, self, lang);
         let hovered = ui.ctx().animate_bool(
             response.id.with("card_hover"),
             response.hovered() || response.has_focus(),
@@ -1928,9 +2158,11 @@ impl Gallery {
             highlighted && !dismiss_highlight,
             0.24,
         );
+        let marked = self.is_marked(&clip.path);
         let painter = ui.painter().with_clip_rect(rect);
         let base = icons::lerp_color(palette.panel, palette.raised, hovered * 0.75);
         let base = icons::lerp_color(base, palette.accent_tint, highlight_anim * 0.55);
+        let base = icons::lerp_color(base, palette.accent_tint, if marked { 0.55 } else { 0.0 });
         painter.rect_filled(rect, 6, base);
         let recorded = recording_date(clip);
         let date = recorded
@@ -2049,16 +2281,52 @@ impl Gallery {
                 egui::StrokeKind::Inside,
             );
         }
+        if marked {
+            let accent = if palette.dark {
+                Color32::from_rgb(255, 209, 97)
+            } else {
+                Color32::from_rgb(168, 96, 0)
+            };
+            painter.rect_stroke(
+                rect,
+                6,
+                Stroke::new(2.0_f32, accent),
+                egui::StrokeKind::Inside,
+            );
+            // A tick in the corner says "included in the bulk action".
+            let badge = Rect::from_center_size(
+                egui::pos2(rect.right() - 15.0, image_rect.top() + 15.0),
+                Vec2::splat(19.0),
+            );
+            painter.circle_filled(badge.center(), 9.5, accent);
+            icons::paint(
+                &painter,
+                Icon::Check,
+                Rect::from_center_size(badge.center(), Vec2::splat(12.0)),
+                Color32::from_gray(24),
+                1.9,
+            );
+        }
         let dragged_out = crate::drag_out::started(&response);
         let clicked = response.clicked();
+        let modifiers = ui.input(|input| input.modifiers);
         response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        if dragged_out {
-            (CardAction::DragOut, dismiss_highlight)
+        let action = if let Some(command) = menu {
+            CardAction::Menu(command)
+        } else if dragged_out {
+            CardAction::DragOut
         } else if clicked {
-            (CardAction::Open, dismiss_highlight)
+            if modifiers.ctrl || modifiers.command {
+                CardAction::Mark
+            } else if modifiers.shift {
+                CardAction::MarkRange
+            } else {
+                CardAction::Open
+            }
         } else {
-            (CardAction::None, dismiss_highlight)
-        }
+            CardAction::None
+        };
+        (action, dismiss_highlight)
     }
 
     fn open_clip(&mut self, clip: &Clip) {
@@ -2597,7 +2865,7 @@ impl Gallery {
                             .clicked()
                             {
                                 self.stop_playback();
-                                self.delete = Some(key.clone());
+                                self.delete = Some(vec![key.clone()]);
                             }
                         });
                         // Keep the action row off the panel edge.
@@ -3027,43 +3295,67 @@ impl Gallery {
             }
         }
 
-        if let Some(path) = self.delete.clone() {
+        if let Some(paths) = self.delete.clone() {
             let mut confirm = false;
             let modal = egui::Modal::new(egui::Id::new("delete"))
                 .frame(theme::dialog(&ctx.style()))
                 .show(ctx, |ui| {
                     ui.set_width(392.0);
                     let palette = Palette::get(ui);
-                    widgets::heading(ui, Icon::Trash, t(lang, "confirm_delete"));
+                    let title = if paths.len() > 1 {
+                        t(lang, "confirm_delete_many")
+                    } else {
+                        t(lang, "confirm_delete")
+                    };
+                    widgets::heading(ui, Icon::Trash, title);
                     ui.add_space(4.0);
-                    // The file itself gets its own card, so it is obvious what the
-                    // dialog is about even when several clips are on screen.
-                    let clip = self.all_clips().find(|clip| clip.path == path).cloned();
+                    // The files themselves get their own card, so it is obvious
+                    // what the dialog is about even when several clips are selected.
+                    let clips: Vec<Clip> = self
+                        .all_clips()
+                        .filter(|clip| paths.iter().any(|path| clip.path == Path::new(path)))
+                        .cloned()
+                        .collect();
                     egui::Frame::new()
                         .fill(palette.well)
                         .corner_radius(8)
                         .inner_margin(egui::Margin::symmetric(11, 9))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let name = Path::new(&path)
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy()
-                                .into_owned();
-                            ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
-                            if let Some(clip) = &clip {
-                                let date = recording_date(clip)
-                                    .unwrap_or_else(|| format_clip_date(clip.mtime));
-                                ui.add_space(2.0);
+                            for (index, path) in paths.iter().take(4).enumerate() {
+                                if index > 0 {
+                                    ui.add_space(3.0);
+                                }
+                                let name = Path::new(path)
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
+                            }
+                            if paths.len() > 4 {
+                                ui.add_space(3.0);
                                 ui.label(
-                                    theme::mono(format!(
-                                        "{date}  ·  {:.1} MB",
-                                        clip.size as f64 / 1_000_000.0
-                                    ))
-                                    .size(11.0)
-                                    .color(palette.muted),
+                                    RichText::new(format!("+{}", paths.len() - 4))
+                                        .size(11.0)
+                                        .color(palette.muted),
                                 );
                             }
+                            let total: u64 = clips.iter().map(|clip| clip.size).sum();
+                            ui.add_space(3.0);
+                            ui.label(
+                                theme::mono(format!(
+                                    "{}  ·  {:.1} MB",
+                                    if paths.len() > 1 {
+                                        format!("{} {}", paths.len(), t(lang, "clips_short"))
+                                    } else {
+                                        clips.first().and_then(recording_date).unwrap_or_default()
+                                    },
+                                    total as f64 / 1_000_000.0
+                                ))
+                                .size(11.0)
+                                .color(palette.muted),
+                            );
                         });
                     ui.add_space(9.0);
                     ui.label(
@@ -3103,17 +3395,25 @@ impl Gallery {
                 let was_playing = self.playing;
                 let resume_at = self.current_position();
                 self.stop_playback();
-                if ffmpeg::recycle_path(&path) {
-                    let mut library = self.library.clone();
-                    library.replace_path(Path::new(&path), None);
-                    self.store_library(library, lang);
-                    self.reload();
-                } else {
+                let mut library = self.library.clone();
+                let mut failed = false;
+                for path in &paths {
+                    if ffmpeg::recycle_path(path) {
+                        library.replace_path(Path::new(path), None);
+                    } else {
+                        failed = true;
+                    }
+                }
+                self.store_library(library, lang);
+                self.marked
+                    .retain(|marked| !paths.iter().any(|path| marked == Path::new(path)));
+                if failed {
                     if was_playing {
                         self.start_playback(resume_at);
                     }
                     self.notice = Some(t(lang, "delete_failed").to_owned());
                 }
+                self.reload();
             } else if modal.should_close() {
                 self.delete = None;
             }
@@ -3506,71 +3806,156 @@ fn usage_menu(
 }
 
 /// Right-click on a card: everything about that one clip, nothing else.
+/// Actions offered by the right-click menu of a card.
+#[derive(Clone, Copy, PartialEq)]
+enum ClipCommand {
+    Preview,
+    Edit,
+    ShowInFolder,
+    CopyPath,
+    CopyFile,
+    ToggleFavorite,
+    Delete,
+}
+
 fn clip_menu(
     response: &egui::Response,
     clip: &Clip,
     category: &str,
     gallery: &Gallery,
     lang: Lang,
-) {
-    egui::Popup::context_menu(response).width(258.0).show(|ui| {
-        clip_menu_body(ui, clip, category, gallery, lang);
+) -> Option<ClipCommand> {
+    let mut chosen = None;
+    egui::Popup::context_menu(response).width(244.0).show(|ui| {
+        chosen = clip_menu_body(ui, clip, category, gallery, lang);
     });
+    chosen
 }
 
-fn clip_menu_body(ui: &mut egui::Ui, clip: &Clip, category: &str, gallery: &Gallery, lang: Lang) {
-    {
-        let palette = Palette::get(ui);
-        ui.set_width(244.0);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        widgets::animate_menu(ui);
-        ui.add(egui::Label::new(RichText::new(clip.name()).size(13.0).strong()).truncate());
-        let recorded = recording_date(clip).unwrap_or_else(|| format_clip_date(clip.mtime));
+/// Compact clip sheet: file name, date and size, then the action rows.
+fn clip_menu_body(
+    ui: &mut egui::Ui,
+    clip: &Clip,
+    category: &str,
+    gallery: &Gallery,
+    lang: Lang,
+) -> Option<ClipCommand> {
+    let palette = Palette::get(ui);
+    let mut chosen = None;
+    ui.set_width(226.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    widgets::animate_menu(ui);
+    ui.add(egui::Label::new(RichText::new(clip.name()).size(12.5).strong()).truncate());
+    let recorded = recording_date(clip).unwrap_or_else(|| format_clip_date(clip.mtime));
+    ui.label(
+        theme::mono(format!("{recorded}  ·  {}", format_bytes(clip.size)))
+            .size(10.0)
+            .color(palette.muted),
+    );
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let (slot, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
+        gallery.paint_game_icon(ui.painter(), category, slot);
         ui.label(
-            theme::mono(format!("{recorded}  ·  {}", format_bytes(clip.size)))
-                .size(10.5)
+            RichText::new(category)
+                .size(10.0)
+                .family(egui::FontFamily::Monospace)
                 .color(palette.muted),
         );
-        ui.separator();
-        ui.horizontal(|ui| {
-            let (slot, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-            gallery.paint_game_icon(ui.painter(), category, slot);
-            ui.add_space(1.0);
-            ui.label(RichText::new(category).size(12.0).strong());
-        });
-        ui.separator();
-        let key = clip.path.to_string_lossy().into_owned();
-        let length = gallery
-            .durations
-            .get(key.as_str())
-            .map(|seconds| format_duration(*seconds));
-        usage_row(
-            ui,
-            t(lang, "clip_length"),
+    });
+    // Length and format share one line, separated by a pipe.
+    let key = clip.path.to_string_lossy().into_owned();
+    let length = gallery
+        .durations
+        .get(key.as_str())
+        .map(|seconds| format_duration(*seconds));
+    ui.label(
+        theme::mono(format!(
+            "{}  |  {}",
             length.unwrap_or_else(|| "—".to_owned()),
-            palette.text,
-        );
-        usage_row(
-            ui,
-            t(lang, "clip_type"),
-            clip_kind(clip, lang),
-            palette.text,
-        );
-        let folder = clip
-            .path
-            .parent()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        ui.add_space(1.0);
-        ui.add(
-            egui::Label::new(
-                RichText::new(folder.as_str())
-                    .size(10.5)
-                    .color(palette.muted),
-            )
-            .truncate(),
+            clip_kind(clip, lang)
+        ))
+        .size(10.0)
+        .color(palette.muted),
+    );
+    let folder = clip
+        .path
+        .parent()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    ui.add(
+        egui::Label::new(
+            RichText::new(folder.as_str())
+                .size(9.5)
+                .color(palette.muted.gamma_multiply(0.85)),
         )
-        .on_hover_text(folder);
+        .truncate(),
+    )
+    .on_hover_text(folder);
+    ui.separator();
+    let favorite = gallery.library.favorites.contains(&clip.path);
+    for (command, icon, label) in [
+        (ClipCommand::Preview, Icon::Play, t(lang, "preview_clip")),
+        (ClipCommand::Edit, Icon::Scissors, t(lang, "edit_clip")),
+        (
+            ClipCommand::ShowInFolder,
+            Icon::Folder,
+            t(lang, "open_folder"),
+        ),
+        (ClipCommand::CopyPath, Icon::Text, t(lang, "copy_path")),
+        (ClipCommand::CopyFile, Icon::Copy, t(lang, "copy_file")),
+        (
+            ClipCommand::ToggleFavorite,
+            Icon::Star,
+            t(
+                lang,
+                if favorite {
+                    "remove_favorite"
+                } else {
+                    "add_favorite"
+                },
+            ),
+        ),
+        (ClipCommand::Delete, Icon::Trash, t(lang, "delete")),
+    ] {
+        if widgets::menu_row(ui, Some(icon), label, false).clicked() {
+            chosen = Some(command);
+            ui.close();
+        }
+    }
+    chosen
+}
+
+/// Runs a right-click menu command on the clip it was opened for.
+impl Gallery {
+    fn run_clip_command(&mut self, command: ClipCommand, clip: &Clip, lang: Lang) {
+        match command {
+            ClipCommand::Preview => {
+                self.marked.clear();
+                self.open_clip(clip);
+            }
+            ClipCommand::Edit => {
+                self.stop_playback();
+                self.edit_request = Some(clip.path.to_string_lossy().into_owned());
+            }
+            ClipCommand::ShowInFolder => open_folder(&clip.path.to_string_lossy()),
+            ClipCommand::CopyPath => {
+                self.ctx.copy_text(clip.path.to_string_lossy().into_owned());
+                self.notice = Some(t(lang, "path_copied").to_owned());
+            }
+            ClipCommand::CopyFile => {
+                if crate::drag_out::copy_file_to_clipboard(&clip.path) {
+                    self.notice = Some(t(lang, "file_copied").to_owned());
+                } else {
+                    self.notice = Some(t(lang, "copy_failed").to_owned());
+                }
+            }
+            ClipCommand::ToggleFavorite => self.toggle_favorite(&clip.path, lang),
+            ClipCommand::Delete => {
+                self.stop_playback();
+                self.delete = Some(vec![clip.path.to_string_lossy().into_owned()]);
+            }
+        }
     }
 }
 
