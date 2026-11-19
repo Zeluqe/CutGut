@@ -42,6 +42,7 @@ pub enum Icon {
     BarChart,
     PieChart,
     Heart,
+    HeartOutline,
 }
 
 pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, width: f32) {
@@ -332,6 +333,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             fan(painter, center, &points, color);
         }
         Icon::Heart => heart(painter, rect, color, 1.0),
+        Icon::HeartOutline => heart(painter, rect, color, 0.0),
         Icon::Upload => {
             painter.add(Shape::line(
                 vec![p(0.14, 0.61), p(0.14, 0.84), p(0.86, 0.84), p(0.86, 0.61)],

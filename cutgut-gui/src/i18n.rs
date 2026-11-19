@@ -1076,6 +1076,20 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
             }
         }
         "format_label" => "Format",
+        "date_label" => {
+            if pl {
+                "Data"
+            } else {
+                "Date"
+            }
+        }
+        "size_label" => {
+            if pl {
+                "Rozmiar"
+            } else {
+                "Size"
+            }
+        }
         "kind_video" => {
             if pl {
                 "Wideo"

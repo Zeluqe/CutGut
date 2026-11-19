@@ -123,8 +123,8 @@ fn action_color(icon: Icon, palette: Palette) -> Color32 {
         Icon::Trash | Icon::Close => return palette.danger,
         Icon::Play | Icon::Pause | Icon::Refresh | Icon::Check => return palette.good,
         Icon::Scissors | Icon::Folder | Icon::Pencil => return palette.accent,
-        Icon::Heart if palette.dark => return theme::PINK,
-        Icon::Heart => return theme::PINK_LIGHT,
+        Icon::Heart | Icon::HeartOutline if palette.dark => return theme::PINK,
+        Icon::Heart | Icon::HeartOutline => return theme::PINK_LIGHT,
         Icon::Camera => ((189, 172, 252), (90, 58, 151)),
         Icon::Upload | Icon::Gallery => ((139, 198, 255), (32, 91, 153)),
         _ => return palette.muted,
@@ -199,7 +199,7 @@ pub fn menu_row_tinted(
     selected: bool,
     tint: Option<Color32>,
 ) -> Response {
-    menu_row_sized(ui, icon, label, selected, tint, 30.0)
+    menu_row_sized(ui, icon, label, selected, tint, 30.0, 9.0)
 }
 
 pub fn menu_row_sized(
@@ -209,6 +209,7 @@ pub fn menu_row_sized(
     selected: bool,
     tint: Option<Color32>,
     height: f32,
+    inset: f32,
 ) -> Response {
     let palette = Palette::get(ui);
     let text_color = tint.unwrap_or(palette.text);
@@ -240,7 +241,7 @@ pub fn menu_row_sized(
             },
         );
     }
-    let mut x = rect.left() + 9.0;
+    let mut x = rect.left() + inset;
     if let Some(icon) = icon {
         let icon_rect = Rect::from_center_size(pos2(x + 7.5, rect.center().y), Vec2::splat(15.0));
         icons::paint(

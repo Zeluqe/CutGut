@@ -3867,10 +3867,10 @@ fn clip_menu_body(
 ) -> Option<ClipCommand> {
     let palette = Palette::get(ui);
     let mut chosen = None;
-    // The sheet sits on the same inset as the rows underneath it, so everything
-    // in the menu shares one left edge.
-    const INSET: f32 = 10.0;
-    ui.set_width(238.0);
+    // Everything in the menu shares one left edge, and that edge sits close to
+    // the popup border so the sheet stays compact.
+    const INSET: f32 = 6.0;
+    ui.set_width(228.0);
     ui.spacing_mut().item_spacing.y = 2.0;
     widgets::animate_menu(ui);
     let mono = |size: f32, color: Color32| egui::TextFormat {
@@ -3878,55 +3878,43 @@ fn clip_menu_body(
         color,
         ..Default::default()
     };
+    let caption = |size: f32| mono(size, palette.muted.gamma_multiply(0.9));
     // A label/value pair painted in two tones, so the values pop while the
     // captions stay quiet.
-    let field = |caption: &str, value: &str| {
-        let mut job = egui::text::LayoutJob::default();
-        job.append(
-            &format!("{caption}: "),
-            0.0,
-            mono(9.5, palette.muted.gamma_multiply(0.9)),
-        );
+    let field = |job: &mut egui::text::LayoutJob, name: &str, value: &str| {
+        job.append(&format!("{name}: "), 0.0, caption(9.5));
         job.append(value, 0.0, mono(10.0, palette.text));
-        job
+    };
+    let pipe = |job: &mut egui::text::LayoutJob| {
+        job.append("   |   ", 0.0, mono(9.5, palette.muted.gamma_multiply(0.6)));
     };
     ui.horizontal(|ui| {
         ui.add_space(INSET);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            ui.add(egui::Label::new(RichText::new(clip.name()).size(12.5).strong()).truncate());
+            // The extension is gone: the format has its own row below.
+            let stem = clip
+                .path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| clip.name());
+            ui.add(egui::Label::new(RichText::new(stem).size(12.5).strong()).truncate());
             let recorded = recording_date(clip).unwrap_or_else(|| format_clip_date(clip.mtime));
-            ui.label(
-                theme::mono(format!("{recorded}  ·  {}", format_bytes(clip.size)))
-                    .size(10.0)
-                    .color(palette.muted),
-            );
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                let (slot, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                gallery.paint_game_icon(ui.painter(), category, slot);
-                ui.label(
-                    RichText::new(category)
-                        .size(10.0)
-                        .family(egui::FontFamily::Monospace)
-                        .color(palette.muted),
-                );
-            });
-            // Length and format share one line, so the sheet stays two rows tall.
+            let mut job = egui::text::LayoutJob::default();
+            field(&mut job, t(lang, "date_label"), &recorded);
+            pipe(&mut job);
+            field(&mut job, t(lang, "size_label"), &format_bytes(clip.size));
+            ui.label(job);
             let key = clip.path.to_string_lossy().into_owned();
             let length = gallery
                 .durations
                 .get(key.as_str())
                 .map(|seconds| format_duration(*seconds))
                 .unwrap_or_else(|| "—".to_owned());
-            let mut job = field(t(lang, "duration_label"), &length);
-            job.append("   |   ", 0.0, mono(9.5, palette.muted.gamma_multiply(0.6)));
-            job.append(
-                &format!("{}: ", t(lang, "format_label")),
-                0.0,
-                mono(9.5, palette.muted.gamma_multiply(0.9)),
-            );
-            job.append(&clip_kind(clip, lang), 0.0, mono(10.0, palette.text));
+            let mut job = egui::text::LayoutJob::default();
+            field(&mut job, t(lang, "duration_label"), &length);
+            pipe(&mut job);
+            field(&mut job, t(lang, "format_label"), &clip_kind(clip, lang));
             ui.label(job);
             let folder = clip
                 .path
@@ -3942,6 +3930,18 @@ fn clip_menu_body(
                 .truncate(),
             )
             .on_hover_text(folder);
+            // The game sits closest to the actions, as the last piece of context.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (slot, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                gallery.paint_game_icon(ui.painter(), category, slot);
+                ui.label(
+                    RichText::new(category)
+                        .size(10.0)
+                        .family(egui::FontFamily::Monospace)
+                        .color(palette.muted),
+                );
+            });
         });
     });
     ui.add_space(2.0);
@@ -3987,7 +3987,12 @@ fn clip_menu_body(
         ),
         (
             ClipCommand::ToggleFavorite,
-            Icon::Heart,
+            // A filled heart means "click to remove", an empty one "click to add".
+            if favorite {
+                Icon::Heart
+            } else {
+                Icon::HeartOutline
+            },
             t(
                 lang,
                 if favorite {
@@ -4005,7 +4010,7 @@ fn clip_menu_body(
             Some(palette.danger),
         ),
     ] {
-        if widgets::menu_row_sized(ui, Some(icon), label, false, tint, 32.0).clicked() {
+        if widgets::menu_row_sized(ui, Some(icon), label, false, tint, 32.0, 5.0).clicked() {
             chosen = Some(command);
             ui.close();
         }
