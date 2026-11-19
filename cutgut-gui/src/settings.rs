@@ -272,9 +272,11 @@ mod tests {
 
     #[test]
     fn gallery_folders_keep_the_primary_folder_first() {
-        let mut settings = Settings::default();
-        settings.gallery_dir = "C:/a".to_owned();
-        settings.gallery_dirs = vec!["C:/a".to_owned(), "C:/b".to_owned()];
+        let mut settings = Settings {
+            gallery_dir: "C:/a".to_owned(),
+            gallery_dirs: vec!["C:/a".to_owned(), "C:/b".to_owned()],
+            ..Settings::default()
+        };
         assert_eq!(settings.gallery_folders(), vec!["C:/a", "C:/b"]);
         // The primary folder is never duplicated, even when it is listed twice.
         settings.gallery_dirs.insert(0, "C:/a".to_owned());

@@ -972,13 +972,25 @@ impl Gallery {
                         egui::vec2(path_width, widgets::TOOLBAR_HEIGHT),
                         Layout::left_to_right(Align::Center),
                         |ui| {
+                            // Secondary folders are folded into a "+N" badge so the
+                            // primary path keeps the whole row.
+                            let extra = self.dirs.len().saturating_sub(1);
+                            let shown = if extra > 0 {
+                                format!("{}  +{extra}", self.dir)
+                            } else {
+                                self.dir.clone()
+                            };
+                            let folders = self.dirs.join(
+                                "
+",
+                            );
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(&self.dir).size(11.0).color(palette.muted),
+                                    RichText::new(shown).size(11.0).color(palette.muted),
                                 )
                                 .truncate(),
                             )
-                            .on_hover_text(&self.dir);
+                            .on_hover_text(folders);
                         },
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
