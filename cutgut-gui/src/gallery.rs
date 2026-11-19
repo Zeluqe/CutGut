@@ -149,6 +149,10 @@ impl SortBy {
         Self::Duration,
     ];
 
+    fn index(self) -> u8 {
+        Self::ALL.iter().position(|sort| *sort == self).unwrap_or(0) as u8
+    }
+
     /// A small icon that identifies the criterion in the sort menu.
     fn icon(self) -> Option<Icon> {
         Some(match self {
@@ -1624,9 +1628,9 @@ impl Gallery {
             // A pink heart marks favourites at a glance.
             let heart = |p: &egui::Painter, rect| {
                 let pink = if palette.dark {
-                    Color32::from_rgb(255, 122, 163)
+                    theme::PINK
                 } else {
-                    Color32::from_rgb(214, 69, 125)
+                    theme::PINK_LIGHT
                 };
                 icons::heart(p, rect, pink, 1.0);
             };
@@ -1763,12 +1767,12 @@ impl Gallery {
                             .strong(),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_square(ui, Icon::Close, t(lang, "clear_selection"), 24.0)
+                        if widgets::icon_square(ui, Icon::Close, t(lang, "clear_selection"), 28.0)
                             .clicked()
                         {
                             clear = true;
                         }
-                        if widgets::icon_square(ui, Icon::Trash, t(lang, "delete"), 24.0).clicked()
+                        if widgets::icon_square(ui, Icon::Trash, t(lang, "delete"), 28.0).clicked()
                         {
                             delete = Some(
                                 self.marked
@@ -1777,12 +1781,12 @@ impl Gallery {
                                     .collect(),
                             );
                         }
-                        if widgets::icon_square(ui, Icon::Folder, t(lang, "open_folder"), 24.0)
+                        if widgets::icon_square(ui, Icon::Folder, t(lang, "open_folder"), 28.0)
                             .clicked()
                         {
                             reveal = true;
                         }
-                        if widgets::icon_square(ui, Icon::Copy, t(lang, "copy_path"), 24.0)
+                        if widgets::icon_square(ui, Icon::Copy, t(lang, "copy_path"), 28.0)
                             .clicked()
                         {
                             copy = true;
@@ -1793,7 +1797,7 @@ impl Gallery {
                             .all(|clip| self.library.favorites.contains(&clip.path));
                         if widgets::icon_square(
                             ui,
-                            Icon::Star,
+                            Icon::Heart,
                             t(
                                 lang,
                                 if all_favorite {
@@ -1802,7 +1806,7 @@ impl Gallery {
                                     "add_favorite"
                                 },
                             ),
-                            24.0,
+                            28.0,
                         )
                         .clicked()
                         {
@@ -1968,6 +1972,21 @@ impl Gallery {
 
     pub fn card_size(&self) -> CardSize {
         self.card_size
+    }
+
+    /// Sort criterion and direction as plain numbers, for the settings file.
+    pub fn sort_state(&self) -> (u8, bool) {
+        (self.sort_by.index(), self.descending)
+    }
+
+    pub fn set_sort(&mut self, sort: u8, descending: bool) {
+        let sort = SortBy::ALL.get(sort as usize).copied().unwrap_or_default();
+        if self.sort_by != sort || self.descending != descending {
+            self.sort_by = sort;
+            self.descending = descending;
+            self.sort_dirty = true;
+            self.reset_scroll = true;
+        }
     }
 
     pub fn set_layout(&mut self, group_by: GroupBy, card_size: CardSize) {
@@ -2812,7 +2831,13 @@ impl Gallery {
                         // the actions line up with the transport above them.
                         let gap = ui.spacing().item_spacing.x;
                         let button = ((width - 3.0 * gap) / 4.0).max(88.0);
+                        // A still image has no "Edit" button, so the remaining
+                        // three stay centred instead of hugging the left edge.
+                        let count = if is_image || is_audio { 3.0 } else { 4.0 };
+                        let inset =
+                            ((width - (count * button + (count - 1.0) * gap)) * 0.5).max(0.0);
                         ui.horizontal_wrapped(|ui| {
+                            ui.add_space(inset);
                             if !is_image
                                 && !is_audio
                                 && widgets::icon_button(
@@ -3842,71 +3867,127 @@ fn clip_menu_body(
 ) -> Option<ClipCommand> {
     let palette = Palette::get(ui);
     let mut chosen = None;
-    ui.set_width(226.0);
+    // The sheet sits on the same inset as the rows underneath it, so everything
+    // in the menu shares one left edge.
+    const INSET: f32 = 10.0;
+    ui.set_width(238.0);
     ui.spacing_mut().item_spacing.y = 2.0;
     widgets::animate_menu(ui);
-    ui.add(egui::Label::new(RichText::new(clip.name()).size(12.5).strong()).truncate());
-    let recorded = recording_date(clip).unwrap_or_else(|| format_clip_date(clip.mtime));
-    ui.label(
-        theme::mono(format!("{recorded}  ·  {}", format_bytes(clip.size)))
-            .size(10.0)
-            .color(palette.muted),
-    );
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let (slot, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-        gallery.paint_game_icon(ui.painter(), category, slot);
-        ui.label(
-            RichText::new(category)
-                .size(10.0)
-                .family(egui::FontFamily::Monospace)
-                .color(palette.muted),
+    let mono = |size: f32, color: Color32| egui::TextFormat {
+        font_id: egui::FontId::monospace(size),
+        color,
+        ..Default::default()
+    };
+    // A label/value pair painted in two tones, so the values pop while the
+    // captions stay quiet.
+    let field = |caption: &str, value: &str| {
+        let mut job = egui::text::LayoutJob::default();
+        job.append(
+            &format!("{caption}: "),
+            0.0,
+            mono(9.5, palette.muted.gamma_multiply(0.9)),
         );
+        job.append(value, 0.0, mono(10.0, palette.text));
+        job
+    };
+    ui.horizontal(|ui| {
+        ui.add_space(INSET);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.add(egui::Label::new(RichText::new(clip.name()).size(12.5).strong()).truncate());
+            let recorded = recording_date(clip).unwrap_or_else(|| format_clip_date(clip.mtime));
+            ui.label(
+                theme::mono(format!("{recorded}  ·  {}", format_bytes(clip.size)))
+                    .size(10.0)
+                    .color(palette.muted),
+            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let (slot, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
+                gallery.paint_game_icon(ui.painter(), category, slot);
+                ui.label(
+                    RichText::new(category)
+                        .size(10.0)
+                        .family(egui::FontFamily::Monospace)
+                        .color(palette.muted),
+                );
+            });
+            // Length and format share one line, so the sheet stays two rows tall.
+            let key = clip.path.to_string_lossy().into_owned();
+            let length = gallery
+                .durations
+                .get(key.as_str())
+                .map(|seconds| format_duration(*seconds))
+                .unwrap_or_else(|| "—".to_owned());
+            let mut job = field(t(lang, "duration_label"), &length);
+            job.append("   |   ", 0.0, mono(9.5, palette.muted.gamma_multiply(0.6)));
+            job.append(
+                &format!("{}: ", t(lang, "format_label")),
+                0.0,
+                mono(9.5, palette.muted.gamma_multiply(0.9)),
+            );
+            job.append(&clip_kind(clip, lang), 0.0, mono(10.0, palette.text));
+            ui.label(job);
+            let folder = clip
+                .path
+                .parent()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.add(
+                egui::Label::new(
+                    RichText::new(folder.as_str())
+                        .size(9.5)
+                        .color(palette.muted.gamma_multiply(0.8)),
+                )
+                .truncate(),
+            )
+            .on_hover_text(folder);
+        });
     });
-    // Length and format share one line, separated by a pipe.
-    let key = clip.path.to_string_lossy().into_owned();
-    let length = gallery
-        .durations
-        .get(key.as_str())
-        .map(|seconds| format_duration(*seconds));
-    ui.label(
-        theme::mono(format!(
-            "{}  |  {}",
-            length.unwrap_or_else(|| "—".to_owned()),
-            clip_kind(clip, lang)
-        ))
-        .size(10.0)
-        .color(palette.muted),
-    );
-    let folder = clip
-        .path
-        .parent()
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    ui.add(
-        egui::Label::new(
-            RichText::new(folder.as_str())
-                .size(9.5)
-                .color(palette.muted.gamma_multiply(0.85)),
-        )
-        .truncate(),
-    )
-    .on_hover_text(folder);
+    ui.add_space(2.0);
     ui.separator();
+    ui.add_space(1.0);
     let favorite = gallery.library.favorites.contains(&clip.path);
-    for (command, icon, label) in [
-        (ClipCommand::Preview, Icon::Play, t(lang, "preview_clip")),
-        (ClipCommand::Edit, Icon::Scissors, t(lang, "edit_clip")),
+    let pink = if palette.dark {
+        crate::theme::PINK
+    } else {
+        crate::theme::PINK_LIGHT
+    };
+    let never = None;
+    for (command, icon, label, tint) in [
+        (
+            ClipCommand::Preview,
+            Icon::Play,
+            t(lang, "preview_clip"),
+            Some(palette.good),
+        ),
+        (
+            ClipCommand::Edit,
+            Icon::Scissors,
+            t(lang, "edit_clip"),
+            Some(crate::theme::GOLD),
+        ),
         (
             ClipCommand::ShowInFolder,
             Icon::Folder,
             t(lang, "open_folder"),
+            never,
         ),
-        (ClipCommand::CopyPath, Icon::Text, t(lang, "copy_path")),
-        (ClipCommand::CopyFile, Icon::Copy, t(lang, "copy_file")),
+        (
+            ClipCommand::CopyPath,
+            Icon::Text,
+            t(lang, "copy_path"),
+            never,
+        ),
+        (
+            ClipCommand::CopyFile,
+            Icon::Copy,
+            t(lang, "copy_file"),
+            never,
+        ),
         (
             ClipCommand::ToggleFavorite,
-            Icon::Star,
+            Icon::Heart,
             t(
                 lang,
                 if favorite {
@@ -3915,10 +3996,16 @@ fn clip_menu_body(
                     "add_favorite"
                 },
             ),
+            Some(pink),
         ),
-        (ClipCommand::Delete, Icon::Trash, t(lang, "delete")),
+        (
+            ClipCommand::Delete,
+            Icon::Trash,
+            t(lang, "delete"),
+            Some(palette.danger),
+        ),
     ] {
-        if widgets::menu_row(ui, Some(icon), label, false).clicked() {
+        if widgets::menu_row_sized(ui, Some(icon), label, false, tint, 32.0).clicked() {
             chosen = Some(command);
             ui.close();
         }
@@ -3959,7 +4046,7 @@ impl Gallery {
     }
 }
 
-/// Short human description of the file, e.g. "MP4 video" or "PNG image".
+/// Short human description of the file, e.g. "MP4 (Video)" or "PNG (Image)".
 fn clip_kind(clip: &Clip, lang: Lang) -> String {
     let extension = clip
         .path
@@ -3968,14 +4055,14 @@ fn clip_kind(clip: &Clip, lang: Lang) -> String {
         .unwrap_or_default()
         .to_uppercase();
     let kind = if media::is_gallery_image(&clip.path) {
-        t(lang, "media_image")
+        t(lang, "kind_image")
     } else {
-        t(lang, "media_video")
+        t(lang, "kind_video")
     };
     if extension.is_empty() {
         kind.to_owned()
     } else {
-        format!("{extension} {kind}")
+        format!("{extension} ({kind})")
     }
 }
 

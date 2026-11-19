@@ -217,6 +217,7 @@ impl CutGutApp {
             crate::gallery::GroupBy::from_index(settings.gallery_group),
             crate::gallery::CardSize::from_index(settings.gallery_card),
         );
+        gallery.set_sort(settings.gallery_sort, settings.gallery_desc);
         let mut volume = Volume::default();
         volume.set_percent(settings.volume);
         let icon = crate::app_icon();
@@ -1196,9 +1197,15 @@ impl eframe::App for CutGutApp {
                         self.gallery.group_by().index(),
                         self.gallery.card_size().index(),
                     );
-                    if (group, card) != (self.settings.gallery_group, self.settings.gallery_card) {
+                    let (sort, descending) = self.gallery.sort_state();
+                    if (group, card) != (self.settings.gallery_group, self.settings.gallery_card)
+                        || (sort, descending)
+                            != (self.settings.gallery_sort, self.settings.gallery_desc)
+                    {
                         self.settings.gallery_group = group;
                         self.settings.gallery_card = card;
+                        self.settings.gallery_sort = sort;
+                        self.settings.gallery_desc = descending;
                         self.queue_settings_save();
                     }
                     if let Some(message) = self.gallery.take_notice() {

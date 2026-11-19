@@ -1068,6 +1068,28 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Size"
             }
         }
+        "duration_label" => {
+            if pl {
+                "Czas trwania"
+            } else {
+                "Duration"
+            }
+        }
+        "format_label" => "Format",
+        "kind_video" => {
+            if pl {
+                "Wideo"
+            } else {
+                "Video"
+            }
+        }
+        "kind_image" => {
+            if pl {
+                "Obraz"
+            } else {
+                "Image"
+            }
+        }
         "media_video" => {
             if pl {
                 "wideo"

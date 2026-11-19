@@ -108,6 +108,8 @@ pub struct Settings {
     /// Gallery grouping mode and thumbnail density (indexes into the enums).
     pub gallery_group: u8,
     pub gallery_card: u8,
+    pub gallery_sort: u8,
+    pub gallery_desc: bool,
     pub export: ExportSettings,
     /// Preview volume in percent (0–100), shared by the editor and the gallery.
     pub volume: f32,
@@ -134,6 +136,8 @@ impl Default for Settings {
             original_cleanup: OriginalCleanup::default(),
             gallery_group: 0,
             gallery_card: 1,
+            gallery_sort: 0,
+            gallery_desc: true,
             export: ExportSettings::default(),
             volume: 100.0,
         }
@@ -153,10 +157,16 @@ pub fn config_dir() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Self {
-        let mut settings = Settings::default();
         let Ok(text) = std::fs::read_to_string(config_dir().join("settings.ini")) else {
-            return settings;
+            return Settings::default();
         };
+        Settings::parse(&text)
+    }
+
+    /// Reads the ini format; kept separate from the file so tests can round-trip
+    /// the whole file through it.
+    fn parse(text: &str) -> Self {
+        let mut settings = Settings::default();
         let mut saw_version = false;
         for line in text.trim_start_matches('\u{feff}').lines() {
             let Some((key, value)) = line.split_once('=') else {
@@ -212,6 +222,10 @@ impl Settings {
                 "gallery_card" => {
                     settings.gallery_card = value.trim().parse().unwrap_or(1);
                 }
+                "gallery_sort" => {
+                    settings.gallery_sort = value.trim().parse().unwrap_or(0);
+                }
+                "gallery_desc" => settings.gallery_desc = parse_bool(value, true),
                 "original_cleanup" => {
                     settings.original_cleanup = match value.trim() {
                         "automatic" => OriginalCleanup::Automatic,
@@ -244,6 +258,18 @@ impl Settings {
 
     pub fn save(&self) {
         let dir = config_dir();
+        let text = self.encode();
+        if std::fs::create_dir_all(&dir).is_ok() {
+            if let Ok(mut pending) = tempfile::NamedTempFile::new_in(&dir) {
+                if pending.write_all(text.as_bytes()).is_ok() {
+                    let _ = pending.persist(dir.join("settings.ini"));
+                }
+            }
+        }
+    }
+
+    /// The settings file contents, so tests can check every key without disk.
+    fn encode(&self) -> String {
         let mut text = format!(
             "version={}\nlang={}\ndark_theme={}\noutput_dir={}\npause_overlay={}\ngallery_on_startup={}\ngallery_dir={}\ngallery_dirs={}\nvolume={:.0}\noriginal_cleanup={}\n",
             self.version,
@@ -257,15 +283,13 @@ impl Settings {
             self.volume.clamp(0.0, 100.0),
             self.original_cleanup.code(),
         );
+        text.push_str(&format!(
+            "gallery_group={}\ngallery_card={}\ngallery_sort={}\ngallery_desc={}\n",
+            self.gallery_group, self.gallery_card, self.gallery_sort, self.gallery_desc
+        ));
         text.push_str(&format!("background_theme={}\n", self.background_theme));
         text.push_str(&self.export.encode());
-        if std::fs::create_dir_all(&dir).is_ok() {
-            if let Ok(mut pending) = tempfile::NamedTempFile::new_in(&dir) {
-                if pending.write_all(text.as_bytes()).is_ok() {
-                    let _ = pending.persist(dir.join("settings.ini"));
-                }
-            }
-        }
+        text
     }
 }
 
@@ -294,6 +318,33 @@ mod tests {
         assert_eq!(settings.gallery_folders(), vec!["C:/a", "C:/b"]);
         settings.gallery_dirs = vec!["  ".to_owned()];
         assert_eq!(settings.gallery_folders(), vec!["C:/a"]);
+    }
+
+    #[test]
+    fn gallery_layout_and_sort_round_trip() {
+        let settings = Settings {
+            lang: Lang::En,
+            gallery_group: 2,
+            gallery_card: 0,
+            gallery_sort: 3,
+            gallery_desc: false,
+            ..Settings::default()
+        };
+        let title = settings.encode();
+        for key in [
+            "gallery_group=2",
+            "gallery_card=0",
+            "gallery_sort=3",
+            "gallery_desc=false",
+        ] {
+            assert!(title.contains(key), "missing {key}");
+        }
+        let restored = Settings::parse(&title);
+        assert_eq!(restored.gallery_group, 2);
+        assert_eq!(restored.gallery_card, 0);
+        assert_eq!(restored.gallery_sort, 3);
+        assert!(!restored.gallery_desc);
+        assert_eq!(restored.lang, Lang::En);
     }
 
     #[test]

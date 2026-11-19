@@ -123,6 +123,8 @@ fn action_color(icon: Icon, palette: Palette) -> Color32 {
         Icon::Trash | Icon::Close => return palette.danger,
         Icon::Play | Icon::Pause | Icon::Refresh | Icon::Check => return palette.good,
         Icon::Scissors | Icon::Folder | Icon::Pencil => return palette.accent,
+        Icon::Heart if palette.dark => return theme::PINK,
+        Icon::Heart => return theme::PINK_LIGHT,
         Icon::Camera => ((189, 172, 252), (90, 58, 151)),
         Icon::Upload | Icon::Gallery => ((139, 198, 255), (32, 91, 153)),
         _ => return palette.muted,
@@ -185,7 +187,31 @@ pub fn menu_hover(palette: Palette) -> Color32 {
 
 /// One row of a dropdown: optional icon, label and a check mark when selected.
 pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) -> Response {
+    menu_row_tinted(ui, icon, label, selected, None)
+}
+
+/// Same row, but the glyph and the label carry a colour of their own so that
+/// destructive or positive actions read at a glance.
+pub fn menu_row_tinted(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    selected: bool,
+    tint: Option<Color32>,
+) -> Response {
+    menu_row_sized(ui, icon, label, selected, tint, 30.0)
+}
+
+pub fn menu_row_sized(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    selected: bool,
+    tint: Option<Color32>,
+    height: f32,
+) -> Response {
     let palette = Palette::get(ui);
+    let text_color = tint.unwrap_or(palette.text);
     let galley =
         ui.painter()
             .layout_no_wrap(label.to_owned(), FontId::proportional(13.0), palette.text);
@@ -193,7 +219,7 @@ pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) ->
     let width = ui
         .available_width()
         .max(8.0 + icon_room + galley.size().x + 28.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| {
         WidgetInfo::selected(
             WidgetType::SelectableLabel,
@@ -221,10 +247,10 @@ pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) ->
             ui.painter(),
             icon,
             icon_rect,
-            if selected {
-                palette.accent
-            } else {
-                palette.muted
+            match (selected, tint) {
+                (true, _) => palette.accent,
+                (false, Some(tint)) => tint,
+                (false, None) => palette.muted,
             },
             1.45,
         );
@@ -233,7 +259,7 @@ pub fn menu_row(ui: &mut Ui, icon: Option<Icon>, label: &str, selected: bool) ->
     ui.painter().galley(
         pos2(x, rect.center().y - galley.size().y * 0.5),
         galley,
-        palette.text,
+        text_color,
     );
     if selected {
         let center = pos2(rect.right() - 15.0, rect.center().y);
@@ -1350,10 +1376,10 @@ pub fn favorite(
     } else {
         palette.muted
     };
-    let accent = if on_image {
-        theme::GOLD
+    let accent = if palette.dark {
+        theme::PINK
     } else {
-        palette.accent
+        theme::PINK_LIGHT
     };
     let heart = Rect::from_center_size(rect.center(), Vec2::splat(18.0 + pop + t));
     icons::heart(

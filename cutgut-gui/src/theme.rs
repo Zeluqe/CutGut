@@ -10,6 +10,10 @@ use std::{
 };
 
 pub const GOLD: Color32 = Color32::from_rgb(240, 194, 109);
+/// Favourite pink, used wherever a clip is starred.
+pub const PINK: Color32 = Color32::from_rgb(255, 122, 163);
+/// Softer pink that keeps the same hue readable on light themes.
+pub const PINK_LIGHT: Color32 = Color32::from_rgb(214, 69, 125);
 
 pub struct Reveal {
     previous: egui::TextureHandle,
