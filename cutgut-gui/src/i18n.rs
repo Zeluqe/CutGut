@@ -905,6 +905,84 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Largest clip"
             }
         }
+        "group_by" => {
+            if pl {
+                "Grupowanie"
+            } else {
+                "Group by"
+            }
+        }
+        "card_size" => {
+            if pl {
+                "Wielkość kafelków"
+            } else {
+                "Tile size"
+            }
+        }
+        "group_game" => {
+            if pl {
+                "Gra"
+            } else {
+                "Game"
+            }
+        }
+        "group_folder" => "Folder",
+        "group_type" => {
+            if pl {
+                "Typ pliku"
+            } else {
+                "File type"
+            }
+        }
+        "group_date" => {
+            if pl {
+                "Data nagrania"
+            } else {
+                "Recording date"
+            }
+        }
+        "group_none" => {
+            if pl {
+                "Bez grupowania"
+            } else {
+                "No grouping"
+            }
+        }
+        "card_small" => {
+            if pl {
+                "Małe"
+            } else {
+                "Small"
+            }
+        }
+        "card_medium" => {
+            if pl {
+                "Średnie"
+            } else {
+                "Medium"
+            }
+        }
+        "card_large" => {
+            if pl {
+                "Duże"
+            } else {
+                "Large"
+            }
+        }
+        "media_videos" => {
+            if pl {
+                "Nagrania"
+            } else {
+                "Videos"
+            }
+        }
+        "media_images" => {
+            if pl {
+                "Zdjęcia"
+            } else {
+                "Images"
+            }
+        }
         "clip_length" => {
             if pl {
                 "Długość"

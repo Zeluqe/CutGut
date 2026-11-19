@@ -38,7 +38,99 @@ enum Filter {
     Group(String),
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+/// How the gallery splits its clips into headed sections.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum GroupBy {
+    /// One section per game / category.
+    #[default]
+    Game,
+    /// One section per gallery folder (or per game folder inside a root).
+    Folder,
+    /// Videos and images.
+    FileType,
+    /// One section per recording day.
+    Date,
+    /// A single section with no heading.
+    None,
+}
+
+impl GroupBy {
+    pub const ALL: [Self; 5] = [
+        Self::Game,
+        Self::Folder,
+        Self::FileType,
+        Self::Date,
+        Self::None,
+    ];
+
+    pub fn from_index(index: u8) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::ALL.iter().position(|mode| *mode == self).unwrap_or(0) as u8
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Game => Icon::Gallery,
+            Self::Folder => Icon::Folder,
+            Self::FileType => Icon::Film,
+            Self::Date => Icon::Calendar,
+            Self::None => Icon::Sort,
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Game => t(lang, "group_game"),
+            Self::Folder => t(lang, "group_folder"),
+            Self::FileType => t(lang, "group_type"),
+            Self::Date => t(lang, "group_date"),
+            Self::None => t(lang, "group_none"),
+        }
+    }
+}
+
+/// Thumbnail density of the grid, kept small so a row still shows a few clips.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum CardSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl CardSize {
+    pub const ALL: [Self; 3] = [Self::Small, Self::Medium, Self::Large];
+
+    pub fn from_index(index: u8) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u8 {
+        Self::ALL.iter().position(|size| *size == self).unwrap_or(1) as u8
+    }
+
+    /// Target card width; the grid then fits as many columns as possible.
+    fn target_width(self) -> f32 {
+        match self {
+            Self::Small => 150.0,
+            Self::Medium => 204.0,
+            Self::Large => 268.0,
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Self::Small => t(lang, "card_small"),
+            Self::Medium => t(lang, "card_medium"),
+            Self::Large => t(lang, "card_large"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
 enum SortBy {
     #[default]
     Date,
@@ -158,6 +250,8 @@ pub struct Gallery {
     sort_by: SortBy,
     descending: bool,
     sort_dirty: bool,
+    group_by: GroupBy,
+    card_size: CardSize,
     library: Library,
     imported: Vec<Clip>,
     notice: Option<String>,
@@ -264,6 +358,8 @@ impl Gallery {
             filter: Filter::All,
             filter_before_group: Filter::All,
             sort_by: SortBy::Date,
+            group_by: GroupBy::default(),
+            card_size: CardSize::default(),
             descending: true,
             sort_dirty: true,
             library: Library::load(),
@@ -1026,6 +1122,7 @@ impl Gallery {
                             widgets::TOOLBAR_HEIGHT,
                         );
                         self.sort_menu(ui, lang);
+                        self.layout_menu(ui, lang);
                         self.reset_scroll |= widgets::search(
                             ui,
                             &mut self.search,
@@ -1213,7 +1310,8 @@ impl Gallery {
                 const HEADING_GAP: f32 = 4.0;
                 let gap = 5.0;
                 let available = ui.available_width();
-                let columns = (((available + gap) / (204.0 + gap)).floor() as usize).clamp(1, 8);
+                let target = self.card_size.target_width();
+                let columns = (((available + gap) / (target + gap)).floor() as usize).clamp(1, 8);
                 let card_width =
                     ((available - gap * (columns - 1) as f32) / columns as f32).floor();
                 let card_height = card_width * 9.0 / 16.0 + 21.0;
@@ -1222,8 +1320,14 @@ impl Gallery {
                 let mut top = 0.0;
                 for section in sections {
                     let rows = section.clips.len().div_ceil(columns);
-                    let heading_top = top + 7.0;
-                    let body = heading_top + HEADING + HEADING_GAP;
+                    // "No grouping" has no heading, so it starts right at the top.
+                    let heading = if section.name.is_empty() {
+                        0.0
+                    } else {
+                        HEADING
+                    };
+                    let heading_top = top + if heading > 0.0 { 7.0 } else { 2.0 };
+                    let body = heading_top + heading + HEADING_GAP;
                     let end = body + rows as f32 * row_height;
                     if let Some(highlight) = &self.highlight {
                         if let Some(index) = section
@@ -1236,7 +1340,7 @@ impl Gallery {
                         }
                     }
                     if viewport.min.y <= end && top <= viewport.max.y {
-                        if heading_top + HEADING >= viewport.min.y {
+                        if heading > 0.0 && heading_top + heading >= viewport.min.y {
                             let header = Rect::from_min_size(
                                 origin + egui::vec2(0.0, heading_top),
                                 egui::vec2(available, HEADING),
@@ -1257,7 +1361,7 @@ impl Gallery {
                             );
                             let mut row_ui = ui.new_child(
                                 egui::UiBuilder::new()
-                                    .id_salt((section.name, section.imported, row))
+                                    .id_salt((section.name.as_ref(), section.imported, row))
                                     .max_rect(rect)
                                     .layout(Layout::left_to_right(Align::Min)),
                             );
@@ -1541,7 +1645,8 @@ impl Gallery {
         let previous = (self.sort_by, self.descending);
         egui::Popup::menu(&button).show(|ui| {
             widgets::animate_menu(ui);
-            ui.set_min_width(196.0);
+            ui.set_min_width(186.0);
+            ui.set_max_width(206.0);
             ui.spacing_mut().item_spacing.y = 2.0;
             for sort in SortBy::ALL {
                 let selected = self.sort_by == sort;
@@ -1572,6 +1677,74 @@ impl Gallery {
         if previous != (self.sort_by, self.descending) {
             self.reset_scroll = true;
             self.sort_dirty = true;
+        }
+    }
+
+    /// Grouping mode and thumbnail density, kept out of the sort menu so both
+    /// stay short enough to scan in one glance.
+    fn layout_menu(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let button = widgets::icon_square(
+            ui,
+            Icon::Gallery,
+            if lang == Lang::Pl {
+                "Grupy i układ"
+            } else {
+                "Groups and layout"
+            },
+            widgets::TOOLBAR_HEIGHT,
+        );
+        let previous = (self.group_by, self.card_size);
+        egui::Popup::menu(&button).show(|ui| {
+            widgets::animate_menu(ui);
+            ui.set_min_width(186.0);
+            ui.set_max_width(212.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(
+                RichText::new(t(lang, "group_by"))
+                    .size(10.5)
+                    .color(Palette::get(ui).muted),
+            );
+            for mode in GroupBy::ALL {
+                let selected = self.group_by == mode;
+                if widgets::menu_row(ui, Some(mode.icon()), mode.label(lang), selected).clicked()
+                    && !selected
+                {
+                    self.group_by = mode;
+                    self.reset_scroll = true;
+                }
+            }
+            ui.separator();
+            ui.label(
+                RichText::new(t(lang, "card_size"))
+                    .size(10.5)
+                    .color(Palette::get(ui).muted),
+            );
+            for size in CardSize::ALL {
+                let selected = self.card_size == size;
+                if widgets::menu_row(ui, None, size.label(lang), selected).clicked() && !selected {
+                    self.card_size = size;
+                    self.reset_scroll = true;
+                }
+            }
+        });
+        if previous != (self.group_by, self.card_size) {
+            self.sort_dirty = true;
+        }
+    }
+
+    pub fn group_by(&self) -> GroupBy {
+        self.group_by
+    }
+
+    pub fn card_size(&self) -> CardSize {
+        self.card_size
+    }
+
+    pub fn set_layout(&mut self, group_by: GroupBy, card_size: CardSize) {
+        if self.group_by != group_by || self.card_size != card_size {
+            self.group_by = group_by;
+            self.card_size = card_size;
+            self.reset_scroll = true;
         }
     }
 
@@ -1620,43 +1793,102 @@ impl Gallery {
         }
     }
     fn sections(&self, lang: Lang) -> Vec<Section<'_>> {
+        use std::borrow::Cow;
         let query = self.search.trim().to_lowercase();
-        self.groups
-            .iter()
-            .map(|(name, clips)| (name.as_str(), clips.as_slice(), false))
-            .chain(std::iter::once((
-                t(lang, "imported"),
-                self.imported.as_slice(),
-                true,
-            )))
-            .filter_map(|(name, clips, imported)| {
-                let include_group = match &self.filter {
-                    Filter::All | Filter::Favorites | Filter::Output => true,
-                    Filter::Imported => imported,
-                    Filter::Group(active) => !imported && active == name,
-                };
-                if !include_group {
-                    return None;
-                }
-                let clips: Vec<_> = clips
+        let favorites_only = self.filter == Filter::Favorites;
+        let output_only = self.filter == Filter::Output;
+        let keep = |clip: &Clip, imported: bool| -> bool {
+            let allowed = match &self.filter {
+                Filter::All | Filter::Favorites | Filter::Output => true,
+                Filter::Imported => imported,
+                Filter::Group(active) => !imported && &clip.group == active,
+            };
+            allowed
+                && (!favorites_only || self.library.favorites.contains(&clip.path))
+                && (!output_only || self.output_paths.contains(&clip.path))
+                && (query.is_empty() || clip.name().to_lowercase().contains(&query))
+        };
+        // Game order first, so the default grouping keeps the scanner's order.
+        let mut entries: Vec<(bool, &Clip)> = Vec::new();
+        for (_, clips) in &self.groups {
+            entries.extend(
+                clips
                     .iter()
-                    .filter(|clip| {
-                        (self.filter != Filter::Favorites
-                            || self.library.favorites.contains(&clip.path))
-                            && (self.filter != Filter::Output
-                                || self.output_paths.contains(&clip.path))
-                            && (query.is_empty() || clip.name().to_lowercase().contains(&query))
-                    })
-                    .collect();
-                (!clips.is_empty()).then_some(Section {
-                    name: if name == OUTPUT_GROUP {
-                        t(lang, "cutgut_output")
+                    .filter(|clip| keep(clip, false))
+                    .map(|c| (false, c)),
+            );
+        }
+        entries.extend(
+            self.imported
+                .iter()
+                .filter(|clip| keep(clip, true))
+                .map(|c| (true, c)),
+        );
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        if self.group_by == GroupBy::None {
+            return vec![Section {
+                name: Cow::Borrowed(""),
+                clips: entries.into_iter().map(|(_, clip)| clip).collect(),
+                imported: false,
+                icon: None,
+            }];
+        }
+
+        // name, is-imported, heading icon, clips
+        let mut buckets: Vec<Bucket<'_, '_>> = Vec::new();
+        for (imported, clip) in entries {
+            let is_image = media::is_gallery_image(&clip.path);
+            let (name, is_imported, icon) = match self.group_by {
+                GroupBy::None => (Cow::Borrowed(""), false, None),
+                GroupBy::Game => {
+                    if imported {
+                        (Cow::Borrowed(t(lang, "imported")), true, None)
+                    } else if clip.group == OUTPUT_GROUP {
+                        (
+                            Cow::Borrowed(t(lang, "cutgut_output")),
+                            false,
+                            Some(Icon::Film),
+                        )
                     } else {
-                        name
-                    },
-                    clips,
+                        (Cow::Borrowed(clip.group.as_str()), false, None)
+                    }
+                }
+                GroupBy::Folder => (
+                    Cow::Owned(self.folder_label(clip, lang)),
                     imported,
-                })
+                    Some(if imported { Icon::Upload } else { Icon::Folder }),
+                ),
+                GroupBy::FileType => (
+                    Cow::Borrowed(if is_image {
+                        t(lang, "media_images")
+                    } else {
+                        t(lang, "media_videos")
+                    }),
+                    false,
+                    Some(if is_image { Icon::Image } else { Icon::Film }),
+                ),
+                GroupBy::Date => (Cow::Owned(date_label(clip)), false, Some(Icon::Calendar)),
+            };
+            match buckets.iter_mut().find(|(known, _, _, _)| *known == name) {
+                Some((_, _, _, clips)) => clips.push(clip),
+                None => buckets.push((name, is_imported, icon, vec![clip])),
+            }
+        }
+        // Dates read newest first, names alphabetically; games keep scan order.
+        match self.group_by {
+            GroupBy::Date => buckets.sort_by(|a, b| b.0.cmp(&a.0)),
+            GroupBy::Folder | GroupBy::FileType => buckets.sort_by(|a, b| a.0.cmp(&b.0)),
+            _ => {}
+        }
+        buckets
+            .into_iter()
+            .map(|(name, imported, icon, clips)| Section {
+                name,
+                clips,
+                imported,
+                icon,
             })
             .collect()
     }
@@ -3152,10 +3384,14 @@ impl Gallery {
     }
 }
 
+type Bucket<'a, 'b> = (std::borrow::Cow<'a, str>, bool, Option<Icon>, Vec<&'b Clip>);
+
 struct Section<'a> {
-    name: &'a str,
+    name: std::borrow::Cow<'a, str>,
     clips: Vec<&'a Clip>,
     imported: bool,
+    /// Generic heading icon; `None` means "use the game icon of `name`".
+    icon: Option<Icon>,
 }
 
 const OUTPUT_GROUP: &str = "\0output";
@@ -3595,24 +3831,70 @@ fn group_games(folders: Vec<(String, Vec<Clip>)>) -> Vec<(String, Vec<Clip>)> {
         .collect()
 }
 
+impl Gallery {
+    /// Section name for the "by folder" grouping: the game folder inside a root,
+    /// the root's own name for clips that sit directly in it.
+    fn folder_label(&self, clip: &Clip, lang: Lang) -> String {
+        if clip.group == OUTPUT_GROUP {
+            return t(lang, "cutgut_output").to_owned();
+        }
+        let mut roots: Vec<&str> = self.dirs.iter().map(String::as_str).collect();
+        if roots.is_empty() {
+            roots.push(self.dir.as_str());
+        }
+        for root in roots {
+            if let Ok(relative) = clip.path.strip_prefix(root) {
+                let mut parts = relative.components();
+                if let (Some(first), Some(_)) = (parts.next(), parts.next()) {
+                    return first.as_os_str().to_string_lossy().into_owned();
+                }
+                return Path::new(root)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| root.to_owned());
+            }
+        }
+        clip.path
+            .parent()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+}
+
+/// Recording day of a clip, used as a section name when grouping by date.
+fn date_label(clip: &Clip) -> String {
+    recording_datetime(clip)
+        .map(|date| date.format("%Y-%m-%d").to_string())
+        .or_else(|| {
+            chrono::Local
+                .timestamp_opt(clip.mtime as i64, 0)
+                .single()
+                .map(|date| date.format("%Y-%m-%d").to_string())
+        })
+        .unwrap_or_default()
+}
+
 fn section_heading(ui: &egui::Ui, section: &Section<'_>, rect: Rect, game_icons: &GameIcons) {
     let palette = Palette::get(ui);
     let painter = ui.painter();
-    let icon = Rect::from_center_size(
+    let icon_rect = Rect::from_center_size(
         egui::pos2(rect.left() + 12.0, rect.center().y),
         Vec2::splat(24.0),
     );
-    if section.imported {
-        icons::paint(painter, Icon::Upload, icon, palette.accent, 1.6);
-    } else {
-        game_icons.paint(painter, section.name, icon);
+    match section.icon {
+        Some(icon) => icons::paint(painter, icon, icon_rect, palette.accent, 1.6),
+        None if section.imported => {
+            icons::paint(painter, Icon::Upload, icon_rect, palette.accent, 1.6)
+        }
+        None => game_icons.paint(painter, section.name.as_ref(), icon_rect),
     }
     let text = painter.layout_no_wrap(
-        section.name.to_owned(),
+        section.name.to_string(),
         FontId::proportional(15.0),
         palette.text,
     );
-    let left = icon.right() + 5.0;
+    let left = icon_rect.right() + 5.0;
     let right = left + text.size().x;
     painter.galley(
         egui::pos2(left, rect.center().y - text.size().y * 0.5),

@@ -213,6 +213,10 @@ impl CutGutApp {
         let mut gallery = Gallery::new(settings.gallery_dir.clone(), ctx.clone());
         gallery.set_output_dir(&settings.output_dir);
         gallery.set_volume(settings.volume);
+        gallery.set_layout(
+            crate::gallery::GroupBy::from_index(settings.gallery_group),
+            crate::gallery::CardSize::from_index(settings.gallery_card),
+        );
         let mut volume = Volume::default();
         volume.set_percent(settings.volume);
         let icon = crate::app_icon();
@@ -1180,6 +1184,15 @@ impl eframe::App for CutGutApp {
                     );
                     if let Some(volume) = self.gallery.take_volume_change() {
                         self.save_volume(volume);
+                    }
+                    let (group, card) = (
+                        self.gallery.group_by().index(),
+                        self.gallery.card_size().index(),
+                    );
+                    if (group, card) != (self.settings.gallery_group, self.settings.gallery_card) {
+                        self.settings.gallery_group = group;
+                        self.settings.gallery_card = card;
+                        self.queue_settings_save();
                     }
                     if let Some(message) = self.gallery.take_notice() {
                         self.show_toast(message);
@@ -2590,6 +2603,7 @@ impl CutGutApp {
                                     .selected_text(selected)
                                     .show_ui(ui, |ui| {
                                         widgets::animate_menu(ui);
+                                        ui.set_max_width(316.0);
                                         if widgets::theme_row(ui, None, default, is_default)
                                             .clicked()
                                         {

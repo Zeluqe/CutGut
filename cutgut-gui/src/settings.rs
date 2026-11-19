@@ -105,6 +105,9 @@ pub struct Settings {
     /// Every folder the gallery shows. `gallery_dir` is always the first entry.
     pub gallery_dirs: Vec<String>,
     pub original_cleanup: OriginalCleanup,
+    /// Gallery grouping mode and thumbnail density (indexes into the enums).
+    pub gallery_group: u8,
+    pub gallery_card: u8,
     pub export: ExportSettings,
     /// Preview volume in percent (0–100), shared by the editor and the gallery.
     pub volume: f32,
@@ -129,6 +132,8 @@ impl Default for Settings {
                 .to_string_lossy()
                 .to_string()],
             original_cleanup: OriginalCleanup::default(),
+            gallery_group: 0,
+            gallery_card: 1,
             export: ExportSettings::default(),
             volume: 100.0,
         }
@@ -200,6 +205,12 @@ impl Settings {
                         .parse::<f32>()
                         .map(|volume| volume.clamp(0.0, 100.0))
                         .unwrap_or(100.0);
+                }
+                "gallery_group" => {
+                    settings.gallery_group = value.trim().parse().unwrap_or(0);
+                }
+                "gallery_card" => {
+                    settings.gallery_card = value.trim().parse().unwrap_or(1);
                 }
                 "original_cleanup" => {
                     settings.original_cleanup = match value.trim() {
