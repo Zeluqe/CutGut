@@ -548,3 +548,40 @@ mod usage_tests {
         assert_eq!(game.color, category_color("Game B"));
     }
 }
+
+#[test]
+fn grid_navigation_moves_by_row_within_a_section() {
+    use super::grid::{nav_target, NavKey};
+    // Two sections: 10 clips, then 3; four columns.
+    let sections = [(0, 10), (10, 13)];
+    let at = |index| nav_target(Some(index), &sections, 4, NavKey::Down);
+    assert_eq!(at(5), Some(9));
+    assert_eq!(at(8), Some(8), "already on the last row: Down stays");
+    assert_eq!(at(9), Some(9), "last row keeps its column and stays");
+    assert_eq!(at(12), Some(12), "short last section has no row below");
+    assert_eq!(nav_target(Some(5), &sections, 4, NavKey::Up), Some(1));
+    assert_eq!(nav_target(Some(1), &sections, 4, NavKey::Up), Some(1));
+}
+
+#[test]
+fn grid_navigation_steps_across_sections_and_seeds_from_nothing() {
+    use super::grid::{nav_target, NavKey};
+    let sections = [(0, 10), (10, 13)];
+    assert_eq!(nav_target(Some(9), &sections, 4, NavKey::Right), Some(10));
+    assert_eq!(nav_target(Some(10), &sections, 4, NavKey::Left), Some(9));
+    assert_eq!(nav_target(Some(0), &sections, 4, NavKey::Left), Some(0));
+    assert_eq!(nav_target(Some(12), &sections, 4, NavKey::Right), Some(12));
+    assert_eq!(nav_target(Some(7), &sections, 4, NavKey::Home), Some(0));
+    assert_eq!(nav_target(Some(7), &sections, 4, NavKey::End), Some(9));
+    assert_eq!(nav_target(Some(11), &sections, 4, NavKey::Home), Some(10));
+    assert_eq!(nav_target(Some(11), &sections, 4, NavKey::End), Some(12));
+    // Nothing focused yet: the first key press seeds an edge clip.
+    assert_eq!(nav_target(None, &sections, 4, NavKey::Right), Some(0));
+    assert_eq!(nav_target(None, &sections, 4, NavKey::Down), Some(0));
+    assert_eq!(nav_target(None, &sections, 4, NavKey::Home), Some(0));
+    assert_eq!(nav_target(None, &sections, 4, NavKey::Left), Some(12));
+    assert_eq!(nav_target(None, &sections, 4, NavKey::Up), Some(12));
+    assert_eq!(nav_target(None, &sections, 4, NavKey::End), Some(12));
+    assert_eq!(nav_target(None, &[], 4, NavKey::Right), None);
+    assert_eq!(nav_target(Some(0), &[(0, 1)], 4, NavKey::Down), Some(0));
+}

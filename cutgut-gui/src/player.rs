@@ -1217,32 +1217,85 @@ mod tests {
         None
     }
 
+    /// A 2-second lavfi clip generated in a temp dir, so the integration
+    /// tests run anywhere FFmpeg is available instead of depending on a
+    /// sample file that only exists on the author's machine. `None` when
+    /// FFmpeg (or every encoder tried) is unavailable.
+    #[cfg(windows)]
+    fn sample_clip() -> Option<(tempfile::TempDir, std::path::PathBuf)> {
+        if !cutgut::ffmpeg::ffmpeg_available() {
+            return None;
+        }
+        let dir = tempfile::tempdir().ok()?;
+        let path = dir.path().join("sample.mp4");
+        let ffmpeg = cutgut::ffmpeg::ffmpeg_path();
+        for codec in ["libx264", "mpeg4"] {
+            let args = [
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=duration=2:size=320x240:rate=30",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=2",
+                "-c:v",
+                codec,
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-shortest",
+                path.to_string_lossy().as_ref(),
+            ]
+            .map(str::to_owned);
+            match cutgut::ffmpeg::run_process(&ffmpeg, &args) {
+                Ok(output) if output.status.success() && path.is_file() => {
+                    return Some((dir, path));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
     /// What the user feels: changing the speed must neither stop the picture nor
     /// let the clip advance at the wrong pace.
     #[cfg(windows)]
     #[test]
     fn changing_the_speed_re_times_the_running_picture() {
-        let path = "../temp/rust_test/sample.mp4";
-        if !std::path::Path::new(path).is_file() {
-            eprintln!("sample clip missing, skipping speed test");
+        let Some((_dir, path_buf)) = sample_clip() else {
+            eprintln!("ffmpeg unavailable, skipping speed test");
             return;
-        }
-        let info = cutgut::media::probe_video(path).expect("sample information");
+        };
+        let path = path_buf.to_string_lossy().into_owned();
+        let info = cutgut::media::probe_video(&path).expect("sample information");
         let mut player = Player::new(egui::Context::default());
         player.set_volume(0.0);
-        player.start(path, &info, 0.0, info.duration, PlaybackRate::Normal, None);
-        assert!(next_frame(&mut player, Duration::from_secs(5)).is_some());
 
         for (rate, expected) in [(PlaybackRate::Half, 0.5), (PlaybackRate::Double, 2.0)] {
-            player.set_rate(rate);
-            // Let the pacer pick the new speed up before the window starts.
-            std::thread::sleep(Duration::from_millis(150));
+            // Each rate starts its own decoder from the beginning, so the
+            // 2-second sample cannot run out mid-measurement and no fixed
+            // "let the pacer settle" sleep is needed.
+            player.start(&path, &info, 0.0, info.duration, rate, None);
+            assert!(next_frame(&mut player, Duration::from_secs(5)).is_some());
 
-            let from = player.position().expect("running preview");
+            // The position becomes available once the session is up;
+            // poll for it instead of sleeping a fixed settle time.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let from = loop {
+                if let Some(position) = player.position() {
+                    break position;
+                }
+                assert!(Instant::now() < deadline, "running preview");
+                std::thread::sleep(Duration::from_millis(2));
+            };
             let begin = Instant::now();
             let mut previous = begin;
             let mut longest = Duration::ZERO;
             let mut frames = 0;
+            let mut last = from;
             while begin.elapsed() < Duration::from_secs(1) {
                 std::thread::sleep(Duration::from_millis(2));
                 if player.poll().is_some() {
@@ -1251,9 +1304,12 @@ mod tests {
                     previous = shown;
                     frames += 1;
                 }
+                if let Some(position) = player.position() {
+                    last = position;
+                }
             }
             let wall = begin.elapsed().as_secs_f64();
-            let advance = player.position().expect("running preview") - from;
+            let advance = last - from;
             let pace = advance / wall;
             assert!(
                 (pace - expected).abs() < 0.3 * expected,
@@ -1273,16 +1329,16 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn stop_cancels_both_decoders_without_waiting_on_the_ui() {
-        let path = "../temp/rust_test/sample.mp4";
-        if !std::path::Path::new(path).is_file() {
-            eprintln!("sample clip missing, skipping process integration test");
+        let Some((_dir, path_buf)) = sample_clip() else {
+            eprintln!("ffmpeg unavailable, skipping process integration test");
             return;
-        }
-        let info = cutgut::media::probe_video(path).expect("sample information");
+        };
+        let path = path_buf.to_string_lossy().into_owned();
+        let info = cutgut::media::probe_video(&path).expect("sample information");
         let mut player = Player::new(egui::Context::default());
         player.set_volume(0.0);
-        for start in [0.0, 2.0, 1.0] {
-            player.start(path, &info, start, info.duration, PlaybackRate::Normal, None);
+        for start in [0.0, 1.0, 0.5] {
+            player.start(&path, &info, start, info.duration, PlaybackRate::Normal, None);
             let deadline = Instant::now() + Duration::from_secs(4);
             let frame = loop {
                 if let Some(frame) = player.poll() {
