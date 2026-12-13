@@ -143,6 +143,31 @@ pub(crate) fn wait_pid_from_args(args: &[String]) -> Option<u32> {
     None
 }
 
+/// `args` with every `--wait-for-pid` hand-off removed (both the separate
+/// and `=` forms, value included), preserving position 0 and the order of
+/// everything else.
+///
+/// The replacement build is spawned with the flag prepended to the
+/// original command line, but positional argv parsing downstream (the
+/// "open with" video at index 1, the `--screenshot` layout) must see the
+/// argv the user actually launched — otherwise the flag itself is taken
+/// for a file path and the real video argument is missed. `update.rs`
+/// has a twin of this filter for building the respawn command line; keep
+/// the two spellings in sync.
+pub(crate) fn strip_wait_for_pid(args: &[String]) -> Vec<String> {
+    let with_value = format!("{WAIT_FOR_PID_FLAG}=");
+    let mut cleaned = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == WAIT_FOR_PID_FLAG {
+            let _ = iter.next();
+        } else if !arg.starts_with(&with_value) {
+            cleaned.push(arg.clone());
+        }
+    }
+    cleaned
+}
+
 /// Block until `pid` exits (bounded), so a freshly spawned replacement
 /// build takes the single-instance mutex only after the old instance has
 /// released it by exiting. Waiting *before* [`acquire`] matters: acquiring
@@ -290,5 +315,49 @@ mod tests {
             ]),
             None
         );
+    }
+
+    #[test]
+    fn strip_wait_for_pid_restores_the_original_argv_positions() {
+        let exe = "CutGut.exe".to_string();
+        // "Open with" a video, restarted by the updater: the video must be
+        // back at index 1, where the app's positional parsing looks for it.
+        let restarted = vec![
+            exe.clone(),
+            WAIT_FOR_PID_FLAG.to_string(),
+            "4242".to_string(),
+            "clip.mp4".to_string(),
+        ];
+        assert_eq!(
+            strip_wait_for_pid(&restarted),
+            vec![exe.clone(), "clip.mp4".to_string()]
+        );
+        // The joined form drops as a single token.
+        let joined = vec![exe.clone(), format!("{WAIT_FOR_PID_FLAG}=4242"), "clip.mp4".to_string()];
+        assert_eq!(strip_wait_for_pid(&joined), vec![exe.clone(), "clip.mp4".to_string()]);
+        // The --screenshot layout (out at 2, subject at 3) survives intact.
+        let shot = vec![
+            exe.clone(),
+            WAIT_FOR_PID_FLAG.to_string(),
+            "4242".to_string(),
+            "--screenshot".to_string(),
+            "out.png".to_string(),
+            "clip.mp4".to_string(),
+        ];
+        assert_eq!(
+            strip_wait_for_pid(&shot),
+            vec![
+                exe.clone(),
+                "--screenshot".to_string(),
+                "out.png".to_string(),
+                "clip.mp4".to_string()
+            ]
+        );
+        // A plain restart leaves only the program name; untouched argv is
+        // returned unchanged.
+        let plain = vec![exe.clone(), WAIT_FOR_PID_FLAG.to_string(), "4242".to_string()];
+        assert_eq!(strip_wait_for_pid(&plain), vec![exe.clone()]);
+        let untouched = vec![exe.clone(), "--screenshot".to_string(), "out.png".to_string()];
+        assert_eq!(strip_wait_for_pid(&untouched), untouched);
     }
 }
