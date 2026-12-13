@@ -566,6 +566,9 @@ impl Gallery {
                 let _ = self.duration_requests.send(clip);
             }
         }
+        for key in &visible_textures {
+            self.touch_texture(key);
+        }
         self.trim_textures(&visible_textures);
 
         let offset = scroll_output.state.offset.y;

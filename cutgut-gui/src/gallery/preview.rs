@@ -276,6 +276,7 @@ impl Gallery {
                     // The fitted picture, used to place the navigation arrows inside
                     // the black bars beside it.
                     let mut picture_rect: Option<Rect> = None;
+                    self.touch_texture(&key);
                     let texture = self
                         .preview_tex
                         .as_ref()
