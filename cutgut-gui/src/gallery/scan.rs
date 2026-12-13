@@ -276,6 +276,27 @@ pub(super) fn chip_insertion_index(rects: &[(String, Rect)], center: Pos2, dragg
     others.len()
 }
 
+pub(super) fn group_games(folders: Vec<(String, Vec<Clip>)>) -> Vec<(String, Vec<Clip>)> {
+    let mut groups: BTreeMap<String, Vec<Clip>> = BTreeMap::new();
+    for (folder, clips) in folders {
+        let name = game_icons::game_name(&folder);
+        let game = groups.entry(name.to_owned()).or_default();
+        game.extend(clips.into_iter().map(|mut clip| {
+            if clip.group != name {
+                clip.group = name.to_owned();
+            }
+            clip
+        }));
+    }
+    for clips in groups.values_mut() {
+        clips.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
+    }
+    let unknown_exports = groups.remove(OUTPUT_GROUP);
+    groups
+        .into_iter()
+        .chain(unknown_exports.map(|clips| (OUTPUT_GROUP.to_owned(), clips)))
+        .collect()
+}
 #[cfg(test)]
 mod category_order_tests {
     use super::chip_insertion_index;
@@ -302,26 +323,4 @@ mod category_order_tests {
         // A is index 1.
         assert_eq!(chip_insertion_index(&rects, Pos2::new(80.0, 10.0), "B"), 1);
     }
-}
-
-pub(super) fn group_games(folders: Vec<(String, Vec<Clip>)>) -> Vec<(String, Vec<Clip>)> {
-    let mut groups: BTreeMap<String, Vec<Clip>> = BTreeMap::new();
-    for (folder, clips) in folders {
-        let name = game_icons::game_name(&folder);
-        let game = groups.entry(name.to_owned()).or_default();
-        game.extend(clips.into_iter().map(|mut clip| {
-            if clip.group != name {
-                clip.group = name.to_owned();
-            }
-            clip
-        }));
-    }
-    for clips in groups.values_mut() {
-        clips.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
-    }
-    let unknown_exports = groups.remove(OUTPUT_GROUP);
-    groups
-        .into_iter()
-        .chain(unknown_exports.map(|clips| (OUTPUT_GROUP.to_owned(), clips)))
-        .collect()
 }

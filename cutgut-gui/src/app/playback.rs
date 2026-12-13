@@ -58,7 +58,7 @@ impl CutGutApp {
     /// picture loads first, then the right one". Stepping therefore asks the
     /// still decoder straight away and leaves the current picture up until it
     /// lands, exactly like the gallery preview does.
-    pub(super) fn request_exact_frame(&mut self) {
+    fn request_exact_frame(&mut self) {
         let Some(video) = &self.video else { return };
         let last_frame = (video.info.duration - 1.0 / video.info.fps.max(1.0)).max(0.0);
         let time = self.position.min(last_frame).max(0.0);

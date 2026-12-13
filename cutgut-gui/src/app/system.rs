@@ -415,7 +415,7 @@ impl CutGutApp {
     /// Moves a finished download forward: both an installer and a portable
     /// build replace this copy and restart it. If that is not possible the
     /// downloaded file is revealed in its folder instead.
-    pub(super) fn poll_update_download(&mut self) {
+    fn poll_update_download(&mut self) {
         let Some(job) = self.update_download.as_ref() else {
             return;
         };
@@ -515,7 +515,7 @@ impl CutGutApp {
         }
     }
 
-    pub(super) fn tray_labels(&self) -> [String; 4] {
+    fn tray_labels(&self) -> [String; 4] {
         [
             t(self.lang, "tray_open").to_string(),
             t(self.lang, "tray_save_clip").to_string(),
