@@ -69,6 +69,8 @@ fn instance_names() -> (Vec<u16>, Vec<u16>, String) {
 fn find_main_window() -> Option<HWND> {
     let class_name = wide("Window Class");
     let title = wide("CutGut");
+    // SAFETY: both name buffers are NUL-terminated (wide()) and live for
+    // the call; a missing window yields None via the checked Result.
     unsafe {
         FindWindowW(
             PCWSTR(class_name.as_ptr()),
@@ -82,6 +84,10 @@ fn find_main_window() -> Option<HWND> {
 /// event (an older build): restore and foreground its window directly.
 fn activate_window() {
     if let Some(hwnd) = find_main_window() {
+        // SAFETY: `hwnd` came from FindWindowW above; if the older window
+        // died in between, both calls simply fail on the stale handle.
+        // The BOOL results are best-effort here by design — the caller's
+        // own log line already records that this fallback was reached.
         unsafe {
             let _ = ShowWindow(hwnd, SW_RESTORE);
             let _ = SetForegroundWindow(hwnd);
@@ -95,12 +101,20 @@ fn activate_window() {
 fn signal_existing(event_name: &[u16]) {
     for _ in 0..50 {
         unsafe {
+            // SAFETY: `event_name` is the caller's NUL-terminated name
+            // buffer, alive for the call; the opened handle is closed
+            // exactly once below, after the (checked) SetEvent attempt.
             if let Ok(event) = OpenEventW(
                 EVENT_MODIFY_STATE,
                 false,
                 PCWSTR(event_name.as_ptr()),
             ) {
-                let _ = SetEvent(event);
+                if SetEvent(event).is_err() {
+                    crate::log::write(
+                        "single-instance",
+                        "SetEvent on the running instance failed; retrying",
+                    );
+                }
                 let _ = CloseHandle(event);
                 crate::log::write(
                     "single-instance",
@@ -214,6 +228,13 @@ pub(crate) fn wait_for_pid(pid: u32) {
 
 pub(crate) fn acquire() -> Acquire {
     let (mutex_name, event_name, suffix) = instance_names();
+    // SAFETY: name buffers are NUL-terminated (wide()) and live for the
+    // whole block. CreateMutexW distinguishes created-vs-opened via
+    // GetLastError == ERROR_ALREADY_EXISTS; every path below either closes
+    // its handle exactly once (AlreadyRunning / older-window bow-out) or
+    // moves it into InstanceGuard for the process lifetime (First). A
+    // failed CreateEventW stores a null handle, which spawn_listener
+    // treats as "no listener" — fail-open by design.
     unsafe {
         match CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) {
             Ok(mutex) if GetLastError() == ERROR_ALREADY_EXISTS => {
@@ -272,6 +293,11 @@ pub(crate) fn spawn_listener(tx: Sender<TrayEvent>, ctx: egui::Context) {
         return;
     }
     std::thread::spawn(move || {
+        // SAFETY: `raw` is the activation event handle created in
+        // `acquire` and kept open for the process lifetime by
+        // InstanceGuard, so waiting/resetting it here cannot dangle while
+        // the app runs. The event is manual-reset; ResetEvent below
+        // consumes each signal before handling.
         let event = HANDLE(raw as *mut std::ffi::c_void);
         loop {
             let signaled =
@@ -282,7 +308,13 @@ pub(crate) fn spawn_listener(tx: Sender<TrayEvent>, ctx: egui::Context) {
             }
             // Consume the signal first so a launch landing while we
             // handle this one is not lost.
-            let _ = unsafe { ResetEvent(event) };
+            if unsafe { ResetEvent(event) }.is_err() {
+                crate::log::write(
+                    "single-instance",
+                    "ResetEvent failed; activation signal may repeat",
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
             if tx.send(TrayEvent::Open).is_err() {
                 break;
             }

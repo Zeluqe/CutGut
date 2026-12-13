@@ -546,7 +546,13 @@ impl CutGutApp {
                         self.tray_menu_labels = Some(labels);
                         self.tray = Some(tray);
                     }
-                    Err(_) => self.tray_failed = true,
+                    Err(error) => {
+                        crate::log::write(
+                            "app",
+                            format!("tray icon creation failed: {error}"),
+                        );
+                        self.tray_failed = true;
+                    }
                 }
             }
             if let Some(tray) = &self.tray {

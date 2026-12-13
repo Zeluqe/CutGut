@@ -58,6 +58,9 @@ struct TrayState {
     /// Explorer restart (TaskbarCreated broadcast) from the window proc.
     tip: Mutex<String>,
     icon: HICON,
+    /// True only for the ExtractIconExW icon (see load_app_icon); the
+    /// shared LoadIconW fallback must not be DestroyIcon'd.
+    icon_owned: bool,
 }
 
 pub struct TrayIcon {
@@ -68,6 +71,12 @@ pub struct TrayIcon {
 }
 
 static CLASS_ONCE: Once = Once::new();
+/// Registered Explorer broadcast ("TaskbarCreated"). Written once inside
+/// `ensure_class`'s Once — always before the tray window is created — and
+/// read only from `wnd_proc` on the window-creating (GUI) thread after
+/// that, so the plain static is never raced in practice. A failed
+/// registration leaves 0, which the `msg != 0` guard in `wnd_proc`
+/// neutralizes (the icon then just is not re-added after Explorer restarts).
 static mut TASKBAR_CREATED: u32 = 0;
 
 fn ensure_class() -> Result<(), String> {
@@ -88,10 +97,16 @@ fn ensure_class() -> Result<(), String> {
             lpszClassName: PCWSTR(class_name.as_ptr()),
             hIconSm: HICON::default(),
         };
+        // SAFETY: `wc` is fully initialized above with cbSize set to
+        // size_of::<WNDCLASSEXW>() as the API requires, and `class_name`
+        // (NUL-terminated) lives for the call; the return is checked.
         if unsafe { RegisterClassExW(&wc) } == 0 {
             result = Err("RegisterClassExW failed".to_string());
         }
         let created = wide("TaskbarCreated");
+        // SAFETY: `created` is NUL-terminated and lives for the call. A 0
+        // return (registration failure) is benign: see the guard noted on
+        // the TASKBAR_CREATED declaration.
         unsafe {
             TASKBAR_CREATED = RegisterWindowMessageW(PCWSTR(created.as_ptr()));
         }
@@ -103,20 +118,29 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn load_app_icon() -> HICON {
+/// The returned bool marks ownership: icons from `ExtractIconExW` are ours
+/// to `DestroyIcon`; the `LoadIconW` fallback is a shared system icon that
+/// must never be destroyed.
+fn load_app_icon() -> (HICON, bool) {
     // The exe embeds cutgut.ico (see assets/cutgut.rc), so its first icon is
     // the app icon; fall back to the generic application icon otherwise.
     if let Ok(exe) = std::env::current_exe() {
         let path = wide(&exe.to_string_lossy());
         let mut large = HICON::default();
+        // SAFETY: `path` is NUL-terminated and lives for the call; `large`
+        // is a valid out-param. A positive count with a valid handle means
+        // ownership of that icon passed to us.
         let count = unsafe {
             ExtractIconExW(PCWSTR(path.as_ptr()), 0, Some(&mut large), None, 1)
         };
         if count > 0 && !large.is_invalid() {
-            return large;
+            return (large, true);
         }
     }
-    unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default()
+    // SAFETY: IDI_APPLICATION is a system icon identifier, not a buffer;
+    // failure falls back to a null (invalid) handle, which callers check.
+    let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
+    (icon, false)
 }
 
 fn build_data(
@@ -124,6 +148,9 @@ fn build_data(
     icon: HICON,
     tip: &str,
 ) -> NOTIFYICONDATAW {
+    // SAFETY: NOTIFYICONDATAW is a plain-old-data struct (handles, ints,
+    // fixed arrays) for which the all-zeroes pattern is valid; cbSize is
+    // set immediately below as the API requires.
     let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
     data.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     data.hWnd = hwnd;
@@ -141,6 +168,7 @@ fn build_data(
 impl TrayIcon {
     pub fn new(tx: Sender<TrayEvent>, ctx: egui::Context) -> Result<Self, String> {
         ensure_class()?;
+        let icon = load_app_icon();
         let state = Box::new(TrayState {
             tx,
             ctx,
@@ -151,13 +179,17 @@ impl TrayIcon {
                 "Zamknij CutGut".to_string(),
             ]),
             tip: Mutex::new(String::new()),
-            icon: load_app_icon(),
+            icon: icon.0,
+            icon_owned: icon.1,
         });
         let class_name = wide("CutGutTrayWindow");
         let title = wide("CutGut");
         let instance = unsafe { GetModuleHandleW(PCWSTR::null()) }
             .map(|h| HINSTANCE(h.0))
             .unwrap_or_default();
+        // SAFETY: class/title buffers are NUL-terminated (wide()) and live
+        // for the call; HWND_MESSAGE gives the window no on-screen
+        // presence. Failure is mapped to Err below.
         let hwnd = unsafe {
             CreateWindowExW(
                 Default::default(),
@@ -175,6 +207,12 @@ impl TrayIcon {
             )
         }
         .map_err(|e| format!("tray window: {e}"))?;
+        // SAFETY: the Box<TrayState> is moved into `self.state` below and
+        // outlives the window: TrayIcon::drop destroys the window before
+        // any field drops, and DestroyWindow discards queued messages, so
+        // `state_of` can never dereference a freed state. The userdata
+        // write itself is on the creating thread, before any message can
+        // be dispatched to the window.
         unsafe {
             SetWindowLongPtrW(
                 hwnd,
@@ -202,6 +240,9 @@ impl TrayIcon {
             *slot = tip.to_string();
         }
         let data = build_data(self.hwnd, self.state.icon, &self.tip);
+        // SAFETY: `data` is a fully initialized NOTIFYICONDATAW (cbSize
+        // preset in build_data) passed by pointer for the call; the BOOL
+        // result is checked into `visible`.
         let ok = unsafe { Shell_NotifyIconW(NIM_ADD, std::ptr::addr_of!(data)) };
         self.visible = ok.as_bool();
     }
@@ -215,8 +256,12 @@ impl TrayIcon {
             *slot = tip.to_string();
         }
         let data = build_data(self.hwnd, self.state.icon, &self.tip);
-        unsafe {
-            Shell_NotifyIconW(NIM_MODIFY, std::ptr::addr_of!(data));
+        // SAFETY: same initialized NOTIFYICONDATAW contract as show();
+        // the BOOL is checked and a failure logged (the shell keeps the
+        // old tooltip; the next set_tip retries with fresh text).
+        let modified = unsafe { Shell_NotifyIconW(NIM_MODIFY, std::ptr::addr_of!(data)) };
+        if !modified.as_bool() {
+            crate::log::write("tray", "Shell_NotifyIconW(NIM_MODIFY) failed");
         }
     }
 
@@ -225,8 +270,12 @@ impl TrayIcon {
             return;
         }
         let data = build_data(self.hwnd, self.state.icon, &self.tip);
-        unsafe {
-            Shell_NotifyIconW(NIM_DELETE, std::ptr::addr_of!(data));
+        // SAFETY: same NOTIFYICONDATAW contract as show(). A failed delete
+        // is logged; `visible` clears regardless so state stays consistent
+        // (a ghost icon is removed by Explorer on its own schedule).
+        let deleted = unsafe { Shell_NotifyIconW(NIM_DELETE, std::ptr::addr_of!(data)) };
+        if !deleted.as_bool() {
+            crate::log::write("tray", "Shell_NotifyIconW(NIM_DELETE) failed");
         }
         self.visible = false;
     }
@@ -235,9 +284,14 @@ impl TrayIcon {
 impl Drop for TrayIcon {
     fn drop(&mut self) {
         self.hide();
+        // SAFETY: cleanup path — exactly-once teardown. DestroyWindow runs
+        // before the Box<TrayState> field drops (and discards queued
+        // messages), so wnd_proc can never touch freed state afterwards.
+        // The icon is destroyed only when ExtractIconExW gave us ownership
+        // (see load_app_icon); the shared system icon must not be.
         unsafe {
             let _ = DestroyWindow(self.hwnd);
-            if !self.state.icon.is_invalid() {
+            if self.state.icon_owned && !self.state.icon.is_invalid() {
                 let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(self.state.icon);
             }
         }
@@ -245,10 +299,16 @@ impl Drop for TrayIcon {
 }
 
 fn state_of(hwnd: windows::Win32::Foundation::HWND) -> Option<&'static TrayState> {
+    // SAFETY: the pointer is the Box<TrayState> address stored by
+    // TrayIcon::new before the window was created; the null check covers
+    // windows that never got one, and the Box outlives the window (see
+    // the SetWindowLongPtrW note in TrayIcon::new / Drop).
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const TrayState;
     if ptr.is_null() {
         None
     } else {
+        // SAFETY: see above — the stored pointer is valid and uniquely
+        // owned by TrayIcon.state for the window's lifetime.
         Some(unsafe { &*ptr })
     }
 }
@@ -263,6 +323,14 @@ fn default_labels() -> [String; 4] {
 }
 
 fn show_menu(hwnd: windows::Win32::Foundation::HWND, state: &TrayState) {
+    // SAFETY: the popup menu is created here and destroyed exactly once on
+    // every path below (the early return is only when creation itself
+    // failed). Each AppendMenuW label buffer (wide()) lives for its call.
+    // GetCursorPos/SetForegroundWindow/AppendMenuW results are
+    // best-effort by design (a missing item or point degrades the menu,
+    // never crashes); TrackPopupMenu's return is consumed below per the
+    // TPM_RETURNCMD note. state.tx.send failure only means the app is
+    // shutting down.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return;
@@ -315,11 +383,18 @@ fn show_menu(hwnd: windows::Win32::Foundation::HWND, state: &TrayState) {
 pub fn wake_main_window() {
     let class_name = wide("Window Class");
     let title = wide("CutGut");
+    // SAFETY: name buffers are NUL-terminated and live for the call; the
+    // found HWND is only posted to (best-effort repaint wake — a failed
+    // post just delays the next natural repaint).
     if let Ok(main) = unsafe { FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR(title.as_ptr())) } {
         let _ = unsafe { PostMessageW(Some(main), WM_PAINT, WPARAM(0), LPARAM(0)) };
     }
 }
 
+/// SAFETY: plain OS callback, dispatched on the GUI thread that created
+/// the window. `state_of` validity is covered there; TASKBAR_CREATED is
+/// covered at its declaration. Anything not handled falls through to
+/// DefWindowProcW.
 unsafe extern "system" fn wnd_proc(
     hwnd: windows::Win32::Foundation::HWND,
     msg: u32,
@@ -346,8 +421,15 @@ unsafe extern "system" fn wnd_proc(
         if let Some(state) = state_of(hwnd) {
             let tip = state.tip.lock().map(|tip| tip.clone()).unwrap_or_default();
             let data = build_data(hwnd, state.icon, &tip);
-            unsafe {
-                Shell_NotifyIconW(NIM_ADD, std::ptr::addr_of!(data));
+            // SAFETY: same NOTIFYICONDATAW contract as TrayIcon::show; the
+            // BOOL is checked — a failed re-add after an Explorer restart
+            // leaves no icon (logged), rather than pretending otherwise.
+            let added = unsafe { Shell_NotifyIconW(NIM_ADD, std::ptr::addr_of!(data)) };
+            if !added.as_bool() {
+                crate::log::write(
+                    "tray",
+                    "Shell_NotifyIconW(NIM_ADD) failed after Explorer restart",
+                );
             }
         }
         return LRESULT(0);
