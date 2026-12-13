@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chrono::TimeZone;
 use cutgut::ffmpeg;
@@ -257,6 +257,14 @@ type GameCache = BTreeMap<PathBuf, (u64, u64, Option<String>)>;
 /// frame or two, which is why the budget can be this small.
 const TEXTURE_BUDGET: usize = 200;
 
+/// While duration results are still arriving, rewrite the whole cache at
+/// most this often instead of serializing it again for every frame batch.
+const DURATION_CACHE_MIN_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Quiet period after the last duration change before a settled cache is
+/// worth rewriting.
+const DURATION_CACHE_SETTLE: Duration = Duration::from_millis(250);
+
 /// How long the clip slide-in animation lasts.
 const SLIDE_TIME: f32 = 0.26;
 
@@ -344,6 +352,9 @@ pub struct Gallery {
     duration_cache: DurationCache,
     duration_cache_file: PathBuf,
     duration_cache_dirty: bool,
+    duration_cache_dirty_since: Option<Instant>,
+    duration_cache_changed_at: Option<Instant>,
+    duration_cache_persisted_at: Option<Instant>,
     scanned: bool,
     scan: Option<Receiver<ScanUpdate>>,
     /// Set when a scan is superseded (folder change, refresh, window closing) so
@@ -568,6 +579,9 @@ impl Gallery {
             duration_cache,
             duration_cache_file,
             duration_cache_dirty: false,
+            duration_cache_dirty_since: None,
+            duration_cache_changed_at: None,
+            duration_cache_persisted_at: None,
             scanned: false,
             scan: None,
             scan_cancel: Arc::new(AtomicBool::new(false)),
@@ -1465,7 +1479,7 @@ impl Gallery {
             current.get(&path.to_string_lossy().into_owned()) == Some(&(*mtime, *size))
         });
         if self.duration_cache.len() != cache_len {
-            self.duration_cache_dirty = true;
+            self.mark_duration_cache_dirty();
         }
         let mut cached = Vec::new();
         for clip in self.all_clips() {
@@ -1486,8 +1500,10 @@ impl Gallery {
     }
 
     fn poll_durations(&mut self, ctx: &egui::Context) {
+        let mut queue_drained = false;
         for _ in 0..24 {
             let Ok(DurationMsg { clip, duration }) = self.duration_results.try_recv() else {
+                queue_drained = true;
                 break;
             };
             self.duration_pending
@@ -1506,18 +1522,44 @@ impl Gallery {
                 self.durations.insert(key, duration);
                 self.duration_cache
                     .insert(clip.path.clone(), (clip.mtime, clip.size, duration));
-                self.duration_cache_dirty = true;
+                self.mark_duration_cache_dirty();
                 self.sort_dirty |= self.sort_by == SortBy::Duration;
             }
         }
         if self.duration_cache_dirty {
-            self.persist_duration_cache();
-            ctx.request_repaint();
+            let now = Instant::now();
+            let queue_empty = queue_drained;
+            let waited_for_write = self.duration_cache_dirty_since.is_some_and(|since| {
+                now.duration_since(since) >= DURATION_CACHE_MIN_INTERVAL
+            });
+            let settled = queue_empty
+                && self.duration_cache_changed_at.is_some_and(|changed| {
+                    now.duration_since(changed) >= DURATION_CACHE_SETTLE
+                })
+                && self.duration_cache_persisted_at.is_none_or(|persisted| {
+                    now.duration_since(persisted) >= DURATION_CACHE_MIN_INTERVAL
+                });
+            if waited_for_write || settled {
+                self.persist_duration_cache();
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(DURATION_CACHE_SETTLE);
+            }
         }
+    }
+
+    fn mark_duration_cache_dirty(&mut self) {
+        let now = Instant::now();
+        self.duration_cache_dirty = true;
+        self.duration_cache_dirty_since.get_or_insert(now);
+        self.duration_cache_changed_at = Some(now);
     }
 
     fn persist_duration_cache(&mut self) {
         self.duration_cache_dirty = false;
+        self.duration_cache_dirty_since = None;
+        self.duration_cache_changed_at = None;
+        self.duration_cache_persisted_at = Some(Instant::now());
         use std::io::Write as _;
         if std::fs::create_dir_all(&self.thumb_cache_dir).is_err() {
             return;
@@ -1854,7 +1896,7 @@ impl Gallery {
         }
         if let Some(entry) = self.duration_cache.remove(old) {
             self.duration_cache.insert(new.to_path_buf(), entry);
-            self.duration_cache_dirty = true;
+            self.mark_duration_cache_dirty();
         }
         if self.scan.is_some() {
             self.start_scan();

@@ -24,6 +24,7 @@ use std::thread::JoinHandle;
 use cutgut::plan::VideoInfo;
 use eframe::egui::{Color32, ColorImage, Context};
 
+use crate::player::TimerResolution;
 use crate::process::Process;
 
 /// Widest a cached frame gets, before the budget argues. This is close to the
@@ -144,6 +145,7 @@ pub struct ScrubCache {
     /// the clip decodes, and pushing a megabyte-sized texture at screen rate is
     /// not worth it.
     atlas_uploaded: Option<std::time::Instant>,
+    timer: Option<TimerResolution>,
 }
 
 impl Default for ScrubCache {
@@ -168,6 +170,7 @@ impl Default for ScrubCache {
             size: [1, 1],
             atlas_texture: None,
             atlas_uploaded: None,
+            timer: None,
         }
     }
 }
@@ -201,11 +204,13 @@ impl ScrubCache {
         drop(shared);
         self.atlas_texture = None;
         self.atlas_uploaded = None;
+        self.timer = None;
     }
 
     /// Starts the pass over `path`. Cheap to call for a clip that is already open.
     pub fn open(&mut self, ctx: &Context, path: &str, info: &VideoInfo) {
         self.clear();
+        self.timer = Some(TimerResolution::raise());
         let aspect = {
             let (width, height) = info.display_size();
             f64::from(width.max(1)) / f64::from(height.max(1))

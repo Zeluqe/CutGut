@@ -216,7 +216,7 @@ impl MotionBackground {
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
         if !remaining.is_zero() {
-            repaint_at(ctx, remaining.min(Duration::from_secs_f64(1.0 / 60.0)));
+            repaint_at(ctx, remaining.min(Duration::from_secs_f64(1.0 / 30.0)));
         }
         (1.0 - remaining.as_secs_f32() / self.frame_period.as_secs_f32()).clamp(0.0, 1.0)
     }

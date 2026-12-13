@@ -73,9 +73,9 @@ fn main() -> eframe::Result<()> {
         crate::single_instance::Acquire::First(guard) => Some(guard),
         crate::single_instance::Acquire::AlreadyRunning => return Ok(()),
     };
-    // Frame pacing and `waveOut` both round their waits to the system timer
-    // tick; at the Windows default (15.6 ms) that is a whole frame of judder.
-    let _timer = player::TimerResolution::raise();
+    // The 1 ms Windows timer is raised by Player/ScrubCache only while
+    // playback or scrubbing is active; keeping it for the whole process
+    // would add wakeups even when the app is idle in the tray.
     log::startup();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()

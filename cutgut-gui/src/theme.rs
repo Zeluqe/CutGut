@@ -1294,8 +1294,10 @@ impl Background {
                 } else {
                     paint_swirl(&painter, area, texture.id(), angle, opacity);
                 }
-                if !ctx.input(|input| input.viewport().minimized.unwrap_or(false)) {
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 60.0));
+                if !inactive {
+                    // The animated swirl is decorative: 30 FPS is smooth enough and
+                    // avoids keeping the whole UI at display rate while it is up.
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 30.0));
                 }
             } else if let Some((_, effect @ (ImageEffect::Water | ImageEffect::FlutedGlass))) =
                 &self.motion_file
