@@ -90,6 +90,10 @@ mod imp {
         words.push(0);
         words.push(0);
         let bytes = words.len() * 2;
+        // SAFETY: the allocation is exactly `bytes` (words.len() * 2) and
+        // the locked pointer is null-checked (block freed on failure)
+        // before the copy; ownership of the returned handle passes to the
+        // drop target / clipboard consumer, which frees it via the STGMEDIUM.
         unsafe {
             let handle = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes).ok()?;
             let ptr = GlobalLock(handle);
@@ -98,7 +102,9 @@ mod imp {
                 return None;
             }
             std::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, ptr as *mut u8, bytes);
-            let _ = GlobalUnlock(handle);
+            if GlobalUnlock(handle).is_err() {
+                crate::log::write("drag", "GlobalUnlock failed for CF_HDROP block");
+            }
             Some(handle)
         }
     }
@@ -110,6 +116,11 @@ mod imp {
 
     impl IDataObject_Impl for FileDataObject_Impl {
         fn GetData(&self, pformatetcin: *const FORMATETC) -> Result<STGMEDIUM> {
+            // SAFETY: `pformatetcin` is null-checked before dereferencing,
+            // and format support is validated before allocating. Ownership
+            // of the HGLOBAL transfers to the caller inside the returned
+            // STGMEDIUM, which releases it with ReleaseStgMedium — it is
+            // deliberately not freed here (freeing on success would dangle).
             unsafe {
                 if pformatetcin.is_null() {
                     return Err(Error::from_hresult(E_INVALIDARG));
@@ -117,8 +128,10 @@ mod imp {
                 supports(&*pformatetcin)?;
                 let hglobal =
                     make_hdrop(&self.path).ok_or_else(|| Error::from_hresult(E_OUTOFMEMORY))?;
-                let mut medium = STGMEDIUM::default();
-                medium.tymed = TYMED_HGLOBAL.0 as u32;
+                let mut medium = STGMEDIUM {
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    ..Default::default()
+                };
                 medium.u.hGlobal = hglobal;
                 Ok(medium)
             }
@@ -133,6 +146,8 @@ mod imp {
         }
 
         fn QueryGetData(&self, pformatetc: *const FORMATETC) -> HRESULT {
+            // SAFETY: `pformatetc` is null-checked before dereferencing
+            // the FORMATETC, same as in GetData.
             unsafe {
                 if pformatetc.is_null() {
                     return E_INVALIDARG;
@@ -149,6 +164,8 @@ mod imp {
             pformatectin: *const FORMATETC,
             pformatetcout: *mut FORMATETC,
         ) -> HRESULT {
+            // SAFETY: both pointers are null-checked before the copy; ptd
+            // is nulled as required (no shared DVTARGETDEVICE ownership).
             unsafe {
                 if pformatectin.is_null() || pformatetcout.is_null() {
                     return E_INVALIDARG;
@@ -170,6 +187,7 @@ mod imp {
 
         fn EnumFormatEtc(&self, dwdirection: u32) -> Result<IEnumFORMATETC> {
             if dwdirection == DATADIR_GET.0 as u32 {
+                // SAFETY: a valid one-element formats array for the call.
                 unsafe { SHCreateStdEnumFmtEtc(&[hdrop_format()]) }
             } else {
                 Err(Error::from_hresult(E_NOTIMPL))
@@ -219,6 +237,12 @@ mod imp {
         if !path.is_file() {
             return false;
         }
+        // SAFETY: OleInitialize/OleUninitialize stay balanced — we uninit
+        // only when our init succeeded (S_OK/S_FALSE); on
+        // RPC_E_CHANGED_MODE the pre-existing apartment is left alone. The
+        // data object is a COM smart pointer whose reference
+        // OleSetClipboard retains; OleFlushClipboard renders the CF_HDROP
+        // data now, so it survives the balancing OleUninitialize below.
         unsafe {
             // The window may already have OLE initialised in another apartment
             // mode; the clipboard still works, so only the balancing call matters.
@@ -241,6 +265,12 @@ mod imp {
         if !path.is_file() {
             return;
         }
+        // SAFETY: OleInitialize success is balanced by the OleUninitialize
+        // at the end of this block on every path past init (both early
+        // returns happen before init). During DoDragDrop the drop target
+        // receives STGMEDIUMs from GetData and owns releasing them; our own
+        // data/source COM references are dropped via the smart pointers
+        // after the call — nothing is freed twice.
         unsafe {
             if GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0 || OleInitialize(None).is_err() {
                 return;
@@ -255,14 +285,21 @@ mod imp {
                 } else {
                     capture
                 };
-                if !capture.is_invalid() {
-                    let _ = ReleaseCapture();
+                if !capture.is_invalid() && ReleaseCapture().is_err() {
+                    crate::log::write("drag", "ReleaseCapture failed before drag-out");
                 }
-                let _ = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
+                // A cancelled drag (DRAGDROP_S_CANCEL) still has success
+                // severity here — only genuine OLE errors get logged.
+                let hr = DoDragDrop(&data, &source, DROPEFFECT_COPY, &mut effect);
+                if !hr.is_ok() {
+                    crate::log::write("drag", format!("DoDragDrop failed: {hr:?}"));
+                }
                 // OLE consumes the release. Send it through the window's normal
                 // input pipeline so egui can finish its original drag gesture.
-                if !window.is_invalid() {
-                    let _ = PostMessageW(Some(window), WM_LBUTTONUP, WPARAM(0), LPARAM(0));
+                if !window.is_invalid()
+                    && PostMessageW(Some(window), WM_LBUTTONUP, WPARAM(0), LPARAM(0)).is_err()
+                {
+                    crate::log::write("drag", "synthetic LBUTTONUP post failed after drag-out");
                 }
             }
             OleUninitialize();
@@ -281,6 +318,8 @@ mod imp {
             let data: IDataObject = FileDataObject { path: path.clone() }.into();
             let source: IDropSource = FileDropSource.into();
             let mut buffer = [0_u16; 256];
+            // SAFETY: the medium from GetData owns the HGLOBAL; it is
+            // released exactly once below via ReleaseStgMedium.
             let length = unsafe {
                 let mut medium = data.GetData(&hdrop_format()).unwrap();
                 let drop = HDROP(medium.u.hGlobal.0);
