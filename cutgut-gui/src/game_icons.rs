@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use eframe::egui::{self, pos2, Align2, Color32, FontId, Rect, Stroke, TextureHandle, Vec2};
@@ -56,6 +57,8 @@ pub fn game_name(folder: &str) -> &str {
 
 pub struct GameIcons {
     textures: HashMap<String, GameArt>,
+    /// Icons chosen by the user for custom games/categories.
+    custom_textures: HashMap<String, GameArt>,
     steam_textures: HashMap<String, GameArt>,
     pending: HashSet<String>,
     requests: Sender<String>,
@@ -104,6 +107,7 @@ impl GameIcons {
         });
         Self {
             textures,
+            custom_textures: HashMap::new(),
             steam_textures: HashMap::new(),
             pending: HashSet::new(),
             requests,
@@ -114,6 +118,7 @@ impl GameIcons {
     pub fn request_steam<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
         for name in names {
             if name != "Desktop"
+                && !self.custom_textures.contains_key(name)
                 && !self.steam_textures.contains_key(name)
                 && self.pending.insert(name.to_owned())
                 && self.requests.send(name.to_owned()).is_err()
@@ -133,9 +138,34 @@ impl GameIcons {
         }
     }
 
+    /// Loads the icons the user picked for custom games. A missing or
+    /// unreadable file is ignored, so the Steam search or the initial fallback
+    /// still has a chance to draw something.
+    pub fn load_custom(&mut self, ctx: &egui::Context, icons: &BTreeMap<String, PathBuf>) {
+        self.custom_textures.clear();
+        for (name, path) in icons {
+            if let Some(art) = custom_art(ctx, name, path) {
+                self.custom_textures.insert(name.clone(), art);
+            }
+        }
+    }
+
+    /// Replaces (or clears) the custom icon of one game without reloading the rest.
+    pub fn set_custom(&mut self, ctx: &egui::Context, name: &str, path: Option<&Path>) {
+        match path.and_then(|path| custom_art(ctx, name, path)) {
+            Some(art) => {
+                self.custom_textures.insert(name.to_owned(), art);
+            }
+            None => {
+                self.custom_textures.remove(name);
+            }
+        }
+    }
+
     fn art(&self, name: &str) -> Option<&GameArt> {
-        self.steam_textures
+        self.custom_textures
             .get(name)
+            .or_else(|| self.steam_textures.get(name))
             .or_else(|| self.textures.get(name))
     }
 
@@ -159,6 +189,13 @@ impl GameIcons {
             fallback(painter, name, rect);
         }
     }
+}
+
+fn custom_art(ctx: &egui::Context, name: &str, path: &Path) -> Option<GameArt> {
+    let image = image::open(path).ok()?.to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+    Some(GameArt::new(ctx, name, pixels))
 }
 
 fn dominant_color(pixels: &[Color32]) -> Color32 {

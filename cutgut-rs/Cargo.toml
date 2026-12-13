@@ -6,6 +6,10 @@ description = "CutGut engine: media probing, byte-budget planning and FFmpeg enc
 license = "MIT"
 repository = "https://github.com/Zeluqe/CutGut"
 
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
 [[bin]]
 name = "cutgut"
 path = "src/main.rs"

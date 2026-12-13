@@ -17,7 +17,9 @@ pub enum Icon {
     Film,
     Image,
     Audio,
+    Eyedropper,
     Settings,
+    Keyboard,
     Camera,
     Gallery,
     Star,
@@ -44,6 +46,9 @@ pub enum Icon {
     Heart,
     HeartOutline,
     Warning,
+    External,
+    GitHub,
+    Plus,
 }
 
 /// Rotates `point` around `center`, so a glyph can tilt its own parts.
@@ -211,6 +216,22 @@ pub fn paint_animated(
                 stroke,
             ));
         }
+        Icon::External => {
+            // A sheet with an arrow leaving it: the arrow steps out on hover.
+            let out = 0.05 * ease;
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.14, 0.36), p(0.62, 0.84)),
+                egui::CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            let tip = p(0.86 + out, 0.14 - out);
+            painter.line_segment([p(0.40, 0.58), tip], stroke);
+            painter.add(Shape::line(
+                vec![p(0.60, 0.14 - out), tip, p(0.86 + out, 0.40)],
+                stroke,
+            ));
+        }
         Icon::Next => {
             painter.add(Shape::line(
                 vec![
@@ -226,7 +247,26 @@ pub fn paint_animated(
     }
 }
 
+/// The GitHub mark is a bitmap, not a stroke: it ships as a white mask and
+/// gets tinted with the theme colour like every other glyph.
+fn github_mark(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new("github_mark_icon");
+    if let Some(handle) = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id)) {
+        return Some(handle);
+    }
+    let handle = crate::app::load_github_mark(ctx)?;
+    ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
+    Some(handle)
+}
+
 pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, width: f32) {
+    if let Icon::GitHub = icon {
+        if let Some(mark) = github_mark(painter.ctx()) {
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            painter.image(mark.id(), rect, uv, color);
+        }
+        return;
+    }
     let p = |x: f32, y: f32| {
         Pos2::new(
             rect.left() + x * rect.width(),
@@ -261,6 +301,23 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             ] {
                 painter.line_segment([p(x, top), p(x, bottom)], stroke);
             }
+        }
+        Icon::Eyedropper => {
+            painter.add(Shape::closed_line(
+                vec![
+                    p(0.20, 0.68),
+                    p(0.58, 0.30),
+                    p(0.72, 0.44),
+                    p(0.34, 0.82),
+                    p(0.15, 0.87),
+                ],
+                stroke,
+            ));
+            painter.line_segment([p(0.53, 0.25), p(0.77, 0.49)], stroke);
+            painter.line_segment(
+                [p(0.66, 0.35), p(0.85, 0.16)],
+                Stroke::new(width * 2.3, color),
+            );
         }
         Icon::Image => {
             painter.rect_stroke(
@@ -315,6 +372,20 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             painter.line_segment([p(0.18, 0.50), p(0.82, 0.50)], stroke);
             painter.line_segment([p(0.18, 0.70), p(0.62, 0.70)], stroke);
         }
+        Icon::Keyboard => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(0.08, 0.22), p(0.92, 0.78)),
+                2,
+                stroke,
+                StrokeKind::Inside,
+            );
+            for y in [0.36, 0.49] {
+                for x in [0.29, 0.43, 0.57, 0.71] {
+                    painter.circle_filled(p(x, y), width * 0.48, color);
+                }
+            }
+            painter.line_segment([p(0.34, 0.63), p(0.66, 0.63)], stroke);
+        }
         Icon::Storage => {
             painter.rect_stroke(rr(0.14, 0.30, 0.86, 0.70), cr, stroke, StrokeKind::Inside);
             painter.circle_filled(p(0.74, 0.50), rect.width() * 0.035, color);
@@ -353,6 +424,19 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 points.push(center + Vec2::new(angle.cos(), angle.sin()) * r);
             }
             painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        Icon::External => {
+            painter.rect_stroke(
+                rr(0.14, 0.36, 0.62, 0.84),
+                egui::CornerRadius::same(cr),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.line_segment([p(0.40, 0.58), p(0.86, 0.14)], stroke);
+            painter.add(Shape::line(
+                vec![p(0.60, 0.14), p(0.86, 0.14), p(0.86, 0.40)],
+                stroke,
+            ));
         }
         Icon::Previous | Icon::Next => {
             let (outer, tip) = if matches!(icon, Icon::Previous) {
@@ -509,6 +593,12 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 vec![p(0.22, 0.52), p(0.42, 0.72), p(0.78, 0.30)],
                 stroke,
             ));
+        }
+        // Handled before the match: the mark is a texture, not a stroke.
+        Icon::GitHub => {}
+        Icon::Plus => {
+            painter.line_segment([p(0.50, 0.20), p(0.50, 0.80)], stroke);
+            painter.line_segment([p(0.20, 0.50), p(0.80, 0.50)], stroke);
         }
         Icon::Star => {
             let mut points = Vec::new();
@@ -705,36 +795,6 @@ pub fn speaker(painter: &egui::Painter, rect: Rect, color: Color32, width: f32, 
             Stroke::new(width, color),
         );
     }
-}
-
-pub fn rounded_gradient(
-    painter: &egui::Painter,
-    rect: Rect,
-    radius: f32,
-    top: Color32,
-    bottom: Color32,
-) {
-    let mut mesh = egui::Mesh::default();
-    let color_at = |y: f32| lerp_color(top, bottom, (y - rect.top()) / rect.height());
-    let centers = [
-        rect.right_bottom() - egui::vec2(radius, radius),
-        rect.left_bottom() + egui::vec2(radius, -radius),
-        rect.left_top() + egui::vec2(radius, radius),
-        rect.right_top() + egui::vec2(-radius, radius),
-    ];
-    mesh.colored_vertex(rect.center(), color_at(rect.center().y));
-    for (corner, center) in centers.into_iter().enumerate() {
-        for step in 0..=5 {
-            let angle = (corner as f32 + step as f32 / 5.0) * std::f32::consts::FRAC_PI_2;
-            let point = center + egui::vec2(angle.cos(), angle.sin()) * radius;
-            mesh.colored_vertex(point, color_at(point.y));
-        }
-    }
-    let count = mesh.vertices.len() as u32 - 1;
-    for i in 0..count {
-        mesh.add_triangle(0, i + 1, (i + 1) % count + 1);
-    }
-    painter.add(Shape::mesh(mesh));
 }
 
 pub fn radial_glow(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {

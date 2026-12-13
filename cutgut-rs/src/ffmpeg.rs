@@ -16,6 +16,7 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Upper bound for a metadata probe; anything slower is a stuck filesystem.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+const SUPPORT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Upper bound for a lossless remux of a full clip.
 const REMUX_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -48,6 +49,18 @@ fn find_binary(name: &str) -> Option<String> {
         }
     }
 
+    // A build downloaded by the first-run setup lives in the app's config
+    // directory. It is searched before PATH so a stale system copy cannot win.
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        let base = PathBuf::from(appdata).join("CutGut").join("ffmpeg");
+        for directory in [base.join("bin"), base] {
+            let candidate = directory.join(&exe_name);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+        }
+    }
+
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
             let candidate = dir.join(&exe_name);
@@ -62,6 +75,17 @@ fn find_binary(name: &str) -> Option<String> {
     }
 
     None
+}
+
+/// True when both binaries the engine needs can be found.
+pub fn ffmpeg_available() -> bool {
+    let custom = |key: &str| {
+        std::env::var(key)
+            .ok()
+            .is_some_and(|path| Path::new(&path).is_file())
+    };
+    (custom("CUTGUT_FFMPEG") || find_binary("ffmpeg").is_some())
+        && (custom("CUTGUT_FFPROBE") || find_binary("ffprobe").is_some())
 }
 
 pub fn ffmpeg_path() -> String {
@@ -135,20 +159,24 @@ pub fn run_process_timeout(
             .map(|pipe| Box::new(pipe) as Box<dyn Read + Send>),
     );
 
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(e) => {
-                kill_pid(child.id());
-                let _ = child.wait();
-                return Err(format!("{}: {e}", i18n::t("err_wait_ffmpeg")));
-            }
+    // Wait on a helper thread, so the call returns as soon as the deadline
+    // passes instead of polling `try_wait` every few milliseconds.
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let mut child = child;
+        let status = child.wait();
+        let _ = tx.send(status);
+    });
+    let status = match rx.recv_timeout(timeout) {
+        Ok(Ok(status)) => status,
+        Ok(Err(e)) => {
+            let _ = waiter.join();
+            return Err(format!("{}: {e}", i18n::t("err_wait_ffmpeg")));
         }
-        if Instant::now() >= deadline {
-            kill_pid(child.id());
-            let _ = child.wait();
+        Err(_) => {
+            kill_pid(pid);
+            let _ = waiter.join();
             // The reader threads are deliberately *not* joined: a grandchild can
             // still hold the inherited pipe open, and waiting for it here would
             // block exactly like the call that just timed out. They exit on EOF.
@@ -158,7 +186,6 @@ pub fn run_process_timeout(
                 timeout.as_secs()
             ));
         }
-        std::thread::sleep(Duration::from_millis(20));
     };
 
     let stdout = stdout
@@ -281,7 +308,7 @@ pub fn test_encoder_support(encoder_name: &str) -> bool {
     .map(|s| s.to_string())
     .collect();
 
-    let supported = match run_process(&ffmpeg_path(), &args) {
+    let supported = match run_process_timeout(&ffmpeg_path(), &args, SUPPORT_PROBE_TIMEOUT) {
         Ok(out) => out.status.success(),
         Err(_) => false,
     };
@@ -404,7 +431,7 @@ pub fn get_nvenc_quality_options(encoder_name: &str, speed: &str) -> Vec<String>
         args.extend(cand.iter().map(|s| s.to_string()));
         args.extend(["-f", "null", "-"].iter().map(|s| s.to_string()));
 
-        if let Ok(out) = run_process(&ffmpeg_path(), &args) {
+        if let Ok(out) = run_process_timeout(&ffmpeg_path(), &args, SUPPORT_PROBE_TIMEOUT) {
             if out.status.success() {
                 chosen = cand.iter().map(|s| s.to_string()).collect();
                 break;
@@ -609,6 +636,35 @@ pub fn build_audio_stream_args(has_audio: bool, a_kbps: i32) -> Vec<String> {
     }
 }
 
+/// Audio mapping for exports from multi-track sources (recorder clips carry
+/// one track per application plus the microphone).
+///
+/// `selected` holds audio stream ordinals (`0:a:N`). A single first track
+/// keeps the exact legacy mapping (stereo downmix); with several tracks the
+/// bitrate budget is split evenly and each track keeps its own layout (a
+/// mono microphone stays mono). An empty selection exports silently.
+pub fn build_audio_stream_args_selected(selected: &[u32], total_kbps: i32) -> Vec<String> {
+    if selected.is_empty() || total_kbps <= 0 {
+        return vec!["-map".into(), "0:v:0".into(), "-an".into()];
+    }
+    if selected == [0] {
+        return build_audio_stream_args(true, total_kbps);
+    }
+    let mut args = vec!["-map".to_string(), "0:v:0".to_string()];
+    for ordinal in selected {
+        args.push("-map".into());
+        args.push(format!("0:a:{ordinal}"));
+    }
+    let per_stream = (total_kbps / selected.len() as i32).max(32);
+    args.extend([
+        "-c:a".to_string(),
+        "aac".to_string(),
+        "-b:a".to_string(),
+        format!("{per_stream}k"),
+    ]);
+    args
+}
+
 /// Whether this ffmpeg build carries a filter, checked once per process.
 ///
 /// Tonemapping needs `zscale` (libzimg), which not every build ships; asking
@@ -620,7 +676,7 @@ pub fn supports_filter(name: &str) -> bool {
     if let Some(known) = cache.lock().unwrap().get(name) {
         return *known;
     }
-    let available = run_process(
+    let available = run_process_timeout(
         &ffmpeg_path(),
         &[
             "-hide_banner".to_string(),
@@ -629,6 +685,7 @@ pub fn supports_filter(name: &str) -> bool {
             "-h".to_string(),
             format!("filter={name}"),
         ],
+        SUPPORT_PROBE_TIMEOUT,
     )
     .map(|out| {
         let text = String::from_utf8_lossy(&out.stdout);
@@ -657,15 +714,21 @@ pub fn build_encoder_video_args(
         } else {
             "p4"
         };
+        // NVENC `-tune` only accepts hq/ll/ull/lossless (plus uhq on
+        // HEVC/AV1); `fast` and `medium` are x264 preset names and make
+        // FFmpeg abort with "Error setting option tune to value fast".
+        // NVENC speed comes from `-preset` p1-p7 above instead, so the
+        // fast speed omits `-tune` entirely (FFmpeg's default tune is hq)
+        // and every other speed asks for the valid hq tune explicitly.
+        // The probed ultra-quality set appended below may still add its
+        // own `-tune uhq` on builds that support it.
         let maxrate = (v_kbps as f64 * 1.5) as i32;
         let bufsize = (v_kbps as f64 * 2.0) as i32;
-        let mut args: Vec<String> = vec![
-            s("-c:v"),
-            s(encoder_name),
-            s("-preset"),
-            s(preset),
-            s("-tune"),
-            s("hq"),
+        let mut args: Vec<String> = vec![s("-c:v"), s(encoder_name), s("-preset"), s(preset)];
+        if speed != "fast" {
+            args.extend([s("-tune"), s("hq")]);
+        }
+        args.extend([
             s("-rc:v"),
             s("vbr"),
             s("-b:v"),
@@ -674,7 +737,7 @@ pub fn build_encoder_video_args(
             format!("{maxrate}k"),
             s("-bufsize"),
             format!("{bufsize}k"),
-        ];
+        ]);
         args.extend(get_nvenc_quality_options(encoder_name, speed));
         args.extend([s("-pix_fmt"), s("yuv420p")]);
         return args;
@@ -1192,6 +1255,7 @@ pub fn encode_video(
         prefer_hardware,
         crop_box,
         None,
+        None,
         progress,
         cancel,
     )
@@ -1210,6 +1274,7 @@ pub fn encode_video_with_game(
     prefer_hardware: Option<bool>,
     crop_box: Option<&CropBox>,
     game: Option<&str>,
+    include_audio: Option<&[u32]>,
     progress: &mut dyn FnMut(&ProgressUpdate),
     cancel: &CancellationToken,
 ) -> Result<PathBuf, String> {
@@ -1254,7 +1319,7 @@ pub fn encode_video_with_game(
     let encoder_name = resolved.encoder_name.clone();
     let actual_codec = resolved.codec;
 
-    let plan: Plan = plan::calculate_plan(
+    let mut plan: Plan = plan::calculate_plan(
         &video_info,
         start_s,
         end_s,
@@ -1266,6 +1331,7 @@ pub fn encode_video_with_game(
         i18n::lang_code(),
         crop_box,
     )?;
+    plan.include_audio = include_audio.map(|selected| selected.to_vec());
 
     let dur_s = plan.duration_s;
     let audio_bytes = plan.audio_bytes;
@@ -1316,7 +1382,23 @@ pub fn encode_video_with_game(
             // A copied 5.1 track is not what the plan promised, and some
             // platforms reject it. The video still stays a copy; only the audio
             // is re-encoded, which costs a fraction of a second.
-            let codec_args: Vec<String> = if has_audio && video_info.audio_channels > 2 {
+            // An explicit track selection (multi-track recorder clips) is
+            // honoured with per-stream mapping; the video still stays a
+            // copy and the chosen audio tracks are copied untouched.
+            let codec_args: Vec<String> = if let Some(selected) = &plan.include_audio {
+                let mut args = vec!["-map".to_string(), "0:v:0".to_string()];
+                for ordinal in selected {
+                    args.push("-map".into());
+                    args.push(format!("0:a:{ordinal}"));
+                }
+                args.extend(["-c:v".to_string(), "copy".to_string()]);
+                if selected.is_empty() {
+                    args.push("-an".into());
+                } else {
+                    args.extend(["-c:a".to_string(), "copy".to_string()]);
+                }
+                args
+            } else if has_audio && video_info.audio_channels > 2 {
                 let mut args = vec!["-c:v".to_string(), "copy".to_string()];
                 args.extend(build_audio_stream_args(has_audio, a_kbps));
                 args
@@ -1388,7 +1470,14 @@ pub fn encode_video_with_game(
         } else {
             Vec::new()
         };
-        let audio_args = build_audio_stream_args(has_audio, a_kbps);
+        let audio_args = if has_audio {
+            build_audio_stream_args_selected(
+                plan.include_audio.as_deref().unwrap_or(&[0]),
+                a_kbps,
+            )
+        } else {
+            build_audio_stream_args(false, a_kbps)
+        };
 
         let mut current_vkbps = plan.video_kbps;
         let max_attempts = 3i32;
@@ -1585,6 +1674,7 @@ pub fn encode_audio(
     target_mb: Option<f64>,
     audio_format: &str,
     bitrate_kbps: Option<i32>,
+    include_audio: Option<&[u32]>,
     progress: &mut dyn FnMut(&ProgressUpdate),
     cancel: &CancellationToken,
 ) -> Result<PathBuf, String> {
@@ -1599,14 +1689,15 @@ pub fn encode_audio(
     }
 
     let video_info = crate::media::probe_video_strict(input_path)?;
-    let plan: AudioPlan = plan::calculate_audio_plan(
+    let mut plan: AudioPlan = plan::calculate_audio_plan(
         &video_info,
         start_s,
         end_s,
         target_mb,
         audio_format,
         bitrate_kbps,
-    );
+    )?;
+    plan.include_audio = include_audio.map(|selected| selected.to_vec());
     if !plan.has_audio {
         return Err(i18n::t("err_no_audio_track").to_string());
     }
@@ -1629,6 +1720,13 @@ pub fn encode_audio(
     let hard_limit = plan.hard_limit_bytes;
     let codec = plan.codec.clone();
     let fmt = plan.format.clone();
+    let audio_map = format!(
+        "0:a:{}",
+        plan.include_audio
+            .as_ref()
+            .and_then(|selected| selected.first().copied())
+            .unwrap_or(0)
+    );
 
     let result = (|| -> Result<PathBuf, String> {
         let mut attempt = 1;
@@ -1649,7 +1747,7 @@ pub fn encode_audio(
                 "-i".into(),
                 input_path.to_string(),
                 "-map".into(),
-                "0:a:0".into(),
+                audio_map.clone(),
                 "-vn".into(),
                 "-sn".into(),
                 "-dn".into(),
@@ -1940,6 +2038,27 @@ mod tests {
     }
 
     #[test]
+    fn nvenc_tune_values_are_valid_for_every_speed() {
+        // `-tune fast`/`medium` are x264 preset names; NVENC rejects them
+        // at encode start. Speed must come from `-preset` p1-p7 instead.
+        for (speed, preset) in [("hq", "p6"), ("balanced", "p4"), ("fast", "p3")] {
+            for encoder in ["h264_nvenc", "hevc_nvenc", "av1_nvenc"] {
+                let args = build_encoder_video_args(encoder, 2000, speed, 0, "stats");
+                let joined = args.join(" ");
+                assert!(!joined.contains("-tune fast"), "{encoder}/{speed}: {joined}");
+                assert!(!joined.contains("-tune medium"), "{encoder}/{speed}: {joined}");
+                assert!(joined.contains(&format!("-preset {preset}")), "{encoder}/{speed}: {joined}");
+            }
+        }
+        // The balanced speed keeps the explicit hq tune; fast omits `-tune`
+        // (and the probed quality set for non-hq speeds never adds one).
+        let balanced = build_encoder_video_args("h264_nvenc", 2000, "balanced", 0, "stats").join(" ");
+        assert!(balanced.contains("-tune hq"), "{balanced}");
+        let fast = build_encoder_video_args("h264_nvenc", 2000, "fast", 0, "stats").join(" ");
+        assert!(!fast.contains("-tune"), "{fast}");
+    }
+
+    #[test]
     fn x264_two_pass_args() {
         let p1 = build_encoder_video_args("libx264", 1500, "hq", 1, "base").join(" ");
         let p2 = build_encoder_video_args("libx264", 1500, "hq", 2, "base").join(" ");
@@ -1960,6 +2079,29 @@ mod tests {
     fn container_mux_for_mp4() {
         assert_eq!(container_mux_args("a.mp4"), vec!["-movflags", "+faststart"]);
         assert!(container_mux_args("a.mkv").is_empty());
+    }
+
+    #[test]
+    fn selected_audio_tracks_split_the_bitrate_budget() {
+        let both = build_audio_stream_args_selected(&[0, 1], 256).join(" ");
+        assert!(both.contains("-map 0:a:0"), "{both}");
+        assert!(both.contains("-map 0:a:1"), "{both}");
+        assert!(both.contains("-b:a 128k"), "{both}");
+        assert!(!both.contains("-ac 2"), "{both}");
+
+        let mic_only = build_audio_stream_args_selected(&[1], 128).join(" ");
+        assert!(mic_only.contains("-map 0:a:1"), "{mic_only}");
+        assert!(!mic_only.contains("0:a:0"), "{mic_only}");
+        assert!(mic_only.contains("-b:a 128k"), "{mic_only}");
+
+        // The historical single-track export is byte-identical.
+        assert_eq!(
+            build_audio_stream_args_selected(&[0], 128),
+            build_audio_stream_args(true, 128)
+        );
+
+        let silent = build_audio_stream_args_selected(&[], 128).join(" ");
+        assert!(silent.contains("-an"), "{silent}");
     }
 
     #[test]
@@ -2040,6 +2182,7 @@ mod tests {
             Some(VideoCodec::H264),
             "balanced",
             Some(false),
+            None,
             None,
             None,
             &mut progress,

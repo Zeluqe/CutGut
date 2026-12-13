@@ -25,6 +25,236 @@ pub struct ExportSettings {
     pub format: usize,
 }
 
+/// Clip recorder (replay buffer) preferences. `enabled` is the master
+/// switch: when it is off there is no recorder process at all, and turning it
+/// on spawns one. The recorder reads a snapshot of these values through
+/// `cutgut::clipcap::RecorderConfig`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecorderSettings {
+    pub enabled: bool,
+    pub clip_seconds: u32,
+    /// 30, 60 or 120.
+    pub fps: u32,
+    /// -1 = auto (monitor of the foreground window), otherwise DXGI output.
+    pub monitor: i32,
+    /// Auto mode only: keep following the focused window's monitor as
+    /// the user switches apps/displays (default on). Off: auto resolves
+    /// once when the recorder starts.
+    pub monitor_follow_focus: bool,
+    /// 0 = per-app tracks + system safety track, 1 = system only,
+    /// 2 = per-app tracks only.
+    pub audio_mode: u8,
+    /// Give every app that is actually playing sound its own track.
+    pub audio_auto_detect: bool,
+    /// Peak threshold (dBFS) for "actually playing sound"; clamped to
+    /// -60..0. Quieter apps are treated as silent.
+    pub audio_threshold_db: f32,
+    /// Exe stems (no `.exe`, lowercase) always captured.
+    pub audio_include_apps: Vec<String>,
+    /// Exe stems never given their own track.
+    pub audio_exclude_apps: Vec<String>,
+    pub include_mic: bool,
+    /// WASAPI endpoint id of the chosen microphone input; empty = the
+    /// system default device. The recorder falls back to the default
+    /// device when the chosen one is gone.
+    pub microphone_id: String,
+    /// Friendly name shown for `microphone_id` in the picker (the id is
+    /// what the recorder actually opens).
+    pub microphone_label: String,
+    pub include_discord: bool,
+    /// 0 auto, 1 nvenc, 2 amf, 3 qsv, 4 cpu.
+    pub encoder: u8,
+    /// 0 = H.264, 1 = AV1 (roughly half the clip size at equal quality).
+    pub format: u8,
+    /// 0 = auto by fps.
+    pub bitrate_mbps: u32,
+    /// `keybinds::Binding` text form, e.g. "ctrl+alt+f9".
+    pub hotkey: String,
+    pub clips_dir: String,
+    /// Save each clip into a subfolder named after the game/app it was
+    /// recorded in (`<clips_dir>\<Game>\…`), like NVIDIA's replay buffer.
+    pub organize_by_app: bool,
+}
+
+pub fn default_clips_dir() -> String {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join("Videos")
+        .join("CutGut Clips")
+        .to_string_lossy()
+        .into_owned()
+}
+
+impl Default for RecorderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            clip_seconds: 60,
+            fps: 60,
+            monitor: -1,
+            monitor_follow_focus: true,
+            audio_mode: 0,
+            audio_auto_detect: true,
+            audio_threshold_db: -45.0,
+            audio_include_apps: Vec::new(),
+            audio_exclude_apps: Vec::new(),
+            include_mic: true,
+            microphone_id: String::new(),
+            microphone_label: String::new(),
+            include_discord: true,
+            encoder: 0,
+            format: 1,
+            bitrate_mbps: 0,
+            hotkey: "ctrl+alt+f9".to_string(),
+            clips_dir: default_clips_dir(),
+            organize_by_app: true,
+        }
+    }
+}
+
+impl RecorderSettings {
+    pub fn encoder_name(&self) -> &'static str {
+        match self.encoder {
+            1 => "nvenc",
+            2 => "amf",
+            3 => "qsv",
+            4 => "cpu",
+            _ => "auto",
+        }
+    }
+
+    pub fn format_name(&self) -> &'static str {
+        if self.format == 0 {
+            "h264"
+        } else {
+            "av1"
+        }
+    }
+
+    pub fn audio_mode_name(&self) -> &'static str {
+        match self.audio_mode {
+            1 => "system",
+            2 => "apps",
+            _ => "both",
+        }
+    }
+
+    /// Parses a `;`-joined exe-stem list from settings text: entries are
+    /// trimmed, lowercased, stripped of a trailing `.exe`, deduplicated.
+    fn parse_app_list(value: &str) -> Vec<String> {
+        let mut apps: Vec<String> = Vec::new();
+        for part in value.split(';') {
+            let stem = part.trim().to_ascii_lowercase();
+            let stem = stem.strip_suffix(".exe").unwrap_or(&stem).trim().to_string();
+            if !stem.is_empty() && !apps.contains(&stem) {
+                apps.push(stem);
+            }
+        }
+        apps
+    }
+
+    fn read(&mut self, key: &str, value: &str) {
+        let value = value.trim();
+        match key {
+            "recorder_enabled" => self.enabled = parse_bool(value, false),
+            "recorder_seconds" => {
+                if let Ok(seconds) = value.parse::<u32>() {
+                    self.clip_seconds = seconds.clamp(10, 300);
+                }
+            }
+            "recorder_fps" => {
+                self.fps = match value.parse::<u32>() {
+                    Ok(30) => 30,
+                    Ok(120) => 120,
+                    Ok(_) => 60,
+                    Err(_) => self.fps,
+                };
+            }
+            "recorder_monitor" => {
+                if let Ok(monitor) = value.parse::<i32>() {
+                    self.monitor = if monitor < 0 { -1 } else { monitor.min(15) };
+                }
+            }
+            "recorder_monitor_follow" => {
+                self.monitor_follow_focus = parse_bool(value, true);
+            }
+            "recorder_audio_mode" => {
+                self.audio_mode = match value {
+                    "1" => 1,
+                    "2" => 2,
+                    _ => 0,
+                }
+            }
+            "recorder_audio_auto" => self.audio_auto_detect = parse_bool(value, true),
+            "recorder_audio_threshold" => {
+                if let Ok(db) = value.parse::<f32>() {
+                    self.audio_threshold_db = db.clamp(-60.0, 0.0);
+                }
+            }
+            "recorder_audio_include" => self.audio_include_apps = Self::parse_app_list(value),
+            "recorder_audio_exclude" => self.audio_exclude_apps = Self::parse_app_list(value),
+            "recorder_mic" => self.include_mic = parse_bool(value, true),
+            "recorder_mic_id" => self.microphone_id = value.trim().to_string(),
+            "recorder_mic_label" => self.microphone_label = value.trim().to_string(),
+            "recorder_discord" => self.include_discord = parse_bool(value, true),
+            "recorder_encoder" => {
+                if let Ok(encoder) = value.parse::<u8>() {
+                    self.encoder = encoder.min(4);
+                }
+            }
+            "recorder_format" => self.format = if value == "0" { 0 } else { 1 },
+            "recorder_bitrate" => {
+                if let Ok(bitrate) = value.parse::<u32>() {
+                    // 0 = auto; anything else lives on the 2-50 Mb/s slider.
+                    self.bitrate_mbps = if bitrate == 0 { 0 } else { bitrate.clamp(2, 50) };
+                }
+            }
+            "recorder_hotkey" => {
+                if crate::keybinds::Binding::decode(value).is_some() {
+                    self.hotkey = value.trim().to_ascii_lowercase();
+                }
+            }
+            "recorder_clips_dir" => {
+                if !value.is_empty() {
+                    self.clips_dir = value.to_string();
+                }
+            }
+            "recorder_organize_by_app" => {
+                self.organize_by_app = parse_bool(value, true);
+            }
+            _ => {}
+        }
+    }
+
+    fn encode(&self) -> String {
+        format!(
+            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\n",
+            self.enabled,
+            self.clip_seconds,
+            self.fps,
+            self.monitor,
+            self.monitor_follow_focus,
+            self.audio_mode,
+            self.audio_auto_detect,
+            self.audio_threshold_db,
+            self.audio_include_apps.join(";"),
+            self.audio_exclude_apps.join(";"),
+            self.include_mic,
+            self.microphone_id,
+            self.microphone_label,
+            self.include_discord,
+            self.encoder,
+            self.format,
+            self.bitrate_mbps,
+            self.hotkey,
+            self.clips_dir,
+            self.organize_by_app,
+        )
+    }
+}
+
 impl Default for ExportSettings {
     fn default() -> Self {
         Self {
@@ -92,18 +322,52 @@ impl OriginalCleanup {
     }
 }
 
+/// Which release stream the update check follows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateChannel {
+    Stable,
+    Beta,
+}
+
+impl UpdateChannel {
+    pub const ALL: [Self; 2] = [Self::Stable, Self::Beta];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Beta => "beta",
+        }
+    }
+
+    pub fn from_code(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "beta" | "nightly" => Self::Beta,
+            _ => Self::Stable,
+        }
+    }
+
+    /// Beta also offers pre-releases; stable only finished builds.
+    pub fn includes_prereleases(self) -> bool {
+        matches!(self, Self::Beta)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub version: u32,
     pub lang: Lang,
     pub dark_theme: bool,
+    pub accent: crate::theme::Accent,
     pub background_theme: String,
     pub output_dir: String,
+    /// Exports and frame captures land next to the clip being edited
+    /// instead of in `output_dir`.
+    pub output_same_as_source: bool,
     pub pause_overlay: bool,
     pub gallery_on_startup: bool,
-    pub gallery_dir: String,
-    /// Every folder the gallery shows. `gallery_dir` is always the first entry.
+    /// Every recording folder the gallery scans, with the primary folder first.
     pub gallery_dirs: Vec<String>,
+    pub gallery_show_output: bool,
     pub original_cleanup: OriginalCleanup,
     /// Gallery grouping mode and thumbnail density (indexes into the enums).
     pub gallery_group: u8,
@@ -111,8 +375,17 @@ pub struct Settings {
     pub gallery_sort: u8,
     pub gallery_desc: bool,
     pub export: ExportSettings,
+    pub recorder: RecorderSettings,
     /// Preview volume in percent (0–100), shared by the editor and the gallery.
     pub volume: f32,
+    /// Check GitHub for a newer release once at startup.
+    pub update_check: bool,
+    /// Stable or beta release stream for the update check.
+    pub update_channel: UpdateChannel,
+    /// Version the user silenced with "Don't show again"; empty means none.
+    pub skip_update_version: String,
+    /// Remapped shortcuts. Empty means every action is on its default keys.
+    pub keybinds: crate::keybinds::Keybinds,
 }
 
 impl Default for Settings {
@@ -121,25 +394,30 @@ impl Default for Settings {
             version: 2,
             lang: Lang::En,
             dark_theme: true,
+            accent: crate::theme::Accent::default(),
             background_theme: String::new(),
             output_dir: cutgut::media::get_default_output_dir()
                 .to_string_lossy()
                 .to_string(),
+            output_same_as_source: false,
             pause_overlay: true,
             gallery_on_startup: true,
-            gallery_dir: cutgut::media::default_gallery_dir()
-                .to_string_lossy()
-                .to_string(),
             gallery_dirs: vec![cutgut::media::default_gallery_dir()
                 .to_string_lossy()
-                .to_string()],
+                .into_owned()],
+            gallery_show_output: true,
             original_cleanup: OriginalCleanup::default(),
             gallery_group: 0,
             gallery_card: 1,
             gallery_sort: 0,
             gallery_desc: true,
             export: ExportSettings::default(),
+            recorder: RecorderSettings::default(),
             volume: 100.0,
+            update_check: true,
+            update_channel: UpdateChannel::Stable,
+            skip_update_version: String::new(),
+            keybinds: crate::keybinds::Keybinds::default(),
         }
     }
 }
@@ -168,6 +446,9 @@ impl Settings {
     fn parse(text: &str) -> Self {
         let mut settings = Settings::default();
         let mut saw_version = false;
+        let mut saved_folders = None;
+        let mut legacy_primary = None;
+        let mut legacy_folders = Vec::new();
         for line in text.trim_start_matches('\u{feff}').lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -179,6 +460,7 @@ impl Settings {
                 }
                 "lang" => settings.lang = Lang::from_code(value),
                 "dark_theme" => settings.dark_theme = parse_bool(value, true),
+                "accent" => settings.accent = crate::theme::Accent::from_code(value.trim()),
                 "background_theme" => {
                     settings.background_theme = crate::theme::background_preset(value.trim())
                         .map_or_else(String::new, |preset| preset.id.to_owned());
@@ -188,26 +470,27 @@ impl Settings {
                         settings.output_dir = value.trim().to_string();
                     }
                 }
+                "output_same_as_source" => {
+                    settings.output_same_as_source = parse_bool(value, false);
+                }
                 "pause_overlay" => settings.pause_overlay = parse_bool(value, true),
                 "gallery_on_startup" => settings.gallery_on_startup = parse_bool(value, false),
+                "gallery_show_output" => settings.gallery_show_output = parse_bool(value, true),
+                "gallery_folders" => {
+                    saved_folders = serde_json::from_str::<Vec<String>>(value).ok()
+                }
                 "gallery_dir" => {
                     if !value.trim().is_empty() {
-                        settings.gallery_dir = value.trim().to_string();
-                        if settings.gallery_dirs.is_empty() {
-                            settings.gallery_dirs.push(settings.gallery_dir.clone());
-                        }
+                        legacy_primary = Some(value.trim().to_owned());
                     }
                 }
                 "gallery_dirs" => {
-                    let dirs: Vec<String> = value
+                    legacy_folders = value
                         .split(';')
                         .map(str::trim)
                         .filter(|dir| !dir.is_empty())
                         .map(str::to_owned)
                         .collect();
-                    if !dirs.is_empty() {
-                        settings.gallery_dirs = dirs;
-                    }
                 }
                 "volume" => {
                     settings.volume = value
@@ -226,6 +509,15 @@ impl Settings {
                     settings.gallery_sort = value.trim().parse().unwrap_or(0);
                 }
                 "gallery_desc" => settings.gallery_desc = parse_bool(value, true),
+                "update_check" => settings.update_check = parse_bool(value, true),
+                "update_channel" => {
+                    settings.update_channel = UpdateChannel::from_code(value);
+                }
+                "skip_update" => settings.skip_update_version = value.trim().to_owned(),
+                "keybinds" => settings.keybinds = crate::keybinds::Keybinds::decode(value.trim()),
+                key if key.starts_with("recorder_") => {
+                    settings.recorder.read(key, value)
+                }
                 "original_cleanup" => {
                     settings.original_cleanup = match value.trim() {
                         "automatic" => OriginalCleanup::Automatic,
@@ -234,6 +526,18 @@ impl Settings {
                     };
                 }
                 key => settings.export.read(key, value.trim()),
+            }
+        }
+        let folders = saved_folders.or_else(|| {
+            if legacy_primary.is_none() && legacy_folders.is_empty() {
+                return None;
+            }
+            Some(legacy_primary.into_iter().chain(legacy_folders).collect())
+        });
+        if let Some(folders) = folders {
+            settings.gallery_dirs.clear();
+            for folder in folders {
+                settings.add_gallery_folder(folder);
             }
         }
         if !saw_version {
@@ -245,15 +549,18 @@ impl Settings {
         settings
     }
 
-    /// Folder list without duplicates, with `gallery_dir` first.
-    pub fn gallery_folders(&self) -> Vec<String> {
-        let mut dirs: Vec<String> = Vec::new();
-        for dir in std::iter::once(&self.gallery_dir).chain(self.gallery_dirs.iter()) {
-            if !dir.trim().is_empty() && !dirs.iter().any(|known| known == dir) {
-                dirs.push(dir.clone());
-            }
+    pub fn add_gallery_folder(&mut self, folder: String) -> bool {
+        if folder.trim().is_empty() || self.has_gallery_folder(&folder) {
+            return false;
         }
-        dirs
+        self.gallery_dirs.push(folder);
+        true
+    }
+
+    pub fn has_gallery_folder(&self, folder: &str) -> bool {
+        self.gallery_dirs
+            .iter()
+            .any(|known| std::path::Path::new(known) == std::path::Path::new(folder))
     }
 
     pub fn save(&self) {
@@ -271,24 +578,42 @@ impl Settings {
     /// The settings file contents, so tests can check every key without disk.
     fn encode(&self) -> String {
         let mut text = format!(
-            "version={}\nlang={}\ndark_theme={}\noutput_dir={}\npause_overlay={}\ngallery_on_startup={}\ngallery_dir={}\ngallery_dirs={}\nvolume={:.0}\noriginal_cleanup={}\n",
+            "version={}\nlang={}\ndark_theme={}\noutput_dir={}\noutput_same_as_source={}\npause_overlay={}\ngallery_on_startup={}\ngallery_folders={}\ngallery_show_output={}\nvolume={:.0}\noriginal_cleanup={}\n",
             self.version,
             self.lang.code(),
             self.dark_theme,
             self.output_dir,
+            self.output_same_as_source,
             self.pause_overlay,
             self.gallery_on_startup,
-            self.gallery_dir,
-            self.gallery_dirs.join(";"),
+            serde_json::json!(self.gallery_dirs),
+            self.gallery_show_output,
             self.volume.clamp(0.0, 100.0),
             self.original_cleanup.code(),
         );
         text.push_str(&format!(
-            "gallery_group={}\ngallery_card={}\ngallery_sort={}\ngallery_desc={}\n",
-            self.gallery_group, self.gallery_card, self.gallery_sort, self.gallery_desc
+            "gallery_group={}\ngallery_card={}\ngallery_sort={}\ngallery_desc={}\nupdate_check={}\nupdate_channel={}\nskip_update={}\n",
+            self.gallery_group,
+            self.gallery_card,
+            self.gallery_sort,
+            self.gallery_desc,
+            self.update_check,
+            self.update_channel.code(),
+            self.skip_update_version
         ));
-        text.push_str(&format!("background_theme={}\n", self.background_theme));
+        text.push_str(&format!(
+            "background_theme={}\nkeybinds={}\n",
+            self.background_theme,
+            self.keybinds.encode()
+        ));
+        match self.accent {
+            crate::theme::Accent::Custom(hue) => {
+                text.push_str(&format!("accent=accent_custom:{hue}\n"));
+            }
+            accent => text.push_str(&format!("accent={}\n", accent.code())),
+        }
         text.push_str(&self.export.encode());
+        text.push_str(&self.recorder.encode());
         text
     }
 }
@@ -304,20 +629,46 @@ fn parse_bool(value: &str, default: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keybinds::{Action, Binding};
 
     #[test]
-    fn gallery_folders_keep_the_primary_folder_first() {
+    fn legacy_gallery_folders_keep_the_primary_folder_first() {
+        let settings = Settings::parse("gallery_dirs=C:/b;C:/a; ;;C:/c\ngallery_dir=C:/a\n");
+        assert_eq!(settings.gallery_dirs, ["C:/a", "C:/b", "C:/c"]);
+        let settings = Settings::parse("gallery_dir=C:/a\n");
+        assert_eq!(settings.gallery_dirs, ["C:/a"]);
+        assert!(settings.gallery_show_output);
+    }
+
+    #[test]
+    fn gallery_folder_settings_round_trip_with_semicolons_and_no_sources() {
         let mut settings = Settings {
-            gallery_dir: "C:/a".to_owned(),
-            gallery_dirs: vec!["C:/a".to_owned(), "C:/b".to_owned()],
+            gallery_dirs: vec!["C:/B".to_owned(), "D:/Clips;2026".to_owned()],
+            gallery_show_output: false,
             ..Settings::default()
         };
-        assert_eq!(settings.gallery_folders(), vec!["C:/a", "C:/b"]);
-        // The primary folder is never duplicated, even when it is listed twice.
-        settings.gallery_dirs.insert(0, "C:/a".to_owned());
-        assert_eq!(settings.gallery_folders(), vec!["C:/a", "C:/b"]);
-        settings.gallery_dirs = vec!["  ".to_owned()];
-        assert_eq!(settings.gallery_folders(), vec!["C:/a"]);
+        let restored = Settings::parse(&settings.encode());
+        assert_eq!(restored.gallery_dirs, settings.gallery_dirs);
+        assert!(!restored.gallery_show_output);
+        settings.gallery_dirs.clear();
+        let restored = Settings::parse(&format!("{}gallery_dir=C:/legacy\n", settings.encode()));
+        assert!(restored.gallery_dirs.is_empty());
+        assert!(!restored.gallery_show_output);
+    }
+
+    #[test]
+    fn keybinds_round_trip_through_the_settings_file() {
+        let mut settings = Settings::default();
+        settings
+            .keybinds
+            .set(Action::TrimIn, Binding::decode("o").unwrap());
+        let encoded = settings.encode();
+        let restored = Settings::parse(&encoded);
+        assert_eq!(restored.keybinds, settings.keybinds);
+        assert_eq!(
+            restored.keybinds.conflicts(Action::TrimIn),
+            vec![Action::TrimOut]
+        );
     }
 
     #[test]
@@ -345,6 +696,104 @@ mod tests {
         assert_eq!(restored.gallery_sort, 3);
         assert!(!restored.gallery_desc);
         assert_eq!(restored.lang, Lang::En);
+    }
+
+    #[test]
+    fn accent_presets_round_trip_and_old_settings_keep_blue() {
+        use crate::theme::Accent;
+        assert_eq!(Settings::parse("version=2\n").accent, Accent::Blue);
+        assert_eq!(
+            Settings::parse("version=2\naccent=#fff\n").accent,
+            Accent::Blue
+        );
+        assert_eq!(
+            Settings::parse("accent=accent_custom:360\n").accent,
+            Accent::Blue
+        );
+        for accent in Accent::ALL.into_iter().chain([Accent::Custom(279)]) {
+            let settings = Settings {
+                accent,
+                ..Settings::default()
+            };
+            assert_eq!(Settings::parse(&settings.encode()).accent, accent);
+        }
+    }
+
+    /// "Don't show again" has to survive a restart, or the dialog would come
+    /// back on the next launch.
+    #[test]
+    fn the_silenced_update_version_round_trips() {
+        let settings = Settings {
+            skip_update_version: "0.3.0".to_owned(),
+            ..Settings::default()
+        };
+        let encoded = settings.encode();
+        assert!(encoded.contains("skip_update=0.3.0"));
+        assert_eq!(Settings::parse(&encoded).skip_update_version, "0.3.0");
+        // A file written by an older build simply has no key.
+        let old = encoded.replace(
+            "skip_update=0.3.0
+",
+            "",
+        );
+        assert_eq!(Settings::parse(&old).skip_update_version, "");
+    }
+
+    #[test]
+    fn recorder_preferences_round_trip_and_clamp() {
+        let mut settings = Settings::default();
+        settings.recorder = RecorderSettings {
+            enabled: true,
+            clip_seconds: 90,
+            fps: 120,
+            monitor: 1,
+            monitor_follow_focus: false,
+            audio_mode: 1,
+            audio_auto_detect: false,
+            audio_threshold_db: -30.5,
+            audio_include_apps: vec!["chrome".into(), "spotify".into()],
+            audio_exclude_apps: vec!["teams".into()],
+            include_mic: false,
+            microphone_id: "{0.0.1.00000000}.{user-chosen-mic}".to_string(),
+            microphone_label: "Yeti X (USB)".to_string(),
+            include_discord: false,
+            encoder: 1,
+            format: 0,
+            bitrate_mbps: 35,
+            hotkey: "ctrl+alt+f10".to_string(),
+            clips_dir: "D:/Clips".to_string(),
+            organize_by_app: false,
+        };
+        let restored = Settings::parse(&settings.encode());
+        assert_eq!(restored.recorder, settings.recorder);
+        assert_eq!(restored.recorder.encoder_name(), "nvenc");
+        // Defaults: recorder off until the user opts in; the auto-
+        // monitor follow defaults on (absent key included).
+        let fresh = Settings::default();
+        assert!(!fresh.recorder.enabled);
+        assert!(fresh.recorder.monitor_follow_focus);
+        // Audio list parsing: trim/case/`.exe` normalized, junk dropped.
+        let mut lists = RecorderSettings::default();
+        lists.read("recorder_audio_include", " Chrome.exe ; ;SPOTIFY;");
+        assert_eq!(lists.audio_include_apps, vec!["chrome", "spotify"]);
+        lists.read("recorder_audio_threshold", "-999");
+        assert_eq!(lists.audio_threshold_db, -60.0);
+        assert_eq!(RecorderSettings::default().audio_mode_name(), "both");
+        let mut follow = RecorderSettings::default();
+        follow.read("recorder_monitor_follow", "0");
+        assert!(!follow.monitor_follow_focus);
+        follow.read("recorder_monitor_follow", "1");
+        assert!(follow.monitor_follow_focus);
+        assert_eq!(fresh.recorder.clip_seconds, 60);
+        assert_eq!(fresh.recorder.fps, 60);
+        // Invalid values are ignored/clamped instead of breaking the feature.
+        let mut loaded = RecorderSettings::default();
+        loaded.read("recorder_fps", "999");
+        assert_eq!(loaded.fps, 60);
+        loaded.read("recorder_seconds", "100000");
+        assert_eq!(loaded.clip_seconds, 300);
+        loaded.read("recorder_hotkey", "notakey!!");
+        assert_eq!(loaded.hotkey, "ctrl+alt+f9");
     }
 
     #[test]

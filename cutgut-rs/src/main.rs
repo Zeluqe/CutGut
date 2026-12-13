@@ -615,6 +615,7 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
         target,
         &format,
         bitrate,
+        None,
         &mut progress,
         &cancel,
     )?;

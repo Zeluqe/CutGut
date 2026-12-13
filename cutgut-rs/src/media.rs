@@ -287,9 +287,9 @@ fn probe_args(path: &str, side_data: bool) -> Vec<String> {
     let stream = "stream=codec_name,codec_type,width,height,r_frame_rate,duration,pix_fmt,\
                   color_transfer,color_primaries,color_space,channels";
     let entries = if side_data {
-        format!("{stream}:stream_side_data:format=duration,bit_rate")
+        format!("{stream}:stream_tags=title:stream_side_data:format=duration,bit_rate")
     } else {
-        format!("{stream}:format=duration,bit_rate")
+        format!("{stream}:stream_tags=title:format=duration,bit_rate")
     };
     [
         "-v",
@@ -397,6 +397,7 @@ fn info_from_flat(map: &HashMap<String, String>) -> Option<VideoInfo> {
     let mut video_index = None;
     let mut audio_codec = None;
     let mut audio_channels = 0u32;
+    let mut audio_streams: Vec<crate::plan::AudioStreamInfo> = Vec::new();
 
     for index in 0..32 {
         let prefix = format!("streams.stream.{index}");
@@ -406,37 +407,65 @@ fn info_from_flat(map: &HashMap<String, String>) -> Option<VideoInfo> {
         if kind == "video" && video_index.is_none() {
             video_index = Some(index);
         }
-        if kind == "audio" && audio_codec.is_none() {
-            audio_codec = map.get(&format!("{prefix}.codec_name")).cloned();
-            audio_channels = map
+        if kind == "audio" {
+            let channels = map
                 .get(&format!("{prefix}.channels"))
                 .and_then(|v| v.parse::<u32>().ok())
                 .unwrap_or(0);
+            if audio_codec.is_none() {
+                audio_codec = map.get(&format!("{prefix}.codec_name")).cloned();
+                audio_channels = channels;
+            }
+            audio_streams.push(crate::plan::AudioStreamInfo {
+                ordinal: audio_streams.len() as u32,
+                codec: map
+                    .get(&format!("{prefix}.codec_name"))
+                    .cloned()
+                    .unwrap_or_default(),
+                channels,
+                title: map
+                    .get(&format!("{prefix}.tags.title"))
+                    .cloned()
+                    .unwrap_or_default(),
+            });
         }
     }
 
     let index = video_index?;
     let prefix = format!("streams.stream.{index}");
 
-    let width = map
+    // The strict probe must not invent metadata: a video stream that lacks
+    // width, height, fps or codec makes info_from_flat fail, so the caller
+    // can tell a real probe from a guess.
+    let width = match map
         .get(&format!("{prefix}.width"))
         .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(1920)
-        .max(1);
-    let height = map
+    {
+        Some(w) if w > 0 => w,
+        _ => return None,
+    };
+    let height = match map
         .get(&format!("{prefix}.height"))
         .and_then(|v| v.parse::<u32>().ok())
-        .unwrap_or(1080)
-        .max(1);
-    let codec = map
+    {
+        Some(h) if h > 0 => h,
+        _ => return None,
+    };
+    let codec = match map
         .get(&format!("{prefix}.codec_name"))
-        .cloned()
-        .unwrap_or_else(|| "h264".into());
+        .map(|s| s.as_str())
+    {
+        Some(c) if !c.trim().is_empty() => c.to_string(),
+        _ => return None,
+    };
 
-    let fps = map
+    let fps = match map
         .get(&format!("{prefix}.r_frame_rate"))
         .and_then(|v| parse_fps(v))
-        .unwrap_or(60.0);
+    {
+        Some(f) if f.is_finite() && f > 0.0 => f,
+        _ => return None,
+    };
 
     let mut duration = map
         .get("format.duration")
@@ -466,6 +495,7 @@ fn info_from_flat(map: &HashMap<String, String>) -> Option<VideoInfo> {
         pix_fmt: field(map, &prefix, "pix_fmt"),
         color_transfer: field(map, &prefix, "color_transfer"),
         audio_channels,
+        audio_streams,
     })
 }
 
@@ -546,6 +576,7 @@ fn fallback_probe(path: &str) -> VideoInfo {
         pix_fmt: String::new(),
         color_transfer: String::new(),
         audio_channels: 0,
+        audio_streams: Vec::new(),
     }
 }
 
@@ -1025,6 +1056,7 @@ mod tests {
                    streams.stream.0.codec_type=\"video\"
                    streams.stream.0.width=1920
                    streams.stream.0.height=1080
+                   streams.stream.0.r_frame_rate=\"30/1\"
                    streams.stream.0.pix_fmt=\"yuv420p10le\"
                    streams.stream.0.color_transfer=\"smpte2084\"
                    streams.stream.0.color_primaries=\"bt2020\"
@@ -1050,8 +1082,10 @@ mod tests {
     #[test]
     fn legacy_rotate_tag_is_still_understood() {
         let raw = "streams.stream.0.codec_type=\"video\"
+                   streams.stream.0.codec_name=\"h264\"
                    streams.stream.0.width=1280
                    streams.stream.0.height=720
+                   streams.stream.0.r_frame_rate=\"30/1\"
                    streams.stream.0.tags.rotate=90
                    format.duration=3
 ";

@@ -44,9 +44,9 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
         }
         "original_cleanup" => {
             if pl {
-                "Oryginał po eksporcie przyciętego klipu"
+                "Oryginalny plik po eksporcie"
             } else {
-                "Original after exporting a trimmed clip"
+                "Original file after export"
             }
         }
         "cleanup_ask" => {
@@ -124,6 +124,27 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Następny klip"
             } else {
                 "Next clip"
+            }
+        }
+        "minimize" => {
+            if pl {
+                "Minimalizuj"
+            } else {
+                "Minimize"
+            }
+        }
+        "maximize" => {
+            if pl {
+                "Maksymalizuj"
+            } else {
+                "Maximize"
+            }
+        }
+        "restore" => {
+            if pl {
+                "Przywróć"
+            } else {
+                "Restore"
             }
         }
         "fullscreen" => {
@@ -434,6 +455,69 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Settings"
             }
         }
+        "settings_search" => {
+            if pl {
+                "Szukaj w ustawieniach…"
+            } else {
+                "Search settings…"
+            }
+        }
+        "search_no_pages" => {
+            if pl {
+                "Brak pasujących stron"
+            } else {
+                "No matching pages"
+            }
+        }
+        "search_shortcut_one" => {
+            if pl {
+                "skrót w Skrótach"
+            } else {
+                "shortcut in Keybinds"
+            }
+        }
+        "search_shortcuts_few" => {
+            if pl {
+                "skróty w Skrótach"
+            } else {
+                "shortcuts in Keybinds"
+            }
+        }
+        "search_shortcuts" => {
+            if pl {
+                "skrótów w Skrótach"
+            } else {
+                "shortcuts in Keybinds"
+            }
+        }
+        "settings_general" => {
+            if pl {
+                "Ogólne"
+            } else {
+                "General"
+            }
+        }
+        "settings_folders" => {
+            if pl {
+                "Foldery"
+            } else {
+                "Folders"
+            }
+        }
+        "settings_appearance" => {
+            if pl {
+                "Wygląd"
+            } else {
+                "Appearance"
+            }
+        }
+        "settings_playback_export" => {
+            if pl {
+                "Odtwarzanie i pliki"
+            } else {
+                "Playback & files"
+            }
+        }
         "language" => {
             if pl {
                 "Język"
@@ -446,6 +530,20 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Folder wynikowy"
             } else {
                 "Output folder"
+            }
+        }
+        "output_folder_hint" => {
+            if pl {
+                "Tutaj trafiają wyeksportowane klipy i zrzuty klatek."
+            } else {
+                "Exported clips and frame captures are saved here."
+            }
+        }
+        "reset_output_folder" => {
+            if pl {
+                "Przywróć domyślny folder wynikowy"
+            } else {
+                "Restore the default output folder"
             }
         }
         "choose" => {
@@ -485,9 +583,16 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
         }
         "gallery_startup" => {
             if pl {
-                "Otwieraj galerię przy starcie (gdy jest folder NVIDIA)"
+                "Otwieraj galerię przy starcie"
             } else {
-                "Open gallery on startup (when the NVIDIA folder exists)"
+                "Open gallery on startup"
+            }
+        }
+        "gallery_show_output" => {
+            if pl {
+                "Uwzględniaj folder wynikowy w galerii"
+            } else {
+                "Include the output folder in the gallery"
             }
         }
         "gallery_dir" => {
@@ -502,6 +607,83 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Dodaj folder"
             } else {
                 "Add folder"
+            }
+        }
+        "no_gallery_folders" => {
+            if pl {
+                "Brak folderów z nagraniami"
+            } else {
+                "No recording folders"
+            }
+        }
+        "gallery_folder_actions" => {
+            if pl {
+                "Opcje folderu"
+            } else {
+                "Folder options"
+            }
+        }
+        "add_default_gallery_folder" => {
+            if pl {
+                "Dodaj domyślny folder"
+            } else {
+                "Add the default folder"
+            }
+        }
+        "primary_gallery_folder" => {
+            if pl {
+                "Folder główny"
+            } else {
+                "Primary folder"
+            }
+        }
+        "replace_gallery_folder" => {
+            if pl {
+                "Zmień folder galerii"
+            } else {
+                "Change gallery folder"
+            }
+        }
+        "move_folder_up" => {
+            if pl {
+                "Przenieś folder wyżej"
+            } else {
+                "Move folder up"
+            }
+        }
+        "move_folder_down" => {
+            if pl {
+                "Przenieś folder niżej"
+            } else {
+                "Move folder down"
+            }
+        }
+        "folder_missing" => {
+            if pl {
+                "Ten folder nie istnieje"
+            } else {
+                "That folder does not exist"
+            }
+        }
+        "open_failed" => {
+            if pl {
+                "Nie można otworzyć folderu"
+            } else {
+                "Could not open the folder"
+            }
+        }
+        "gallery_folder_duplicate" => {
+            if pl {
+                "Ten folder jest już w galerii."
+            } else {
+                "This folder is already in the gallery."
+            }
+        }
+        "folder_unavailable" => {
+            if pl {
+                "Folder jest niedostępny."
+            } else {
+                "This folder is unavailable."
             }
         }
         "remove_folder" => {
@@ -665,6 +847,48 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "no audio"
             }
         }
+        "exp_audio_tracks" => {
+            if pl {
+                "Ścieżki dźwiękowe w eksporcie"
+            } else {
+                "Audio tracks in the export"
+            }
+        }
+        "tray_open" => {
+            if pl {
+                "Otwórz CutGut"
+            } else {
+                "Open CutGut"
+            }
+        }
+        "tray_save_clip" => {
+            if pl {
+                "Zapisz klip teraz"
+            } else {
+                "Save clip now"
+            }
+        }
+        "tray_disable" => {
+            if pl {
+                "Wyłącz klipy"
+            } else {
+                "Turn off clips"
+            }
+        }
+        "tray_enable" => {
+            if pl {
+                "Włącz klipy"
+            } else {
+                "Turn on clips"
+            }
+        }
+        "tray_exit" => {
+            if pl {
+                "Zamknij CutGut"
+            } else {
+                "Exit CutGut"
+            }
+        }
         "fps" => "FPS",
         "editor" => {
             if pl {
@@ -680,18 +904,74 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Preview"
             }
         }
-        "light_theme" => {
+        "theme_dark_label" => {
             if pl {
-                "Włącz jasny motyw"
+                "Ciemny"
             } else {
-                "Switch to light theme"
+                "Dark"
             }
         }
-        "dark_theme" => {
+        "accent_custom" => {
             if pl {
-                "Włącz ciemny motyw"
+                "Własny kolor akcentu"
             } else {
-                "Switch to dark theme"
+                "Custom accent color"
+            }
+        }
+        "accent_hue" => {
+            if pl {
+                "Odcień"
+            } else {
+                "Hue"
+            }
+        }
+        "accent_blue" => {
+            if pl {
+                "Niebieski"
+            } else {
+                "Blue"
+            }
+        }
+        "accent_orange" => {
+            if pl {
+                "Pomarańczowy"
+            } else {
+                "Orange"
+            }
+        }
+        "accent_green" => {
+            if pl {
+                "Zielony"
+            } else {
+                "Green"
+            }
+        }
+        "accent_purple" => {
+            if pl {
+                "Fioletowy"
+            } else {
+                "Purple"
+            }
+        }
+        "accent_red" => {
+            if pl {
+                "Czerwony"
+            } else {
+                "Red"
+            }
+        }
+        "accent_neutral" => {
+            if pl {
+                "Neutralny"
+            } else {
+                "Neutral"
+            }
+        }
+        "theme_light_label" => {
+            if pl {
+                "Jasny"
+            } else {
+                "Light"
             }
         }
         "favorites" => {
@@ -706,6 +986,447 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Dodaj do ulubionych"
             } else {
                 "Add to favorites"
+            }
+        }
+        "updates" => {
+            if pl {
+                "Aktualizacje"
+            } else {
+                "Updates"
+            }
+        }
+        "installed_version" => {
+            if pl {
+                "Zainstalowana wersja"
+            } else {
+                "Installed version"
+            }
+        }
+        "view_update" => {
+            if pl {
+                "Pełny changelog"
+            } else {
+                "Full changelog"
+            }
+        }
+        "current_version" => {
+            if pl {
+                "Stara"
+            } else {
+                "Old"
+            }
+        }
+        "new_version" => {
+            if pl {
+                "Nowa"
+            } else {
+                "New"
+            }
+        }
+        "check_now" => {
+            if pl {
+                "Sprawdź teraz"
+            } else {
+                "Check now"
+            }
+        }
+        "check_updates_startup" => {
+            if pl {
+                "Sprawdzaj przy starcie"
+            } else {
+                "Check at startup"
+            }
+        }
+        "update_checking" => {
+            if pl {
+                "Sprawdzam GitHub…"
+            } else {
+                "Checking GitHub…"
+            }
+        }
+        "update_current" => {
+            if pl {
+                "Masz najnowszą wersję."
+            } else {
+                "You're up to date."
+            }
+        }
+        "update_local_ahead" => {
+            if pl {
+                "Jesteś na lokalnej wersji developerskiej (nowszej niż GitHub)."
+            } else {
+                "You're on a local development version (newer than GitHub)."
+            }
+        }
+        "update_not_checked" => {
+            if pl {
+                "Jeszcze nie sprawdzano."
+            } else {
+                "Not checked yet."
+            }
+        }
+        "update_ready" => {
+            if pl {
+                "Sprawdź dostępność aktualizacji"
+            } else {
+                "Check for updates"
+            }
+        }
+        "update_available" => {
+            if pl {
+                "Dostępna aktualizacja"
+            } else {
+                "Update available"
+            }
+        }
+        "available_new_update" => {
+            if pl {
+                "Dostępna nowa aktualizacja"
+            } else {
+                "New update available"
+            }
+        }
+        "download_size" => {
+            if pl {
+                "Rozmiar"
+            } else {
+                "Size"
+            }
+        }
+        "compared_installed" => {
+            if pl {
+                "Różnica względem zainstalowanej wersji"
+            } else {
+                "Change compared with the installed build"
+            }
+        }
+        "download_new_version" => {
+            if pl {
+                "Pobierz nową wersję"
+            } else {
+                "Download new version"
+            }
+        }
+        "dont_show_again" => {
+            if pl {
+                "Nie pokazuj więcej"
+            } else {
+                "Don't show again"
+            }
+        }
+        "update_failed" => {
+            if pl {
+                "Nie udało się sprawdzić aktualizacji"
+            } else {
+                "Could not check for updates"
+            }
+        }
+        "open_release" => {
+            if pl {
+                "Otwórz stronę wydania"
+            } else {
+                "Open release page"
+            }
+        }
+        "release_history" => {
+            if pl {
+                "Historia wydań"
+            } else {
+                "Release history"
+            }
+        }
+        "release_channel" => {
+            if pl {
+                "Kanał wydań"
+            } else {
+                "Release channel"
+            }
+        }
+        "channel_stable" => {
+            if pl {
+                "Stable"
+            } else {
+                "Stable"
+            }
+        }
+        "channel_beta" => {
+            if pl {
+                "Beta"
+            } else {
+                "Beta"
+            }
+        }
+        "channel_hint" => {
+            if pl {
+                "Beta pokazuje też wydania testowe"
+            } else {
+                "Beta also offers pre-releases"
+            }
+        }
+        "download_restart" => {
+            if pl {
+                "Pobierz i uruchom ponownie"
+            } else {
+                "Download & restart"
+            }
+        }
+        "download_progress" => {
+            if pl {
+                "Pobieranie"
+            } else {
+                "Downloading"
+            }
+        }
+        "tag_latest" => {
+            if pl {
+                "Najnowsza"
+            } else {
+                "Latest"
+            }
+        }
+        "tag_installed" => {
+            if pl {
+                "Zainstalowana"
+            } else {
+                "Installed"
+            }
+        }
+        "tag_hotfix" => {
+            if pl {
+                "Poprawka"
+            } else {
+                "Hotfix"
+            }
+        }
+        "installed_build_running" => {
+            if pl {
+                "Ta wersja jest teraz uruchomiona"
+            } else {
+                "This build is running now"
+            }
+        }
+        "all_releases" => {
+            if pl {
+                "Wszystkie wydania na GitHub"
+            } else {
+                "All releases on GitHub"
+            }
+        }
+        "whats_new" => {
+            if pl {
+                "Co nowego?"
+            } else {
+                "What's new?"
+            }
+        }
+        "no_release_notes" => {
+            if pl {
+                "To wydanie nie ma opisu."
+            } else {
+                "This release has no notes."
+            }
+        }
+        "download_update" => {
+            if pl {
+                "Pobierz aktualizację"
+            } else {
+                "Download update"
+            }
+        }
+        "downloading_update" => {
+            if pl {
+                "Pobieranie aktualizacji…"
+            } else {
+                "Downloading update…"
+            }
+        }
+        "download_hint" => {
+            if pl {
+                "Plik trafi do folderu Pobrane. Możesz zamknąć to okno."
+            } else {
+                "The file is saved to Downloads. You can close this window."
+            }
+        }
+        "update_saved" => {
+            if pl {
+                "Pobrano aktualizację."
+            } else {
+                "Update downloaded."
+            }
+        }
+        "download_done_hint" => {
+            if pl {
+                "Zamknij CutGut i uruchom pobrany plik, aby zaktualizować."
+            } else {
+                "Close CutGut and run the downloaded file to update."
+            }
+        }
+        "download_failed" => {
+            if pl {
+                "Nie udało się pobrać aktualizacji"
+            } else {
+                "Could not download the update"
+            }
+        }
+        "show_folder" => {
+            if pl {
+                "Pokaż folder"
+            } else {
+                "Show folder"
+            }
+        }
+        "install_update" => {
+            if pl {
+                "Zainstaluj aktualizację"
+            } else {
+                "Install update"
+            }
+        }
+        "installer_hint" => {
+            if pl {
+                "Instalator zastąpi starą wersję i odświeży skrót w menu Start."
+            } else {
+                "The installer replaces the old version and refreshes the Start menu shortcut."
+            }
+        }
+        "update_later" => {
+            if pl {
+                "E, zrobię to później"
+            } else {
+                "Nah, do it later"
+            }
+        }
+        "ffmpeg_required" => {
+            if pl {
+                "CutGut potrzebuje FFmpeg"
+            } else {
+                "CutGut needs FFmpeg"
+            }
+        }
+        "ffmpeg_explain" => {
+            if pl {
+                "FFmpeg czyta klipy i koduje eksporty. Nie jest dołączony do CutGuta. Pobierz oficjalny build Windows (około 120 MB) albo wskaż plik ffmpeg.exe, który już masz."
+            } else {
+                "FFmpeg reads clips and encodes exports. It is not bundled with CutGut. Download the official Windows build (about 120 MB) or point to an ffmpeg.exe you already have."
+            }
+        }
+        "ffmpeg_download" => {
+            if pl {
+                "Pobierz FFmpeg"
+            } else {
+                "Download FFmpeg"
+            }
+        }
+        "ffmpeg_locate" => {
+            if pl {
+                "Mam już FFmpeg…"
+            } else {
+                "I already have it…"
+            }
+        }
+        "ffmpeg_later" => {
+            if pl {
+                "Później"
+            } else {
+                "Later"
+            }
+        }
+        "ffmpeg_downloading" => {
+            if pl {
+                "Pobieranie FFmpeg…"
+            } else {
+                "Downloading FFmpeg…"
+            }
+        }
+        "ffmpeg_download_hint" => {
+            if pl {
+                "Około 120 MB. Pliki trafią do folderu konfiguracji CutGuta i będą używane przy kolejnych uruchomieniach."
+            } else {
+                "About 120 MB. The files go into the CutGut config folder and are reused on later launches."
+            }
+        }
+        "ffmpeg_retry" => {
+            if pl {
+                "Spróbuj ponownie"
+            } else {
+                "Try again"
+            }
+        }
+        "install_ffmpeg" => {
+            if pl {
+                "Zainstaluj FFmpeg…"
+            } else {
+                "Install FFmpeg…"
+            }
+        }
+        "assign_game" => {
+            if pl {
+                "Przypisz do gry"
+            } else {
+                "Assign to game"
+            }
+        }
+        "game_name" => {
+            if pl {
+                "Gra lub kategoria"
+            } else {
+                "Game or category"
+            }
+        }
+        "game_name_hint" => {
+            if pl {
+                "np. Necesse"
+            } else {
+                "e.g. Necesse"
+            }
+        }
+        "game_icon" => {
+            if pl {
+                "Ikona"
+            } else {
+                "Icon"
+            }
+        }
+        "choose_image" => {
+            if pl {
+                "Wybierz obraz…"
+            } else {
+                "Choose image…"
+            }
+        }
+        "use_automatic" => {
+            if pl {
+                "Użyj automatycznej"
+            } else {
+                "Use automatic"
+            }
+        }
+        "icon_automatic" => {
+            if pl {
+                "Automatyczna (Steam lub inicjał)"
+            } else {
+                "Automatic (Steam or initial)"
+            }
+        }
+        "auto_icon_note" => {
+            if pl {
+                "Bez własnej ikony CutGut szuka gry na Steam. Jeśli nic nie znajdzie, rysuje pierwszą literę w kolorze wyliczonym z nazwy."
+            } else {
+                "Without a custom icon, CutGut searches Steam. If it finds nothing, it draws the first letter with a colour derived from the name."
+            }
+        }
+        "assigned" => {
+            if pl {
+                "Przypisano"
+            } else {
+                "Assigned"
+            }
+        }
+        "icon_failed" => {
+            if pl {
+                "Nie udało się użyć tego obrazu"
+            } else {
+                "Could not use that image"
             }
         }
         "remove_favorite" => {
@@ -882,6 +1603,13 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Liczba klipów"
             } else {
                 "Clips"
+            }
+        }
+        "clip_one" => {
+            if pl {
+                "klip"
+            } else {
+                "clip"
             }
         }
         "clips_short" => {
@@ -1354,6 +2082,1049 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Limit jest większy, niż ten klip potrzebuje — plik wyjdzie mniejszy"
             } else {
                 "The limit is larger than this clip needs — the file will come out smaller"
+            }
+        }
+        "add_watch_folder" => {
+            if pl {
+                "Dodaj folder obserwowany"
+            } else {
+                "Add watch folder"
+            }
+        }
+        "folder_browse" => {
+            if pl {
+                "Przeglądaj"
+            } else {
+                "Browse"
+            }
+        }
+        "folder_open" => {
+            if pl {
+                "Otwórz"
+            } else {
+                "Open"
+            }
+        }
+        "folder_reset" => {
+            if pl {
+                "Przywróć"
+            } else {
+                "Reset"
+            }
+        }
+        "folder_ready" => {
+            if pl {
+                "Folder istnieje"
+            } else {
+                "Folder exists"
+            }
+        }
+        "folder_empty" => {
+            if pl {
+                "Brak klipów"
+            } else {
+                "No clips"
+            }
+        }
+        "primary_short" => {
+            if pl {
+                "Główny"
+            } else {
+                "Primary"
+            }
+        }
+        "gallery_show_output_hint" => {
+            if pl {
+                "Wyeksportowane klipy pojawią się na liście obok nagrań."
+            } else {
+                "Exported clips show up next to your recordings."
+            }
+        }
+        "press_any_key" => {
+            if pl {
+                "Naciśnij klawisz..."
+            } else {
+                "Press any key..."
+            }
+        }
+        "kb_cap_hint" => {
+            if pl {
+                "Kliknij i naciśnij klawisz, aby zmienić"
+            } else {
+                "Click, then press a key to change it"
+            }
+        }
+        "press_any_key_cancel" => {
+            if pl {
+                "Naciśnij klawisz, aby przypisać. Esc anuluje."
+            } else {
+                "Press a key to bind it. Esc cancels."
+            }
+        }
+        "reset_keybind" => {
+            if pl {
+                "Przywróć ten skrót"
+            } else {
+                "Reset this shortcut"
+            }
+        }
+        "reset_all_keybinds" => {
+            if pl {
+                "Przywróć wszystkie"
+            } else {
+                "Reset all to defaults"
+            }
+        }
+        "edit_keybinds" => {
+            if pl {
+                "Edytuj skróty"
+            } else {
+                "Edit keybinds"
+            }
+        }
+        "keyboard_title" => {
+            if pl {
+                "Keybinds"
+            } else {
+                "Keybinds"
+            }
+        }
+        "keyboard_hint" => {
+            if pl {
+                "Kliknij klawisz, aby zobaczyć i zmienić jego funkcję — albo wybierz funkcję z listy i naciśnij nowy skrót. Zajęty klawisz zamieni się miejscami."
+            } else {
+                "Click a key to see and change what it does — or pick a function from the list and press its new shortcut. A taken key swaps places."
+            }
+        }
+        "kb_press_shortcut" => {
+            if pl {
+                "Naciśnij skrót…"
+            } else {
+                "Press shortcut…"
+            }
+        }
+        "kb_esc_cancel" => {
+            if pl {
+                "Esc anuluje"
+            } else {
+                "Esc cancels"
+            }
+        }
+        "kb_pick_hint" => {
+            if pl {
+                "Kliknij klawisz, aby go zmienić, albo funkcję z listy — wtedy naciśnij nowy skrót."
+            } else {
+                "Click a key to change it, or a function from the list — then press its new shortcut."
+            }
+        }
+        "kb_pick_key" => {
+            if pl {
+                "Kliknij, aby wybrać ten klawisz"
+            } else {
+                "Click to pick this key"
+            }
+        }
+        "kb_modifier_hint" => {
+            if pl {
+                "Dodaj ten modyfikator do kombinacji"
+            } else {
+                "Add this modifier to the combination"
+            }
+        }
+        "kb_esc_hint" => {
+            if pl {
+                "Esc zamyka tę planszę"
+            } else {
+                "Esc closes this sheet"
+            }
+        }
+        "kb_no_function" => {
+            if pl {
+                "Ten klawisz nic nie robi"
+            } else {
+                "This key does nothing"
+            }
+        }
+        "kb_assign_hint" => {
+            if pl {
+                "Kliknij funkcję, aby przypisać ją do wybranego klawisza."
+            } else {
+                "Click a function to give it the selected key."
+            }
+        }
+        "kb_swapped" => {
+            if pl {
+                "Zamieniono z"
+            } else {
+                "Swapped with"
+            }
+        }
+        "kb_functions" => {
+            if pl {
+                "Funkcje"
+            } else {
+                "Functions"
+            }
+        }
+        "kb_clips" => {
+            if pl {
+                "Klipy"
+            } else {
+                "Clips"
+            }
+        }
+        "kb_showing_on" => {
+            if pl {
+                "Pokazuję skróty klawisza"
+            } else {
+                "Showing key binds on"
+            }
+        }
+        "kb_show_all" => {
+            if pl {
+                "Pokaż wszystkie"
+            } else {
+                "Show all"
+            }
+        }
+        "kb_used_by_one" => {
+            if pl {
+                "Używany przez 1 skrót"
+            } else {
+                "Used by 1 key bind"
+            }
+        }
+        "kb_used_by" => {
+            if pl {
+                "Używany przez {} skrótów"
+            } else {
+                "Used by {} key binds"
+            }
+        }
+        "kb_unbound" => {
+            if pl {
+                "Odpięto"
+            } else {
+                "Unbound"
+            }
+        }
+        "kb_unbind" => {
+            if pl {
+                "Unbind"
+            } else {
+                "Unbind"
+            }
+        }
+        "kb_show_every_again" => {
+            if pl {
+                "Kliknij, aby pokazać wszystkie skróty ponownie"
+            } else {
+                "Click to show every key bind again"
+            }
+        }
+        "kb_show_free" => {
+            if pl {
+                "Pokaż wolne klawisze"
+            } else {
+                "Show free keys"
+            }
+        }
+        "kb_duplicate_hint" => {
+            if pl {
+                "Ten klawisz jest przypisany do więcej niż jednej funkcji."
+            } else {
+                "This key is assigned to more than one function."
+            }
+        }
+        "kb_clip_unregistrable" => {
+            if pl {
+                "Tej kombinacji nie da się użyć jako globalnego skrótu klipu — naciśnij inną."
+            } else {
+                "That combination can't be a global clip hotkey — press another one."
+            }
+        }
+        "output_same_as_source" => {
+            if pl {
+                "Zapisuj eksporty obok edytowanego klipu"
+            } else {
+                "Save exports next to the edited clip"
+            }
+        }
+        "output_same_as_source_hint" => {
+            if pl {
+                "Edytowany klip z NVIDIA/Valorant wyląduje w tym samym folderze, zamiast w folderze eksportów."
+            } else {
+                "An edited clip from NVIDIA/Valorant lands in the same folder instead of the export folder."
+            }
+        }
+        "recorder_organize_by_app" => {
+            if pl {
+                "Osobny folder dla każdej gry/aplikacji"
+            } else {
+                "Separate folder per game/app"
+            }
+        }
+        "recorder_organize_by_app_hint" => {
+            if pl {
+                "Klipy trafiają do podfolderu z nazwą gry/aplikacji, jak w NVIDIA."
+            } else {
+                "Clips land in a subfolder named after the game/app, like NVIDIA."
+            }
+        }
+        "kb_act_play" => {
+            if pl {
+                "Odtwarzanie / pauza"
+            } else {
+                "Play / pause"
+            }
+        }
+        "kb_act_fullscreen" => {
+            if pl {
+                "Pełny ekran"
+            } else {
+                "Fullscreen"
+            }
+        }
+        "kb_act_open" => {
+            if pl {
+                "Otwórz wideo"
+            } else {
+                "Open video"
+            }
+        }
+        "kb_act_trim_in" => {
+            if pl {
+                "Początek cięcia"
+            } else {
+                "Trim IN"
+            }
+        }
+        "kb_act_trim_out" => {
+            if pl {
+                "Koniec cięcia"
+            } else {
+                "Trim OUT"
+            }
+        }
+        "kb_act_step_back" => {
+            if pl {
+                "Sekunda do tyłu"
+            } else {
+                "One second back"
+            }
+        }
+        "kb_act_step_forward" => {
+            if pl {
+                "Sekunda do przodu"
+            } else {
+                "One second forward"
+            }
+        }
+        "kb_act_frame_back" => {
+            if pl {
+                "Klatka do tyłu"
+            } else {
+                "One frame back"
+            }
+        }
+        "kb_act_frame_forward" => {
+            if pl {
+                "Klatka do przodu"
+            } else {
+                "One frame forward"
+            }
+        }
+        "kb_act_jump_start" => {
+            if pl {
+                "Początek klipu"
+            } else {
+                "Start of clip"
+            }
+        }
+        "kb_act_jump_end" => {
+            if pl {
+                "Koniec klipu"
+            } else {
+                "End of clip"
+            }
+        }
+        "kb_act_zoom_in" => {
+            if pl {
+                "Przybliż"
+            } else {
+                "Zoom in"
+            }
+        }
+        "kb_act_zoom_out" => {
+            if pl {
+                "Oddal"
+            } else {
+                "Zoom out"
+            }
+        }
+        "kb_act_zoom_reset" => {
+            if pl {
+                "Reset przybliżenia"
+            } else {
+                "Reset zoom"
+            }
+        }
+        "kb_act_snapshot" => {
+            if pl {
+                "Klatka PNG"
+            } else {
+                "PNG frame"
+            }
+        }
+        "kb_act_gallery_back" => {
+            if pl {
+                "Galeria / edytor"
+            } else {
+                "Gallery / editor"
+            }
+        }
+        "kb_act_import" => {
+            if pl {
+                "Importuj klipy"
+            } else {
+                "Import clips"
+            }
+        }
+        "kb_act_prev" => {
+            if pl {
+                "Poprzedni klip"
+            } else {
+                "Previous clip"
+            }
+        }
+        "kb_act_next" => {
+            if pl {
+                "Następny klip"
+            } else {
+                "Next clip"
+            }
+        }
+        "kb_act_select_all" => {
+            if pl {
+                "Zaznacz wszystko"
+            } else {
+                "Select all"
+            }
+        }
+        "conflicts_with" => {
+            if pl {
+                "Koliduje z"
+            } else {
+                "Conflicts with"
+            }
+        }
+        "kb_hint_step" => {
+            if pl {
+                "Shift + strzałki przewijają o jedną klatkę"
+            } else {
+                "Shift + arrows step one frame"
+            }
+        }
+        "kb_hint_frame" => {
+            if pl {
+                "Przecinek i kropka też przewijają o klatkę"
+            } else {
+                ", and . also step one frame"
+            }
+        }
+        "kb_hint_zoom" => {
+            if pl {
+                "Ctrl + kółko myszy też przybliża"
+            } else {
+                "Ctrl + scroll wheel also zooms"
+            }
+        }
+        "kb_hint_gallery_back" => {
+            if pl {
+                "Esc także wraca do edytora"
+            } else {
+                "Escape also leaves the gallery"
+            }
+        }
+        "settings_background" => {
+            if pl {
+                "Tło"
+            } else {
+                "Background"
+            }
+        }
+        "settings_accent" => {
+            if pl {
+                "Kolor akcentu"
+            } else {
+                "Accent color"
+            }
+        }
+        "search_results" => {
+            if pl {
+                "Wyniki wyszukiwania"
+            } else {
+                "Search results"
+            }
+        }
+        "search_no_hits" => {
+            if pl {
+                "Brak wyników"
+            } else {
+                "No matching settings"
+            }
+        }
+        "search_hint" => {
+            if pl {
+                "Spróbuj: zoom, tło, ffmpeg, eksport…"
+            } else {
+                "Try: zoom, background, ffmpeg, export…"
+            }
+        }
+        "search_clear" => {
+            if pl {
+                "Wyczyść"
+            } else {
+                "Clear"
+            }
+        }
+        "recorder_clips" => {
+            if pl {
+                "Klipy"
+            } else {
+                "Clips"
+            }
+        }
+        "recorder_enable" => {
+            if pl {
+                "Włącz klipy (bufor powtórek)"
+            } else {
+                "Enable clips (replay buffer)"
+            }
+        }
+        "recorder_active" => {
+            if pl {
+                "Bufor aktywny"
+            } else {
+                "Buffer active"
+            }
+        }
+        "recorder_off" => {
+            if pl {
+                "Wyłączone"
+            } else {
+                "Off"
+            }
+        }
+        "recorder_starting" => {
+            if pl {
+                "Uruchamianie rejestratora…"
+            } else {
+                "Starting recorder…"
+            }
+        }
+        "recorder_stopping" => {
+            if pl {
+                "Zatrzymywanie…"
+            } else {
+                "Stopping…"
+            }
+        }
+        "recorder_failed" => {
+            if pl {
+                "Błąd rejestratora"
+            } else {
+                "Recorder error"
+            }
+        }
+        "recorder_ready" => {
+            if pl {
+                "Klipy gotowe"
+            } else {
+                "Clips ready"
+            }
+        }
+        "recorder_clip_saved" => {
+            if pl {
+                "Klip zapisany w galerii"
+            } else {
+                "Clip saved to the gallery"
+            }
+        }
+        "recorder_hotkey" => {
+            if pl {
+                "Skrót klipa"
+            } else {
+                "Clip hotkey"
+            }
+        }
+        "recorder_hotkey_press" => {
+            if pl {
+                "Naciśnij klawisze"
+            } else {
+                "Press keys"
+            }
+        }
+        "recorder_seconds" => {
+            if pl {
+                "Długość klipa"
+            } else {
+                "Clip length"
+            }
+        }
+        "recorder_fps" => {
+            if pl {
+                "FPS nagrania"
+            } else {
+                "Recording FPS"
+            }
+        }
+        "recorder_monitor" => {
+            if pl {
+                "Monitor"
+            } else {
+                "Monitor"
+            }
+        }
+        "recorder_monitor_auto" => {
+            if pl {
+                "Automatycznie"
+            } else {
+                "Auto"
+            }
+        }
+        "recorder_audio" => {
+            if pl {
+                "Audio"
+            } else {
+                "Audio"
+            }
+        }
+        "recorder_audio_apps" => {
+            if pl {
+                "Każda aplikacja osobno"
+            } else {
+                "Per application"
+            }
+        }
+        "recorder_audio_system" => {
+            if pl {
+                "Urządzenie wyjściowe"
+            } else {
+                "Output device"
+            }
+        }
+        "recorder_audio_both" => {
+            if pl {
+                "Aplikacje + system (zabezpieczenie)"
+            } else {
+                "Apps + system safety"
+            }
+        }
+        "recorder_audio_both_hint" => {
+            if pl {
+                "Osobny utwór dla każdej grającej aplikacji plus pełny miks systemowy — nic, co słychać, nie zostanie pominięte."
+            } else {
+                "A separate track for every sounding app, plus a full system-mix safety track — nothing you can hear is ever left out."
+            }
+        }
+        "recorder_audio_auto" => {
+            if pl {
+                "Wykrywaj aplikacje z dźwiękiem"
+            } else {
+                "Auto-detect sounding apps"
+            }
+        }
+        "recorder_audio_auto_hint" => {
+            if pl {
+                "Aplikacje grające dźwięk (także w tle) automatycznie dostają własny utwór."
+            } else {
+                "Apps playing sound (even in the background) automatically get their own track."
+            }
+        }
+        "recorder_audio_threshold" => {
+            if pl {
+                "Minimalna głośność"
+            } else {
+                "Minimum volume"
+            }
+        }
+        "recorder_audio_threshold_hint" => {
+            if pl {
+                "Aplikacje cichsze od tego poziomu liczą się jako bezgłośne i nie dostają własnego utworu."
+            } else {
+                "Apps quieter than this count as silent and get no track of their own."
+            }
+        }
+        "recorder_audio_include" => {
+            if pl {
+                "Zawsze nagrywaj"
+            } else {
+                "Always capture"
+            }
+        }
+        "recorder_audio_include_hint" => {
+            if pl {
+                "Te aplikacje zawsze dostają własny utwór, gdy trzymają sesję audio."
+            } else {
+                "These apps always get their own track while they hold an audio session."
+            }
+        }
+        "recorder_audio_exclude" => {
+            if pl {
+                "Nigdy nie nagrywaj"
+            } else {
+                "Never capture"
+            }
+        }
+        "recorder_audio_exclude_hint" => {
+            if pl {
+                "Bez osobnego utworu dla tych aplikacji. Przy włączonym utworze systemowym nadal je w nim słychać."
+            } else {
+                "No separate track for these apps. With the system safety track on, they are still audible inside it."
+            }
+        }
+        "recorder_audio_add_app" => {
+            if pl {
+                "Dodaj aplikację"
+            } else {
+                "Add app"
+            }
+        }
+        "recorder_audio_sounding" => {
+            if pl {
+                "Teraz gra:"
+            } else {
+                "Sounding now:"
+            }
+        }
+        "recorder_audio_none_sounding" => {
+            if pl {
+                "Żadna aplikacja nie gra teraz dźwięku."
+            } else {
+                "No apps are playing sound right now."
+            }
+        }
+        "recorder_audio_all_listed" => {
+            if pl {
+                "Wszystkie grające aplikacje są już na listach."
+            } else {
+                "All sounding apps are already on a list."
+            }
+        }
+        "recorder_audio_add_placeholder" => {
+            if pl {
+                "Dodaj aplikację..."
+            } else {
+                "Add app..."
+            }
+        }
+        "recorder_audio_show_sounding" => {
+            if pl {
+                "Pokaż grające aplikacje"
+            } else {
+                "Show sounding apps"
+            }
+        }
+        "recorder_audio_no_match" => {
+            if pl {
+                "Żadne grające aplikacje nie pasują."
+            } else {
+                "No sounding apps match."
+            }
+        }
+        "recorder_audio_add_to_always" => {
+            if pl {
+                "Dodaj do listy „Zawsze nagrywaj”"
+            } else {
+                "Add to Always capture"
+            }
+        }
+        "recorder_audio_add_to_never" => {
+            if pl {
+                "Dodaj do listy „Nigdy nie nagrywaj”"
+            } else {
+                "Add to Never capture"
+            }
+        }
+        "recorder_audio_refresh" => {
+            if pl {
+                "Odśwież pomiar głośności"
+            } else {
+                "Refresh volume levels"
+            }
+        }
+        "recorder_mic" => {
+            if pl {
+                "Mikrofon (osobny utwór)"
+            } else {
+                "Microphone (separate track)"
+            }
+        }
+        "recorder_discord" => {
+            if pl {
+                "Discord (osobny utwór)"
+            } else {
+                "Discord (separate track)"
+            }
+        }
+        "recorder_discord_on_always" => {
+            if pl {
+                "Discord jest już na liście „Zawsze nagrywaj” powyżej, więc ten przełącznik nie jest potrzebny."
+            } else {
+                "Discord is already on the Always capture list above, so this switch is not needed."
+            }
+        }
+        "recorder_discord_on_never" => {
+            if pl {
+                "Discord jest na liście „Nigdy nie nagrywaj”, więc osobny utwór dla niego nie powstanie."
+            } else {
+                "Discord is on the Never capture list, so it will not get a separate track."
+            }
+        }
+        "recorder_encoder" => {
+            if pl {
+                "Encoder"
+            } else {
+                "Encoder"
+            }
+        }
+        "recorder_encoder_auto" => {
+            if pl {
+                "Automatycznie (GPU)"
+            } else {
+                "Auto (GPU)"
+            }
+        }
+        "recorder_encoder_info_auto" => {
+            if pl {
+                "wybiera automatycznie najlepszy sprzętowy enkoder dla Twojej karty graficznej."
+            } else {
+                "picks the best hardware encoder for your graphics card automatically."
+            }
+        }
+        "recorder_encoder_info_hw" => {
+            if pl {
+                "nagrywają przez dedykowane układy GPU, przy minimalnym wpływie na FPS-y w grze."
+            } else {
+                "record through dedicated GPU chips, with minimal impact on game FPS."
+            }
+        }
+        "recorder_encoder_info_cpu" => {
+            if pl {
+                "działa na procesorze — unikaj podczas grania: zużywa dużo wydajności."
+            } else {
+                "runs on your processor — avoid while gaming: it costs a lot of performance."
+            }
+        }
+        "recorder_monitor_follow" => {
+            if pl {
+                "Podążaj za monitorem aktywnego okna"
+            } else {
+                "Follow focused window's monitor"
+            }
+        }
+        "recorder_monitor_auto_hint" => {
+            if pl {
+                "Auto podąża za monitorem z aktywnym oknem: przełącz aplikację, a nagrywanie przenosi się razem z Tobą — klip zawsze kończy się na monitorze aktywnym przy wciśnięciu skrótu."
+            } else {
+                "Auto follows the monitor with the focused window: switch apps and capture moves with you — a clip always ends on the monitor active when you press the hotkey."
+            }
+        }
+        "recorder_format" => {
+            if pl {
+                "Format klipu"
+            } else {
+                "Clip format"
+            }
+        }
+        "recorder_format_av1" => {
+            if pl {
+                "AV1 (mniejsze pliki)"
+            } else {
+                "AV1 (smaller files)"
+            }
+        }
+        "recorder_format_h264" => {
+            if pl {
+                "H.264 (większa zgodność)"
+            } else {
+                "H.264 (better compatibility)"
+            }
+        }
+        "recorder_format_hint" => {
+            if pl {
+                "AV1 daje mniej więcej połowę rozmiaru klipu przy tej samej jakości."
+            } else {
+                "AV1 gives roughly half the clip size at the same quality."
+            }
+        }
+        "preview_audio_tracks" => {
+            if pl {
+                "Dźwięk:"
+            } else {
+                "Audio:"
+            }
+        }
+        "preview_tracks_hint" => {
+            if pl {
+                "podgląd miksuje zaznaczone ścieżki z ich głośnością"
+            } else {
+                "preview mixes the checked tracks at their volumes"
+            }
+        }
+        "tracks_system_double" => {
+            if pl {
+                "„System output” zawiera już wszystkie aplikacje — łącząc go z utworami aplikacji, ich dźwięk słyszysz podwójnie. Odznacz go albo wyłącz utwory aplikacji."
+            } else {
+                "System output already contains every app — mixing it with the app tracks plays those sounds twice. Uncheck it, or turn the app tracks off."
+            }
+        }
+        "preview_merge_tracks" => {
+            if pl {
+                "Połącz ścieżki"
+            } else {
+                "Merge tracks"
+            }
+        }
+        "preview_merging" => {
+            if pl {
+                "Łączenie…"
+            } else {
+                "Merging…"
+            }
+        }
+        "preview_reset_levels" => {
+            if pl {
+                "Resetuj głośność"
+            } else {
+                "Reset levels"
+            }
+        }
+        "preview_merge_estimate" => {
+            if pl {
+                "Po połączeniu ≈ {new} (teraz {old}) — nowy plik obok oryginału."
+            } else {
+                "After merging ≈ {new} (now {old}) — saved next to the original."
+            }
+        }
+        "preview_merged_saved" => {
+            if pl {
+                "Połączony klip zapisany"
+            } else {
+                "Merged clip saved"
+            }
+        }
+        "preview_merge_failed" => {
+            if pl {
+                "Nie udało się połączyć ścieżek"
+            } else {
+                "Could not merge tracks"
+            }
+        }
+        "recorder_bitrate" => {
+            if pl {
+                "Bitrate wideo"
+            } else {
+                "Video bitrate"
+            }
+        }
+        "recorder_mic_device" => {
+            if pl {
+                "Mikrofon"
+            } else {
+                "Microphone"
+            }
+        }
+        "recorder_mic_default" => {
+            if pl {
+                "Domyślny mikrofon"
+            } else {
+                "Default microphone"
+            }
+        }
+        "recorder_mic_refresh" => {
+            if pl {
+                "Odśwież listę mikrofonów"
+            } else {
+                "Refresh microphone list"
+            }
+        }
+        "recorder_custom" => {
+            if pl {
+                "Własna…"
+            } else {
+                "Custom…"
+            }
+        }
+        "recorder_custom_seconds_hint" => {
+            if pl {
+                "Wpisz liczbę sekund i potwierdź Enter (5–600)."
+            } else {
+                "Type the seconds and press Enter (5–600)."
+            }
+        }
+        "recorder_custom_bitrate_hint" => {
+            if pl {
+                "Wpisz Mb/s i potwierdź Enter (2–80)."
+            } else {
+                "Type Mb/s and press Enter (2–80)."
+            }
+        }
+        "recorder_clip_size_estimate" => {
+            if pl {
+                "Szacowany rozmiar klipu: {size} ({seconds} s · wideo {mbps} Mb/s + audio ~{audio})"
+            } else {
+                "Estimated clip size: {size} ({seconds} s · video {mbps} Mb/s + audio ~{audio})"
+            }
+        }
+        "recorder_group_buffer" => {
+            if pl {
+                "Bufor"
+            } else {
+                "Buffer"
+            }
+        }
+        "recorder_group_audio" => {
+            if pl {
+                "Audio"
+            } else {
+                "Audio"
+            }
+        }
+        "recorder_group_video" => {
+            if pl {
+                "Wideo"
+            } else {
+                "Video"
+            }
+        }
+        "recorder_clips_dir" => {
+            if pl {
+                "Folder klipów"
+            } else {
+                "Clips folder"
+            }
+        }
+        "recorder_clip_now" => {
+            if pl {
+                "Zapisz klip teraz"
+            } else {
+                "Save clip now"
+            }
+        }
+        "recorder_restart" => {
+            if pl {
+                "Restart rejestratora"
+            } else {
+                "Restart recorder"
+            }
+        }
+        "recorder_hint" => {
+            if pl {
+                "Zapisuje ostatnie sekundy w buforze (GPU). Skrót zapisuje klip wstecz — trafi do galerii z nazwą gry. Audio gry, Discorda i mikrofonu to osobne utwory: w podglądzie wybierasz, które słychać, a przy eksporcie — które trafią do pliku. AV1 to mniej więcej połowa rozmiaru klipu przy tej samej jakości."
+            } else {
+                "Keeps the last seconds in a GPU-encoded buffer. The hotkey saves a clip from the past — it lands in the gallery under the game name. Game, Discord and microphone audio are separate tracks: pick what you hear in the preview, and what lands in the file at export. AV1 gives roughly half the clip size at the same quality."
             }
         }
         _ => key,

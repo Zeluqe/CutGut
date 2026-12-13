@@ -86,10 +86,17 @@ jobs:
           # Windows filenames are case-insensitive, so the two would collide.
           Compress-Archive -Path cutgut-rs\target\release\cutgut.exe -DestinationPath cutgut-cli.zip -Force
 
+      - name: Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Installer
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 -SkipBuild
+
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           files: |
             CutGut.exe
             cutgut-cli.zip
+            dist/CutGut-Setup-*.exe
           generate_release_notes: true

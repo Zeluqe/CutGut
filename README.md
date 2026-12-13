@@ -64,18 +64,32 @@ CutGut* opens the editor immediately instead of animating back to the grid first
 
 - Windows 10 or 11 (the app uses `waveOut`, OLE drag-out and `%APPDATA%`).
 - [FFmpeg](https://ffmpeg.org/) with `ffmpeg.exe` and `ffprobe.exe` in `PATH`, or both files
-  next to `CutGut.exe`. The build does not bundle FFmpeg.
+  next to `CutGut.exe`. The build does not bundle FFmpeg; the first-run dialog can download it
+  into `%APPDATA%\CutGut\ffmpeg\bin`.
 - For hardware encoding: a current NVIDIA or AMD driver. AV1 hardware encoding needs an
   RTX 40-series / RDNA 3 card or newer; older GPUs fall back to CPU.
 
 ## Running
 
-There is no installer. A release contains `CutGut.exe` for the app and `cutgut-cli.zip` with
-the CLI (`cutgut.exe`). Download the
+A release contains `CutGut-Setup-<version>.exe`, a portable `CutGut.exe`, and
+`cutgut-cli.zip` with the CLI (`cutgut.exe`). Download the
 [latest release](https://github.com/Zeluqe/CutGut/releases/latest), or build it below.
 
-1. Put `ffmpeg.exe` and `ffprobe.exe` in `PATH`, or next to `CutGut.exe`.
-2. Run `CutGut.exe`.
+The setup is per-user and does not need administrator rights. It installs into
+`%LOCALAPPDATA%\CutGut`, adds a Start menu shortcut, optionally a desktop shortcut, and an
+uninstaller. The portable executable works the same way without the shortcut or uninstaller.
+
+1. Run the setup, or put the portable `CutGut.exe` anywhere you like.
+2. Put `ffmpeg.exe` and `ffprobe.exe` in `PATH`, next to `CutGut.exe`, or accept the download
+   offered on first launch.
+
+The app checks the GitHub release feed at startup. When a newer build exists, **Download &
+restart** fetches the release and replaces the running copy. An installer runs silently and
+lands in the same folder, so the Start menu shortcut keeps pointing at the new build. When a
+release only ships a portable `CutGut.exe`, it replaces the running file in place (the previous
+build stays as `CutGut.exe.old`) and the app starts again — which means the Start menu shortcut
+always opens the newest version. If the swap is not possible (no write access, a broken
+download), the window shows the downloaded file and the reason, so it can be finished by hand.
 
 Settings and logs live in `%APPDATA%\CutGut`. Logs are written to
 `%APPDATA%\CutGut\logs` and the app has a button that opens that folder after a failed export.
@@ -140,7 +154,9 @@ behind the 4% safety margin, is in
 
 - Windows only. Nothing here is portable to Linux or macOS without replacing the audio and
   drag-and-drop code.
-- No installer and no auto-update. Updating means replacing the executable.
+- Updates are installer-based. The installer is not code-signed, so Windows SmartScreen may
+  ask for confirmation the first time you run it; the app never replaces its own executable
+  without that installer step.
 - The executables are not code-signed, so Windows SmartScreen will ask for confirmation the
   first time you run them.
 - The interface and documentation are available in English and Polish; English is the default.

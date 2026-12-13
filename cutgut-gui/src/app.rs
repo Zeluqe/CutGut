@@ -17,16 +17,35 @@ use crate::gallery::Gallery;
 use crate::i18n::{t, Lang};
 use crate::icons::{self, Icon};
 use crate::player::{self, PlaybackRate, Player, PreviewSize};
+use crate::recorder_service::{RecorderEvent, RecorderService, RecorderState};
+use crate::tray::{TrayEvent, TrayIcon};
 use crate::scrub::ScrubCache;
 use crate::settings::{OriginalCleanup, Settings};
 use crate::still_preview::StillPreview;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, BtnKind, Volume};
 
+mod keyboard;
+mod settings_ui;
+use keyboard::KeyboardEditor;
+use settings_ui::SettingsPage;
+
 const LIMIT_VALUES: [f64; 5] = [10.0, 20.0, 50.0, 500.0, 0.0];
 /// Quiet period before a settings change is written to disk.
 const SETTINGS_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 const FORMATS: [&str; 5] = ["mp4", "mkv", "m4a", "opus", "mp3"];
+
+// Update dialog metrics. Everything vertical lives here, so nudging the
+// spacing does not mean hunting through the layout code below.
+const UPDATE_TOP_GAP: f32 = 16.0;
+const UPDATE_STAT_ROW: f32 = 17.0;
+const UPDATE_HEADING_DROP: f32 = 10.0;
+const UPDATE_NOTES_MAX: f32 = 300.0;
+const UPDATE_FOOTER_GAP: f32 = 7.0;
+const UPDATE_BUTTON_GAP: f32 = 6.0;
+const UPDATE_CHECK_ROW: f32 = 13.0;
+/// Height of the frameless title bar; every control fills it edge to edge.
+const TOP_BAR_HEIGHT: f32 = 40.0;
 
 struct VideoState {
     path: String,
@@ -145,6 +164,8 @@ pub struct CutGutApp {
     preview_press: widgets::PreviewPress,
     playback_end: f64,
     pending_video: Option<Receiver<(String, Result<VideoInfo, String>)>>,
+    /// Position (seconds) a pending video should open on, from the gallery preview.
+    pending_start: f64,
     snapshot: Option<Receiver<Result<(PathBuf, Option<egui::ColorImage>), String>>>,
     ctx: egui::Context,
     player: Player,
@@ -195,13 +216,95 @@ pub struct CutGutApp {
     pending_theme: Option<PendingTheme>,
     theme_reveal: Option<theme::Reveal>,
     show_settings: bool,
+    settings_page: SettingsPage,
+    /// Context time when the settings page changed, so its content can slide
+    /// into place instead of appearing in one frame.
+    settings_page_time: f64,
+    ffmpeg_setup: crate::ffmpeg_setup::FfmpegSetup,
+    update_status: crate::update::Status,
+    update_rx: Option<Receiver<crate::update::Status>>,
+    /// The check was asked for from Settings, so a silenced version still
+    /// shows its dialog.
+    update_manual: bool,
+    update_prompt: Option<crate::update::Release>,
+    update_download: Option<crate::update::Download>,
+    update_downloaded: Option<PathBuf>,
+    update_download_error: Option<String>,
+    /// Release history for the timeline in the Updates page.
+    history_rx: Option<Receiver<Vec<crate::update::Release>>>,
+    history: Vec<crate::update::Release>,
+    /// The history request finished, even when the feed was unreachable.
+    history_loaded: bool,
+    /// Query typed into the settings search field.
+    settings_search: String,
+    /// A setting just jumped to from the search results: the card that holds
+    /// it lights up for a moment.
+    search_flash: Option<(&'static str, f64)>,
+    /// The keyboard sheet that remaps shortcuts.
+    keyboard: KeyboardEditor,
+    update_install_error: Option<String>,
+    /// Generated paper grain for the painted ribbon across the update dialog.
+    ribbon_paper: Option<TextureHandle>,
+    /// GitHub mark next to the newest version, decoded on first use.
+    github_mark: Option<TextureHandle>,
     /// Storage section shows a pie chart instead of the bar.
     storage_pie: bool,
+    /// Encoder explainer (the circled-i by the encoder picker): a
+    /// click toggles a centered modal; it is not a hover tooltip.
+    encoder_info_open: bool,
     /// Small textures of the background themes, decoded the first time the picker
     /// is opened and reused afterwards.
     theme_thumbs: std::collections::HashMap<&'static str, egui::TextureHandle>,
-    show_keybinds: bool,
     gallery: Gallery,
+    /// Owner of the separate recorder process; present (and polled) even
+    /// while disabled so enable/disable stays a pure process lifecycle.
+    recorder: RecorderService,
+    /// A settings change asked for a recorder restart: honored in
+    /// `poll_recorder` once the old process has fully exited.
+    recorder_restart_pending: bool,
+    /// System-tray icon, present while the recorder process is active.
+    tray: Option<TrayIcon>,
+    tray_tx: std::sync::mpsc::Sender<TrayEvent>,
+    tray_rx: Receiver<TrayEvent>,
+    tray_menu_labels: Option<[String; 4]>,
+    /// The main window was hidden to the tray by its close button while
+    /// clips stayed enabled: the app keeps running (and recording) in the
+    /// background until the user reopens it or exits from the tray menu.
+    window_hidden_to_tray: bool,
+    /// A real quit was requested from the tray menu: the next close
+    /// request must not hide to the tray again.
+    exit_requested: bool,
+    tray_failed: bool,
+    /// True while the Clips settings hotkey button is capturing the next
+    /// key combination the user presses.
+    recorder_hotkey_listening: bool,
+    /// Capture devices for the microphone picker, enumerated on first
+    /// open of the Clips page and on demand via its refresh button.
+    mic_devices: Vec<crate::recorder_engine::CaptureDevice>,
+    mic_devices_loaded: bool,
+    /// Live WASAPI session apps for the Clips audio include/exclude
+    /// pickers; enumerated when a picker opens or refreshes.
+    audio_apps_cache: Vec<crate::recorder_engine::AudioSessionApp>,
+    audio_include_picker_open: bool,
+    audio_exclude_picker_open: bool,
+    /// Typed text in the include/exclude tag-input boxes.
+    audio_include_input: String,
+    audio_exclude_input: String,
+    /// Natural tag-box heights from the previous frame, so the two
+    /// editors in a row can stretch to a common height (equal bottom
+    /// edges no matter how many chips each side holds).
+    audio_include_box_height: f32,
+    audio_exclude_box_height: f32,
+    /// Screenshot-QA hook (`CUTGUT_AUDIO_PICKERS`): keep the include
+    /// list editor scrolled to the top of the settings page.
+    audio_lists_qa_scroll: bool,
+    /// Which audio list editor's explainer modal is open (title +
+    /// hint i18n keys), opened by its circled-i button.
+    audio_list_info: Option<(&'static str, &'static str)>,
+    /// Per-track export toggles for multi-track clips (recorder clips carry
+    /// one track per application plus the microphone). `None` for ordinary
+    /// single-track sources.
+    audio_track_selection: Option<Vec<bool>>,
     toast: Option<(String, Instant)>,
     screenshot_path: Option<PathBuf>,
     screenshot_at: Instant,
@@ -216,6 +319,7 @@ impl CutGutApp {
             &cc.egui_ctx,
             settings.dark_theme,
             !settings.background_theme.is_empty(),
+            settings.accent,
         );
         // `+`/`-`/`0` belong to the timeline here. Left to itself, egui also uses
         // them (with Ctrl) to rescale the whole window, which looks like the app
@@ -231,8 +335,16 @@ impl CutGutApp {
             std::time::Duration::from_secs(6 * 60 * 60),
         );
         let ctx = cc.egui_ctx.clone();
-        let mut gallery = Gallery::new(settings.gallery_dir.clone(), ctx.clone());
-        gallery.set_output_dir(&settings.output_dir);
+        let (tray_tx, tray_rx) = mpsc::channel();
+        // Relaunching the exe while CutGut is already running signals
+        // this instance instead of opening a new one (see
+        // `single_instance`); the listener feeds the same channel the
+        // tray icon uses.
+        #[cfg(windows)]
+        crate::single_instance::spawn_listener(tray_tx.clone(), ctx.clone());
+        let mut gallery = Gallery::new(settings.gallery_dirs.clone(), ctx.clone());
+        gallery.set_keybinds(settings.keybinds.clone());
+        gallery.set_output_dir(&settings.output_dir, settings.gallery_show_output);
         gallery.set_volume(settings.volume);
         gallery.set_layout(
             crate::gallery::GroupBy::from_index(settings.gallery_group),
@@ -264,6 +376,7 @@ impl CutGutApp {
             preview_press: widgets::PreviewPress::default(),
             playback_end: 0.0,
             pending_video: None,
+            pending_start: 0.0,
             snapshot: None,
             ctx: ctx.clone(),
             player: Player::new(ctx.clone()),
@@ -298,10 +411,51 @@ impl CutGutApp {
             pending_theme: None,
             theme_reveal: None,
             show_settings: false,
+            settings_page: SettingsPage::General,
+            settings_page_time: f64::NEG_INFINITY,
+            keyboard: KeyboardEditor::default(),
+            ffmpeg_setup: crate::ffmpeg_setup::FfmpegSetup::new(),
+            update_status: crate::update::Status::Idle,
+            update_rx: None,
+            update_manual: false,
+            update_prompt: None,
+            update_download: None,
+            update_downloaded: None,
+            update_download_error: None,
+            update_install_error: None,
+            history_rx: None,
+            history: Vec::new(),
+            history_loaded: false,
+            settings_search: String::new(),
+        search_flash: None,
+            ribbon_paper: None,
+            github_mark: None,
             storage_pie: false,
+            encoder_info_open: false,
             theme_thumbs: std::collections::HashMap::new(),
-            show_keybinds: false,
             gallery,
+            recorder: RecorderService::new(),
+            recorder_restart_pending: false,
+            tray: None,
+            tray_tx,
+            tray_rx,
+            tray_menu_labels: None,
+            window_hidden_to_tray: false,
+            exit_requested: false,
+            tray_failed: false,
+            recorder_hotkey_listening: false,
+            mic_devices: Vec::new(),
+            mic_devices_loaded: false,
+            audio_apps_cache: Vec::new(),
+            audio_include_picker_open: false,
+            audio_include_input: String::new(),
+            audio_exclude_input: String::new(),
+            audio_include_box_height: 0.0,
+            audio_exclude_box_height: 0.0,
+            audio_lists_qa_scroll: false,
+            audio_list_info: None,
+            audio_exclude_picker_open: false,
+            audio_track_selection: None,
             toast: None,
             settings,
             settings_dirty: false,
@@ -311,6 +465,13 @@ impl CutGutApp {
             screenshot_requested: false,
         };
         app.player.set_volume(app.volume.percent());
+        if app.settings.recorder.enabled {
+            app.ensure_clips_dir_in_gallery(false);
+            let ctx = app.ctx.clone();
+            if let Err(error) = app.recorder.start(&app.settings, &ctx) {
+                crate::log::write("recorder", &error);
+            }
+        }
         let args: Vec<String> = std::env::args().collect();
         let video_arg = match args.get(1).map(String::as_str) {
             Some("--screenshot") => args.get(3).is_some_and(|path| Path::new(path).is_file()),
@@ -318,25 +479,69 @@ impl CutGutApp {
             None => false,
         };
         if app.settings.gallery_on_startup && !video_arg {
-            let folders = app.settings.gallery_folders();
-            if !folders.iter().any(|dir| std::path::Path::new(dir).is_dir()) {
-                if let Some(dir) = media::nvidia_gallery_dir() {
-                    app.settings.gallery_dir = dir.to_string_lossy().to_string();
-                }
-            }
             app.show_gallery = true;
-            app.gallery.set_dirs(app.settings.gallery_folders());
+            app.gallery.set_dirs(app.settings.gallery_dirs.clone());
         }
         if args.len() >= 3 && args[1] == "--screenshot" {
             app.screenshot_path = Some(PathBuf::from(&args[2]));
             app.screenshot_at = Instant::now();
-            app.show_settings = args.iter().any(|arg| arg == "--settings");
-            app.show_keybinds = args.iter().any(|arg| arg == "--keybinds");
+            // Lets UI QA land on a filtered settings view without typing.
+            if let Ok(query) = std::env::var("CUTGUT_SETTINGS_QUERY") {
+                app.settings_search = query;
+            }
+            app.show_settings = args.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--settings" | "--keybinds" | "--updates" | "--folders" | "--clips"
+                )
+            });
+            if args.iter().any(|arg| arg == "--keybinds") {
+                app.settings_page = SettingsPage::Keybinds;
+            }
+            if args.iter().any(|arg| arg == "--keyboard") {
+                app.settings_page = SettingsPage::Keybinds;
+                // Screenshot hook: opens the sheet on a given action.
+                let action = std::env::var("CUTGUT_KEYBIND_ARMED")
+                    .ok()
+                    .and_then(|id| crate::keybinds::Action::from_id(&id));
+                app.keyboard.open(action, &app.settings.keybinds);
+                if let Some(action) = std::env::var("CUTGUT_KEYBIND_LISTEN")
+                    .ok()
+                    .and_then(|id| crate::keybinds::Action::from_id(&id))
+                {
+                    app.keyboard.arm_capture(action);
+                }
+            }
+            if args.iter().any(|arg| arg == "--updates") {
+                app.settings_page = SettingsPage::Updates;
+            }
+            if args.iter().any(|arg| arg == "--folders") {
+                app.settings_page = SettingsPage::Folders;
+            }
+            if args.iter().any(|arg| arg == "--clips") {
+                app.settings_page = SettingsPage::Clips;
+                // Screenshot hook: open the encoder explainer dialog.
+                if std::env::var("CUTGUT_ENCODER_INFO").is_ok() {
+                    app.encoder_info_open = true;
+                }
+                // Screenshot hook: open both audio app pickers and
+                // scroll the include editor into view.
+                if std::env::var("CUTGUT_AUDIO_PICKERS").is_ok() {
+                    app.audio_include_picker_open = true;
+                    app.audio_exclude_picker_open = true;
+                    app.audio_apps_cache =
+                        crate::recorder_engine::list_audio_session_apps();
+                    app.audio_lists_qa_scroll = true;
+                }
+                if std::env::var("CUTGUT_AUDIO_INFO").is_ok() {
+                    app.audio_list_info =
+                        Some(("recorder_audio_include", "recorder_audio_include_hint"));
+                }
+            }
             if args.get(3).map(|s| s.as_str()) == Some("--gallery") {
                 if let Some(dir) = args.get(4) {
-                    app.settings.gallery_dir = dir.clone();
                     app.settings.gallery_dirs = vec![dir.clone()];
-                    app.gallery.set_dir(dir.clone());
+                    app.gallery.set_dirs(app.settings.gallery_dirs.clone());
                     app.show_gallery = true;
                     if args.iter().any(|arg| arg == "--open-first") {
                         app.gallery.open_first();
@@ -369,7 +574,125 @@ impl CutGutApp {
         if app.pending_video.is_some() {
             app.show_gallery = false;
         }
+        if args.iter().any(|arg| arg == "--assign-first") {
+            app.gallery.set_assign_on_scan();
+        }
+        let fake_update = std::env::var_os("CUTGUT_FAKE_UPDATE").is_some();
+        if app.settings.update_check
+            && (fake_update || !args.iter().any(|arg| arg == "--screenshot"))
+        {
+            app.start_update_check(false);
+        }
         app
+    }
+
+    fn start_update_check(&mut self, manual: bool) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        self.update_manual = manual;
+        self.update_status = crate::update::Status::Checking;
+        self.update_download_error = None;
+        self.update_rx = Some(crate::update::check(
+            self.ctx.clone(),
+            self.settings.update_channel.includes_prereleases(),
+        ));
+    }
+
+    fn poll_update(&mut self) {
+        let Some(result) = self.update_rx.as_ref().map(Receiver::try_recv) else {
+            return;
+        };
+        match result {
+            Ok(status) => {
+                self.update_rx = None;
+                self.update_manual = false;
+                self.update_status = status;
+
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                self.update_status =
+                    crate::update::Status::Failed("The update check stopped.".to_owned());
+            }
+        }
+    }
+
+    fn update_window(&mut self, _ctx: &egui::Context) {
+        // Update popup disabled for now; the top bar shows an "Update CutGut" button instead.
+        // The download started from Settings keeps running in the background.
+        self.update_prompt = None;
+        self.update_install_error = None;
+        self.poll_update_download();
+    }
+
+    /// Moves a finished download forward: both an installer and a portable
+    /// build replace this copy and restart it. If that is not possible the
+    /// downloaded file is revealed in its folder instead.
+    fn poll_update_download(&mut self) {
+        let Some(job) = self.update_download.as_ref() else {
+            return;
+        };
+        match job.rx.try_recv() {
+            Ok(Ok(path)) => {
+                self.update_download = None;
+                if crate::update::is_installer(&path) {
+                    match crate::update::run_installer(&path) {
+                        Ok(()) => std::process::exit(0),
+                        Err(error) => self.update_download_error = Some(error),
+                    }
+                } else if crate::update::is_build(&path) {
+                    // A portable build replaces this file and spawns the
+                    // new copy with `--wait-for-pid <our pid>`; exiting
+                    // releases the single-instance mutex so that waiting
+                    // copy takes over and the user lands back in CutGut.
+                    match crate::update::install_in_place(&path) {
+                        Ok(()) => {
+                            crate::update::remove_downloaded(&path);
+                            std::process::exit(0);
+                        }
+                        Err(error) => {
+                            crate::update::show_in_folder(&path);
+                            self.update_downloaded = Some(path);
+                            self.update_download_error = Some(error);
+                        }
+                    }
+                } else {
+                    crate::update::show_in_folder(&path);
+                    self.update_downloaded = Some(path);
+                }
+            }
+            Ok(Err(error)) => {
+                self.update_download = None;
+                self.update_download_error = Some(error);
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.update_download = None;
+                self.update_download_error = Some("The download stopped.".to_owned());
+            }
+        }
+    }
+
+    fn poll_history(&mut self) {
+        let Some(result) = self.history_rx.as_ref().map(Receiver::try_recv) else {
+            return;
+        };
+        match result {
+            Ok(releases) => {
+                self.history_rx = None;
+                self.history = releases;
+                self.history_loaded = true;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.history_rx = None;
+                self.history_loaded = true;
+            }
+        }
     }
 
     fn target_mb(&self) -> f64 {
@@ -426,9 +749,16 @@ impl CutGutApp {
     }
 
     fn load_video(&mut self, path: &str) {
+        self.load_video_at(path, 0.0);
+    }
+
+    /// Opens a clip in the editor, optionally already parked on `start` seconds:
+    /// "Edit in CutGut" from the gallery preview hands over its position.
+    fn load_video_at(&mut self, path: &str, start: f64) {
         self.pause_playback();
         let ctx = self.ctx.clone();
         let path = path.to_owned();
+        self.pending_start = start;
         let (tx, rx) = mpsc::channel();
         self.pending_video = Some(rx);
         std::thread::spawn(move || {
@@ -463,12 +793,21 @@ impl CutGutApp {
         self.last_frame_request = None;
         self.drag_mode = DragMode::None;
         self.overlay = None;
-        self.position = 0.0;
+        // "Edit in CutGut" from the gallery preview opens on the frame the
+        // preview was showing; everything else starts at zero.
+        self.position = std::mem::take(&mut self.pending_start).clamp(0.0, info.duration.max(0.001));
         self.in_s = 0.0;
         self.out_s = info.duration.max(0.001);
         self.preview_tex = None;
         self.plan = None;
         self.audio_plan = None;
+        self.audio_track_selection = if info.audio_streams.len() > 1 {
+            Some(crate::gallery::default_track_selection(
+                &info.audio_streams,
+            ))
+        } else {
+            None
+        };
         self.plan_error = None;
         self.last_output = None;
 
@@ -603,14 +942,24 @@ impl CutGutApp {
         if self.is_audio_export() {
             self.plan_dirty = false;
             self.plan = None;
-            self.audio_plan = Some(plan::calculate_audio_plan(
+            let mut audio_plan = match plan::calculate_audio_plan(
                 &video.info,
                 self.in_s,
                 self.out_s,
                 Some(target),
                 format,
                 None,
-            ));
+            ) {
+                Ok(plan) => plan,
+                Err(message) => {
+                    self.plan = None;
+                    self.audio_plan = None;
+                    self.plan_error = Some(message);
+                    return;
+                }
+            };
+            audio_plan.include_audio = self.selected_audio_streams();
+            self.audio_plan = Some(audio_plan);
             self.plan_error = None;
             return;
         }
@@ -623,6 +972,7 @@ impl CutGutApp {
         let codec = self.settings.export.codec;
         let (speed, hw) = self.speed_hw();
         let speed = speed.to_string();
+        let include_audio = self.selected_audio_streams();
         let (tx, rx) = mpsc::channel();
         self.plan_rx = Some(rx);
         let ctx = self.ctx.clone();
@@ -639,7 +989,11 @@ impl CutGutApp {
                 &path,
                 &lang_code,
                 crop.as_ref(),
-            );
+            )
+            .map(|mut plan| {
+                plan.include_audio = include_audio.clone();
+                plan
+            });
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -688,8 +1042,11 @@ impl CutGutApp {
     /// changes the value on every frame, and an atomic rewrite per frame would
     /// hammer the disk for nothing.
     fn queue_settings_save(&mut self) {
+        // The gallery preview keeps its own copy, so a remap applies at once.
+        self.gallery.set_keybinds(self.settings.keybinds.clone());
         self.settings_dirty = true;
         self.settings_changed_at = Some(Instant::now());
+        self.ctx.request_repaint_after(SETTINGS_SAVE_DELAY);
     }
 
     /// Writes the deferred settings once the user stopped tweaking, or straight
@@ -712,6 +1069,234 @@ impl CutGutApp {
         }
     }
 
+    /// Drains recorder events: finished clips join the gallery at once, and
+    /// warnings/errors surface as toasts. Also honors a pending restart once
+    /// the previous recorder process has fully exited.
+    fn poll_recorder(&mut self) {
+        let ctx = self.ctx.clone();
+        let events = self.recorder.poll(&ctx);
+        for event in events {
+            match event {
+                RecorderEvent::Ready { encoder } => {
+                    self.show_toast(format!(
+                        "{} ({encoder})",
+                        t(self.lang, "recorder_ready")
+                    ));
+                }
+                RecorderEvent::ClipReady { .. } => {
+                    self.gallery.reload();
+                    self.show_toast(t(self.lang, "recorder_clip_saved").to_string());
+                }
+                RecorderEvent::Warning(message) | RecorderEvent::Error(message) => {
+                    self.show_toast(message);
+                }
+                RecorderEvent::Buffering { .. } | RecorderEvent::Exited => {}
+            }
+        }
+        if self.recorder_restart_pending
+            && self.settings.recorder.enabled
+            && matches!(self.recorder.state(), RecorderState::Disabled)
+        {
+            self.recorder_restart_pending = false;
+            if let Err(error) = self.recorder.start(&self.settings, &ctx) {
+                self.show_toast(error);
+            }
+        }
+    }
+
+    fn tray_labels(&self) -> [String; 4] {
+        [
+            t(self.lang, "tray_open").to_string(),
+            t(self.lang, "tray_save_clip").to_string(),
+            if self.settings.recorder.enabled {
+                t(self.lang, "tray_disable").to_string()
+            } else {
+                t(self.lang, "tray_enable").to_string()
+            },
+            t(self.lang, "tray_exit").to_string(),
+        ]
+    }
+
+    /// Keeps the notification-area icon in sync with the recorder: visible
+    /// (behind the taskbar chevron) while the recorder process is starting
+    /// or running, gone as soon as it stops.
+    fn sync_tray(&mut self) {
+        // The icon lives while the recorder runs, and also while the main
+        // window is hidden to the tray (even if clips were then turned off
+        // from the tray menu, so the user can re-enable or exit).
+        let want_tray = self.recorder.is_active() || self.window_hidden_to_tray;
+        if want_tray {
+            if self.tray.is_none() && !self.tray_failed {
+                match TrayIcon::new(self.tray_tx.clone(), self.ctx.clone()) {
+                    Ok(mut tray) => {
+                        let labels = self.tray_labels();
+                        tray.set_labels(labels.clone());
+                        tray.show("CutGut");
+                        self.tray_menu_labels = Some(labels);
+                        self.tray = Some(tray);
+                    }
+                    Err(_) => self.tray_failed = true,
+                }
+            }
+            if let Some(tray) = &self.tray {
+                let labels = self.tray_labels();
+                if self.tray_menu_labels.as_ref() != Some(&labels) {
+                    tray.set_labels(labels.clone());
+                    self.tray_menu_labels = Some(labels);
+                }
+            }
+            let buffered = match self.recorder.state() {
+                RecorderState::Running { buffered_s, .. } => *buffered_s,
+                _ => 0,
+            };
+            let tip = if !self.recorder.is_active() {
+                if self.lang == Lang::Pl {
+                    "CutGut — klipy wyłączone (kliknij, aby otworzyć)".to_string()
+                } else {
+                    "CutGut — clips off (click to open)".to_string()
+                }
+            } else if self.lang == Lang::Pl {
+                if buffered > 0 {
+                    format!("CutGut — nagrywanie aktywne · bufor {buffered} s")
+                } else {
+                    "CutGut — nagrywanie aktywne".to_string()
+                }
+            } else if buffered > 0 {
+                format!("CutGut — recording active · buffer {buffered} s")
+            } else {
+                "CutGut — recording active".to_string()
+            };
+            if let Some(tray) = &mut self.tray {
+                tray.set_tip(&tip);
+            }
+            if self.window_hidden_to_tray {
+                // Keep polling tray clicks promptly while hidden.
+                self.ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        } else if let Some(mut tray) = self.tray.take() {
+            tray.hide();
+        }
+    }
+
+    fn poll_tray_events(&mut self) {
+        while let Ok(event) = self.tray_rx.try_recv() {
+            crate::log::write("app", &format!("tray event: {event:?}"));
+            match event {
+                TrayEvent::Open => {
+                    self.window_hidden_to_tray = false;
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                }
+                TrayEvent::SaveClip => self.recorder.clip_now(),
+                TrayEvent::ToggleRecorder => {
+                    self.set_recorder_enabled(!self.settings.recorder.enabled)
+                }
+                TrayEvent::ExitApp => {
+                    // Real quit: keep the persisted clips preference, stop
+                    // the recorder process, and let the close go through.
+                    self.exit_requested = true;
+                    self.settings.save();
+                    self.settings_dirty = false;
+                    self.settings_changed_at = None;
+                    self.recorder.stop(&self.ctx);
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    // The close lands next frame; while the window is hidden
+                    // no frame runs on its own, so paint-wake it a few times
+                    // until the frame that honors the close has run.
+                    std::thread::spawn(|| {
+                        for _ in 0..4 {
+                            std::thread::sleep(Duration::from_millis(120));
+                            crate::tray::wake_main_window();
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Closing the window while clips are enabled hides it to the tray
+    /// instead of quitting, so clip recording continues in the background.
+    /// The tray window proc wakes egui with a paint message after every
+    /// tray interaction, so tray actions are handled promptly while hidden.
+    /// The tray icon then offers reopening, toggling clips and exiting.
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|input| input.viewport().close_requested()) {
+            return;
+        }
+        if self.exit_requested {
+            self.recorder.stop(ctx);
+            return;
+        }
+        if self.settings.recorder.enabled && self.tray.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.window_hidden_to_tray = true;
+            crate::log::write("app", "window hidden to tray (clips keep recording)");
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    /// Makes sure the clips folder is one of the gallery folders, so clips
+    /// show up grouped by game without extra setup.
+    fn ensure_clips_dir_in_gallery(&mut self, save: bool) {
+        let dir = self.settings.recorder.clips_dir.clone();
+        if dir.trim().is_empty() {
+            return;
+        }
+        let known = self
+            .settings
+            .gallery_dirs
+            .iter()
+            .any(|existing| Path::new(existing) == Path::new(&dir));
+        if !known {
+            self.settings.gallery_dirs.push(dir);
+            self.gallery.set_dirs(self.settings.gallery_dirs.clone());
+            if save {
+                self.queue_settings_save();
+            }
+        }
+    }
+
+    /// Master clips switch (Settings → Clips). Enabling spawns the recorder
+    /// process with the persisted snapshot; disabling gracefully shuts it
+    /// down and reaps it — no capture, audio session or pipe survives.
+    fn set_recorder_enabled(&mut self, enabled: bool) {
+        self.settings.recorder.enabled = enabled;
+        self.queue_settings_save();
+        let ctx = self.ctx.clone();
+        if enabled {
+            self.recorder_restart_pending = false;
+            self.ensure_clips_dir_in_gallery(true);
+            match self.recorder.start(&self.settings, &ctx) {
+                Ok(()) => self.show_toast(t(self.lang, "recorder_starting").to_string()),
+                Err(error) => self.show_toast(error),
+            }
+        } else {
+            self.recorder_restart_pending = false;
+            self.recorder.stop(&ctx);
+            self.show_toast(t(self.lang, "recorder_off").to_string());
+        }
+    }
+
+    /// Restarts the recorder with the current settings snapshot (used when a
+    /// setting the running process cannot change live is edited). The new
+    /// process starts only after the old one has exited, via
+    /// `poll_recorder`.
+    fn restart_recorder(&mut self) {
+        if !self.settings.recorder.enabled {
+            return;
+        }
+        let ctx = self.ctx.clone();
+        if self.recorder.is_active() || matches!(self.recorder.state(), RecorderState::Stopping) {
+            self.recorder_restart_pending = true;
+            self.recorder.stop(&ctx);
+        } else if let Err(error) = self.recorder.start(&self.settings, &ctx) {
+            self.show_toast(error);
+        }
+    }
+
     /// Volume picked by the user in the editor or the gallery becomes the shared
     /// default for every clip (and survives restarts).
     fn save_volume(&mut self, percent: f32) {
@@ -731,8 +1316,14 @@ impl CutGutApp {
         self.still.clear();
         self.last_frame_request = None;
         self.player.set_volume(self.volume.percent());
-        self.player
-            .start(&video.path, &video.info, start, end, self.playback_rate);
+        self.player.start(
+            &video.path,
+            &video.info,
+            start,
+            end,
+            self.playback_rate,
+            None,
+        );
         self.position = start;
         self.playback_end = end;
         self.playback = Some(mode);
@@ -824,7 +1415,7 @@ impl CutGutApp {
             .unwrap_or_default()
             .to_string_lossy();
         let name = format!("{base} - {time:.2}s");
-        let output_dir = self.settings.output_dir.clone();
+        let output_dir = self.export_dir_for(std::path::Path::new(&path));
         let ctx = self.ctx.clone();
         let (tx, rx) = mpsc::channel();
         self.snapshot = Some(rx);
@@ -879,6 +1470,20 @@ impl CutGutApp {
         }
     }
 
+    /// Where an export/frame capture of `source` lands: next to the source
+    /// clip when that option is on (an edited NVIDIA/Valorant clip stays in
+    /// the NVIDIA/Valorant folder), otherwise the configured output folder.
+    fn export_dir_for(&self, source: &std::path::Path) -> String {
+        if self.settings.output_same_as_source {
+            if let Some(parent) = source.parent() {
+                if !parent.as_os_str().is_empty() {
+                    return parent.to_string_lossy().into_owned();
+                }
+            }
+        }
+        self.settings.output_dir.clone()
+    }
+
     fn start_export(&mut self) {
         if self.encoding.is_some() || self.cleanup.is_some() {
             return;
@@ -897,8 +1502,9 @@ impl CutGutApp {
         // The export belongs to the original recording, so it keeps that date
         // instead of being stamped with the day it was cut.
         let date = self.gallery.recording_day(Path::new(&video.path));
+        let export_dir = self.export_dir_for(std::path::Path::new(&video.path));
         let output = media::generate_output_filepath_dated(
-            &self.settings.output_dir,
+            &export_dir,
             &base,
             &extension,
             &date,
@@ -942,6 +1548,7 @@ impl CutGutApp {
         let cancel_thread = cancel.clone();
         let output_for_thread = output.clone();
         let game_for_thread = game.clone();
+        let include_audio_for_thread = self.selected_audio_streams();
 
         std::thread::spawn(move || {
             let mut progress = |update: &ProgressUpdate| {
@@ -956,6 +1563,7 @@ impl CutGutApp {
                     Some(target),
                     format,
                     None,
+                    include_audio_for_thread.as_deref(),
                     &mut progress,
                     &cancel_thread,
                 )
@@ -973,6 +1581,7 @@ impl CutGutApp {
                     Some(hw),
                     crop.as_ref(),
                     game.as_deref(),
+                    include_audio_for_thread.as_deref(),
                     &mut progress,
                     &cancel_thread,
                 )
@@ -1166,11 +1775,20 @@ impl CutGutApp {
             self.gallery.import(paths, self.lang);
         } else {
             self.load_video(&paths[0].to_string_lossy());
+            if paths.len() > 1 {
+                self.gallery.import(paths[1..].to_vec(), self.lang);
+            }
         }
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        // The keyboard sheet is a remapper: a shortcut pressed there is the
+        // one being remapped, not a command. It keeps the app's shortcuts
+        // from firing underneath it (O used to open a file dialog).
         if self.show_settings
+            || self.keyboard.is_open()
+            || self.update_prompt.is_some()
+            || self.ffmpeg_setup.visible()
             || matches!(self.cleanup, Some(Cleanup::Ask(_)))
             || self.gallery.has_modal()
             || egui::Popup::is_any_open(ctx)
@@ -1178,20 +1796,21 @@ impl CutGutApp {
         {
             return;
         }
+        let keybinds = &self.settings.keybinds;
         if self.show_gallery {
-            let (back, import, select_all) = ctx.input(|input| {
+            let (escape, back, import, select_all) = ctx.input_mut(|input| {
                 (
-                    input.key_pressed(egui::Key::Escape) || input.key_pressed(egui::Key::G),
-                    input.modifiers.ctrl && input.key_pressed(egui::Key::O),
-                    (input.modifiers.ctrl || input.modifiers.command)
-                        && input.key_pressed(egui::Key::A),
+                    input.key_pressed(egui::Key::Escape),
+                    keybinds.consume(input, crate::keybinds::Action::GalleryBack),
+                    keybinds.consume(input, crate::keybinds::Action::GalleryImport),
+                    keybinds.consume(input, crate::keybinds::Action::GallerySelectAll),
                 )
             });
             if import {
                 self.gallery.import_dialog(self.lang);
             } else if select_all {
                 self.gallery.mark_all(self.lang);
-            } else if back {
+            } else if escape || back {
                 // Escape drops a selection first, and only then leaves the gallery.
                 if !self.gallery.clear_marks() {
                     self.switch_view(false);
@@ -1200,99 +1819,79 @@ impl CutGutApp {
             return;
         }
 
-        let (space, key_i, key_o, key_g, key_f, key_s, left, right, ctrl_o) = ctx.input(|input| {
-            (
-                input.key_pressed(egui::Key::Space),
-                input.key_pressed(egui::Key::I),
-                input.key_pressed(egui::Key::O),
-                input.key_pressed(egui::Key::G),
-                input.key_pressed(egui::Key::F),
-                input.key_pressed(egui::Key::S),
-                // Shift+arrow is a frame step, so the one-second jump must opt out.
-                input.key_pressed(egui::Key::ArrowLeft) && !input.modifiers.shift,
-                input.key_pressed(egui::Key::ArrowRight) && !input.modifiers.shift,
-                input.modifiers.ctrl && input.key_pressed(egui::Key::O),
-            )
+        // Every action in priority order: whichever binding takes the key first
+        // wins, so a conflict can never fire two commands at once.
+        let mut fired = Vec::new();
+        ctx.input_mut(|input| {
+            for action in crate::keybinds::Action::ALL {
+                if keybinds.consume_with_extras(input, action) {
+                    fired.push(action);
+                }
+            }
         });
-        let (frame_back, frame_forward, to_start, to_end, zoom_in, zoom_out, zoom_reset) = ctx
-            .input(|input| {
-                let shift = input.modifiers.shift;
-                (
-                    input.key_pressed(egui::Key::Comma)
-                        || input.key_pressed(egui::Key::OpenBracket)
-                        || (shift
-                            && !input.modifiers.ctrl
-                            && input.key_pressed(egui::Key::ArrowLeft)),
-                    input.key_pressed(egui::Key::Period)
-                        || input.key_pressed(egui::Key::CloseBracket)
-                        || (shift
-                            && !input.modifiers.ctrl
-                            && input.key_pressed(egui::Key::ArrowRight)),
-                    input.key_pressed(egui::Key::Home),
-                    input.key_pressed(egui::Key::End),
-                    input.key_pressed(egui::Key::Plus) || input.key_pressed(egui::Key::Equals),
-                    input.key_pressed(egui::Key::Minus),
-                    input.key_pressed(egui::Key::Num0),
-                )
-            });
-        if ctrl_o {
+        let fired = |action: crate::keybinds::Action| fired.contains(&action);
+        let frame_back = fired(crate::keybinds::Action::FrameBack);
+        let frame_forward = fired(crate::keybinds::Action::FrameForward);
+        // Shift turns the arrow keys into frame steps: a second is a lot when you
+        // are trying to land on one specific frame.
+        let step_back = fired(crate::keybinds::Action::StepBack) && !frame_back;
+        let step_forward = fired(crate::keybinds::Action::StepForward) && !frame_forward;
+
+        if fired(crate::keybinds::Action::OpenVideo) {
             self.open_dialog();
         }
-        if space {
+        if fired(crate::keybinds::Action::PlayPause) {
             self.toggle_play(self.playback.unwrap_or(Playback::Full));
         }
-        if key_i {
+        if fired(crate::keybinds::Action::TrimIn) {
             self.set_in_point();
         }
-        if key_o && !ctrl_o {
+        if fired(crate::keybinds::Action::TrimOut) {
             self.set_out_point();
         }
-        if key_g {
+        if fired(crate::keybinds::Action::GalleryBack) {
             self.switch_view(true);
         }
-        if key_f {
+        if fired(crate::keybinds::Action::Fullscreen) {
             let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
         }
-        if key_s {
+        if fired(crate::keybinds::Action::Snapshot) {
             self.save_png();
         }
-        // Shift turns the arrow keys into frame steps: a second is a lot when you
-        // are trying to land on one specific frame.
-        let shift = ctx.input(|input| input.modifiers.shift);
         if frame_back {
             self.step_frames(-1);
-        } else if left && !shift {
+        } else if step_back {
             self.pause_playback();
             self.position = self.snap((self.position - 1.0).max(0.0));
             self.request_frame(true);
         }
         if frame_forward {
             self.step_frames(1);
-        } else if right && !shift {
+        } else if step_forward {
             self.pause_playback();
             self.position = self.snap((self.position + 1.0).min(self.duration()));
             self.request_frame(true);
         }
-        if to_start {
+        if fired(crate::keybinds::Action::JumpStart) {
             self.pause_playback();
             self.position = 0.0;
             self.request_frame(true);
         }
-        if to_end {
+        if fired(crate::keybinds::Action::JumpEnd) {
             self.pause_playback();
             let duration = self.duration();
             self.position = self.snap(duration);
             self.request_frame(true);
         }
         let duration = self.duration();
-        if zoom_in {
+        if fired(crate::keybinds::Action::ZoomIn) {
             self.zoom_timeline(1.6, self.position, duration);
         }
-        if zoom_out {
+        if fired(crate::keybinds::Action::ZoomOut) {
             self.zoom_timeline(1.0 / 1.6, self.position, duration);
         }
-        if zoom_reset {
+        if fired(crate::keybinds::Action::ZoomReset) {
             self.zoom = 1.0;
             self.view_start = 0.0;
         }
@@ -1320,6 +1919,7 @@ impl eframe::App for CutGutApp {
         // the window is destroyed, so no audio can outlive the application.
         self.player.stop();
         self.playback = None;
+        self.recorder.stop(&self.ctx);
         self.gallery.stop_all();
         if let Some(state) = &self.encoding {
             state.cancel.cancel();
@@ -1334,6 +1934,10 @@ impl eframe::App for CutGutApp {
         self.poll_cleanup();
         self.poll_video();
         self.poll_snapshot();
+        self.poll_recorder();
+        self.sync_tray();
+        self.poll_tray_events();
+        self.handle_close_request(ctx);
         if let Some(image) = self.still.poll() {
             self.preview_cached = None;
             player::upload(ctx, &mut self.preview_tex, "preview", image);
@@ -1395,7 +1999,8 @@ impl eframe::App for CutGutApp {
                         self.lang,
                         self.settings.pause_overlay,
                         self.show_settings
-                            || self.show_keybinds
+                            || self.update_prompt.is_some()
+                            || self.ffmpeg_setup.visible()
                             || matches!(self.cleanup, Some(Cleanup::Ask(_))),
                     );
                     if let Some(volume) = self.gallery.take_volume_change() {
@@ -1419,17 +2024,39 @@ impl eframe::App for CutGutApp {
                     if let Some(message) = self.gallery.take_notice() {
                         self.show_toast(message);
                     }
-                    if let Some(path) = self.gallery.take_edit() {
+                    if let Some((path, at)) = self.gallery.take_edit() {
                         self.switch_view(false);
-                        self.load_video(&path);
+                        self.load_video_at(&path, at);
                     }
                 } else {
                     self.editor_ui(ui);
                 }
             });
 
+        self.poll_update();
+        self.poll_history();
         self.settings_window(ctx);
-        self.keybinds_window(ctx);
+        // Above the settings sheet, so the keyboard gets every click.
+        let clips_before = (
+            self.settings.recorder.enabled,
+            self.settings.recorder.hotkey.clone(),
+        );
+        let remapped = self.keyboard.show(ctx, self.lang, &mut self.settings, &mut self.recorder);
+        if remapped {
+            self.queue_settings_save();
+        }
+        if self.settings.recorder.hotkey != clips_before.1 {
+            self.recorder.set_hotkey(&self.settings.recorder.hotkey.clone());
+        }
+        if self.settings.recorder.enabled != clips_before.0 {
+            let enabled = self.settings.recorder.enabled;
+            self.set_recorder_enabled(enabled);
+        }
+        if self.ffmpeg_setup.ui(ctx, self.lang) {
+            self.gallery.reload();
+            self.request_plan();
+        }
+        self.update_window(ctx);
         self.cleanup_window(ctx);
         self.error_window(ctx);
         self.toast_window(ctx);
@@ -1496,7 +2123,7 @@ impl CutGutApp {
         self.view_entered = Some(Instant::now());
         if gallery {
             self.pause_playback();
-            self.gallery.set_dirs(self.settings.gallery_folders());
+            self.gallery.set_dirs(self.settings.gallery_dirs.clone());
         } else {
             self.gallery.close_modal();
         }
@@ -1504,70 +2131,128 @@ impl CutGutApp {
 
     fn top_bar(&mut self, ctx: &egui::Context) {
         let lang = self.lang;
-        let horizontal_margin = if self.show_gallery { 9 } else { 5 };
+        // The window controls reach the window edge, so the panel itself has no
+        // margin; the left section carries the only padding.
+        // One constant for both views: the identity keeps the same gutter
+        // whether the gallery or the editor is on screen.
+        let left_pad = 9.0;
         let palette = Palette::for_context(ctx, self.settings.dark_theme);
-        let mut frame = egui::Frame::side_top_panel(&ctx.style())
-            .inner_margin(egui::Margin::symmetric(horizontal_margin, 5));
+        let mut frame =
+            egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::ZERO);
         if palette.glass {
             frame.fill = palette.panel;
         }
         egui::TopBottomPanel::top("topbar")
             .frame(frame)
+            .exact_height(TOP_BAR_HEIGHT)
+            .show_separator_line(false)
             .show(ctx, |ui| {
                 let palette = Palette::get(ui);
-                ui.horizontal_centered(|ui| {
-                    ui.image((self.logo.id(), Vec2::splat(32.0)));
-                    ui.label(
-                        RichText::new("CutGut")
-                            .family(egui::FontFamily::Name("Instrument Serif".into()))
-                            .size(26.0),
-                    );
-                    ui.add_space(5.0);
-                    if widgets::tab(
-                        ui,
-                        t(lang, "editor"),
-                        !self.show_gallery,
-                        Some(Icon::Scissors),
-                    )
-                    .clicked()
-                    {
-                        self.switch_view(false);
-                    }
-                    if widgets::tab(
-                        ui,
-                        t(lang, "gallery"),
-                        self.show_gallery,
-                        Some(Icon::Gallery),
-                    )
-                    .clicked()
-                    {
-                        self.switch_view(true);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_square(ui, Icon::Settings, t(lang, "settings"), 34.0)
-                            .clicked()
+                let bar = ui.max_rect();
+                // The bar is the window's drag handle. It is registered before its
+                // contents, so buttons on top of it still receive their clicks.
+                let drag = ui.interact(bar, ui.id().with("title_bar_drag"), Sense::click_and_drag());
+
+                // The rule under the bar runs its whole width. It is painted
+                // before the contents, so the flush buttons cover it while
+                // they are hovered.
+                ui.painter().hline(
+                    bar.x_range(),
+                    bar.bottom() - 0.5,
+                    Stroke::new(1.0_f32, palette.line),
+                );
+
+                // Left: the identity and the two views.
+                let mut left_end = bar.left() + left_pad;
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt("topbar_left")
+                        .max_rect(bar)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        // No item spacing: every gap in the bar is explicit, so
+                        // both views pad the identity by exactly one constant
+                        // and the two tabs meet without a seam.
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(left_pad);
+                        ui.image((self.logo.id(), Vec2::splat(32.0)));
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("CutGut").strong().size(26.0));
+                        ui.add_space(10.0);
+                        // Both tabs take the width of the wider label so the
+                        // icons and the labels line up in one column.
+                        let tab_width = widgets::tab_width(ui, t(lang, "editor"), Some(Icon::Scissors))
+                            .max(widgets::tab_width(ui, t(lang, "gallery"), Some(Icon::Gallery)));
+                        if widgets::tab(
+                            ui,
+                            t(lang, "editor"),
+                            !self.show_gallery,
+                            Some(Icon::Scissors),
+                            TOP_BAR_HEIGHT,
+                            tab_width,
+                        )
+                        .clicked()
+                        {
+                            self.switch_view(false);
+                        }
+                        let gallery_tab = widgets::tab(
+                            ui,
+                            t(lang, "gallery"),
+                            self.show_gallery,
+                            Some(Icon::Gallery),
+                            TOP_BAR_HEIGHT,
+                            tab_width,
+                        );
+                        left_end = gallery_tab.rect.right();
+                        if gallery_tab.clicked() {
+                            self.switch_view(true);
+                        }
+                    },
+                );
+
+                // Right corner: window controls, settings and the current
+                // view's action, each one the full height of the bar and
+                // flush with its neighbours and with the window edge, like
+                // the buttons of a native title bar.
+                let mut right_width =
+                    widgets::WINDOW_CONTROL_WIDTH * 3.0 + widgets::BAR_ICON_ACTION_WIDTH;
+                if self.show_gallery {
+                    right_width += widgets::bar_action_width(ui, t(lang, "import_clips"));
+                } else if self.video.is_some() {
+                    right_width += widgets::bar_action_width(ui, t(lang, "change"))
+                        + widgets::bar_action_width(ui, t(lang, "unload"));
+                }
+                let right_start = bar.right() - right_width;
+                let right_rect = Rect::from_min_max(egui::pos2(right_start, bar.top()), bar.max);
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .id_salt("topbar_right")
+                        .max_rect(right_rect)
+                        // Right to left, so the window controls own the corner
+                        // and the view's action ends up next to the pill.
+                        .layout(Layout::right_to_left(Align::Center)),
+                    |ui| {
+                        // No item spacing and no gaps: the actions tile the
+                        // corner edge to edge.
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        widgets::window_controls(ui, ctx, lang, TOP_BAR_HEIGHT);
+                        if widgets::bar_icon_action(
+                            ui,
+                            Icon::Settings,
+                            t(lang, "settings"),
+                            TOP_BAR_HEIGHT,
+                        )
+                        .clicked()
                         {
                             self.show_settings = true;
+                            self.settings_page_time = ui.input(|i| i.time);
                         }
-                        let theme_switch =
-                            widgets::theme_switch(ui, self.settings.dark_theme, lang);
-                        if theme_switch.clicked() {
-                            self.toggle_theme(ctx, theme_switch.rect.center());
-                        }
-                        if widgets::language_picker(ui, &mut self.lang) {
-                            self.settings.lang = self.lang;
-                            self.queue_settings_save();
-                            cutgut::i18n::set_lang(self.lang.code());
-                            self.request_plan();
-                        }
-                        ui.add_space(5.0);
                         if self.show_gallery {
-                            if widgets::icon_button(
+                            if widgets::bar_action(
                                 ui,
                                 Icon::Upload,
                                 t(lang, "import_clips"),
-                                BtnKind::Secondary,
-                                0.0,
+                                TOP_BAR_HEIGHT,
                             )
                             .clicked()
                             {
@@ -1575,12 +2260,11 @@ impl CutGutApp {
                             }
                         } else if self.video.is_some() {
                             let mut changed = false;
-                            if widgets::icon_button(
+                            if widgets::bar_action(
                                 ui,
                                 Icon::Folder,
                                 t(lang, "change"),
-                                BtnKind::Secondary,
-                                0.0,
+                                TOP_BAR_HEIGHT,
                             )
                             .clicked()
                             {
@@ -1588,26 +2272,61 @@ impl CutGutApp {
                                 changed = true;
                             }
                             if !changed
-                                && widgets::icon_button(
+                                && widgets::bar_action(
                                     ui,
                                     Icon::Close,
                                     t(lang, "unload"),
-                                    BtnKind::Ghost,
-                                    0.0,
+                                    TOP_BAR_HEIGHT,
                                 )
                                 .clicked()
                             {
                                 self.unload_video();
                             }
                         }
-                    });
-                });
-                let rect = ui.min_rect().expand2(egui::vec2(20.0, 10.0));
-                ui.painter().hline(
-                    rect.x_range(),
-                    rect.bottom(),
-                    Stroke::new(1.0_f32, palette.line),
+                    },
                 );
+
+                // "Update CutGut" sits in the middle of the empty strip between
+                // the view tabs and the right-hand controls, not flush with
+                // either side.
+                if let crate::update::Status::Available(release) = &self.update_status {
+                    let label = "Update CutGut";
+                    let width = widgets::update_pill_width(ui, label);
+                    let lo = left_end + 10.0;
+                    let hi = right_start - 10.0;
+                    if hi - lo >= width {
+                        let center =
+                            ((lo + hi) * 0.5).clamp(lo + width * 0.5, hi - width * 0.5);
+                        let pill = Rect::from_center_size(
+                            egui::pos2(center, bar.center().y),
+                            Vec2::new(width, widgets::UPDATE_PILL_HEIGHT),
+                        );
+                        let url = release.url.clone();
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .id_salt("topbar_update")
+                                .max_rect(pill)
+                                .layout(Layout::left_to_right(Align::Center)),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                if widgets::update_pill(ui, label)
+                                    .on_hover_text(t(lang, "open_release"))
+                                    .clicked()
+                                {
+                                    crate::update::open(&url);
+                                }
+                            },
+                        );
+                    }
+                }
+
+                if drag.double_clicked() {
+                    let maximized = ctx.input(|input| input.viewport().maximized.unwrap_or(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                } else if drag.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+
             });
     }
 
@@ -1658,6 +2377,7 @@ impl CutGutApp {
             ctx,
             self.settings.dark_theme,
             !self.settings.background_theme.is_empty(),
+            self.settings.accent,
         );
         self.queue_settings_save();
         ctx.request_repaint();
@@ -1668,10 +2388,7 @@ impl CutGutApp {
         let view_height = ui.available_height();
         egui::ScrollArea::vertical()
             .scroll_source(
-                if self.show_settings
-                    || self.show_keybinds
-                    || matches!(self.cleanup, Some(Cleanup::Ask(_)))
-                {
+                if self.show_settings || matches!(self.cleanup, Some(Cleanup::Ask(_))) {
                     egui::scroll_area::ScrollSource::NONE
                 } else {
                     egui::scroll_area::ScrollSource::ALL
@@ -1682,9 +2399,11 @@ impl CutGutApp {
                 let gap = 5.0;
                 let width = ui.available_width();
                 ui.spacing_mut().item_spacing.x = gap;
-                // Player + timeline take the full window width.
+                // Player + timeline take the full window width. Borderless:
+                // the fill alone separates the panel from the backdrop.
                 theme::surface(ui)
                     .corner_radius(0)
+                    .stroke(egui::Stroke::NONE)
                     .inner_margin(5)
                     .show(ui, |ui| {
                         if let Some(video) = &self.video {
@@ -1956,7 +2675,7 @@ impl CutGutApp {
                 let pill = Rect::from_center_size(center, size);
                 let cut = Rect::intersect(pill, image_rect);
                 if cut.height() > 1.0 {
-                    painter.rect_filled(pill, 10, Color32::from_black_alpha((165.0 * alpha) as u8));
+                    painter.rect_filled(pill, 6, Color32::from_black_alpha((165.0 * alpha) as u8));
                     painter.rect_stroke(
                         pill,
                         10,
@@ -1972,7 +2691,6 @@ impl CutGutApp {
         use widgets::PreviewAction;
         let enabled = self.video.is_some()
             && !self.show_settings
-            && !self.show_keybinds
             && !matches!(self.cleanup, Some(Cleanup::Ask(_)));
         match self
             .preview_press
@@ -2067,14 +2785,18 @@ impl CutGutApp {
         let (rect, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 108.0), Sense::hover());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 7, palette.well);
+        painter.rect_filled(rect, 6, palette.well);
 
         // Fixed geometry: a ruler band above the filmstrip.
         let (ruler, strip) = Self::timeline_geometry(rect);
         let strip_width = strip.width().max(1.0);
 
         // Wheel or pinch zooms around the pointer instead of the view centre.
-        if ui.rect_contains_pointer(strip) {
+        // App-level dialogs sit above the timeline, so they must freeze it too.
+        if ui.rect_contains_pointer(strip)
+            && self.update_prompt.is_none()
+            && !self.ffmpeg_setup.visible()
+        {
             let (zoom, pointer) = ui.input(|input| (input.zoom_delta(), input.pointer.hover_pos()));
             if (zoom - 1.0).abs() > 0.001 {
                 let (start, span) = self.timeline_view(duration);
@@ -2296,9 +3018,9 @@ impl CutGutApp {
         let x = x_for(self.position);
         painter.line_segment(
             [egui::pos2(x, ruler.top()), egui::pos2(x, strip.bottom())],
-            Stroke::new(1.6_f32, theme::GOLD),
+            Stroke::new(1.6_f32, palette.accent),
         );
-        painter.circle_filled(egui::pos2(x, ruler.top() + 2.0), 3.4, theme::GOLD);
+        painter.circle_filled(egui::pos2(x, ruler.top() + 2.0), 3.4, palette.accent);
 
         let handle = |x: f32, mode| {
             let bottom = strip.bottom()
@@ -2620,17 +3342,23 @@ impl CutGutApp {
 
     fn export_card(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
-        theme::surface(ui).corner_radius(0).show(ui, |ui| {
+        theme::surface(ui)
+            .corner_radius(0)
+            .stroke(egui::Stroke::NONE)
+            .show(ui, |ui| {
             widgets::borderless_controls(ui);
             ui.set_width(ui.available_width());
+            let export_dir = self
+                .video
+                .as_ref()
+                .map(|video| self.export_dir_for(std::path::Path::new(&video.path)))
+                .unwrap_or_else(|| self.settings.output_dir.clone());
             ui.horizontal(|ui| {
                 widgets::heading(ui, Icon::Upload, t(self.lang, "export"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_square(ui, Icon::Folder, &self.settings.output_dir, 28.0)
-                        .clicked()
-                    {
+                    if widgets::icon_square(ui, Icon::Folder, &export_dir, 28.0).clicked() {
                         let _ = std::process::Command::new("explorer")
-                            .arg(&self.settings.output_dir)
+                            .arg(&export_dir)
                             .spawn();
                     }
                 });
@@ -2959,9 +3687,79 @@ impl CutGutApp {
         changed
     }
 
+    /// Track ordinals the user picked for the export, when the clip carries
+    /// more than one audio track. `None` keeps the engine defaults (first
+    /// track on re-encode, everything on a remux).
+    fn selected_audio_streams(&self) -> Option<Vec<u32>> {
+        let video = self.video.as_ref()?;
+        let selection = self.audio_track_selection.as_ref()?;
+        let streams = &video.info.audio_streams;
+        if selection.len() != streams.len() || streams.len() < 2 {
+            return None;
+        }
+        Some(
+            streams
+                .iter()
+                .zip(selection.iter())
+                .filter(|(_, on)| **on)
+                .map(|(stream, _)| stream.ordinal)
+                .collect(),
+        )
+    }
+
+    fn audio_tracks_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(video) = &self.video else { return };
+        if video.info.audio_streams.len() < 2 {
+            return;
+        }
+        let streams = video.info.audio_streams.clone();
+        let palette = Palette::get(ui);
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(t(self.lang, "exp_audio_tracks"))
+                .size(11.5)
+                .strong()
+                .color(palette.text),
+        );
+        if self
+            .audio_track_selection
+            .as_ref()
+            .map(|selection| selection.len())
+            != Some(streams.len())
+        {
+            self.audio_track_selection =
+                Some(crate::gallery::default_track_selection(&streams));
+        }
+        for (index, stream) in streams.iter().enumerate() {
+            let label = if stream.title.trim().is_empty() {
+                format!("{} · {}ch", stream.codec.to_uppercase(), stream.channels)
+            } else {
+                stream.title.clone()
+            };
+            let mut checked = self.audio_track_selection.as_ref().unwrap()[index];
+            if ui.checkbox(&mut checked, label).changed() {
+                self.audio_track_selection.as_mut().unwrap()[index] = checked;
+                self.plan_dirty = true;
+            }
+        }
+        if crate::gallery::selection_doubles_system(
+            &streams,
+            self.audio_track_selection.as_ref().unwrap(),
+        ) {
+            ui.label(
+                RichText::new(t(self.lang, "tracks_system_double"))
+                    .size(11.0)
+                    .color(palette.muted),
+            );
+        }
+    }
+
     fn quality_card(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
-        theme::surface(ui).corner_radius(0).show(ui, |ui| {
+        theme::surface(ui)
+            .corner_radius(0)
+            .stroke(egui::Stroke::NONE)
+            .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if self.video.is_none()
                 || self.is_audio_export()
@@ -3010,6 +3808,7 @@ impl CutGutApp {
                             .color(palette.muted),
                     );
                 }
+                self.audio_tracks_ui(ui);
                 return;
             }
 
@@ -3128,294 +3927,10 @@ impl CutGutApp {
                         .color(palette.accent.gamma_multiply(0.9)),
                 );
             }
+            self.audio_tracks_ui(ui);
         });
     }
 
-    fn settings_window(&mut self, ctx: &egui::Context) {
-        if !self.show_settings {
-            return;
-        }
-        if !self.show_gallery {
-            self.gallery
-                .poll_usage(self.settings.gallery_folders(), ctx);
-        }
-        let lang = self.lang;
-        let had_glass = !self.settings.background_theme.is_empty();
-        let mut close = false;
-        let mut changed = false;
-        let modal = egui::Modal::new(egui::Id::new("settings"))
-            .frame(theme::dialog(&ctx.style()))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(5, 2))
-                    .show(ui, |ui| {
-                        ui.set_width(468.0);
-                        ui.horizontal(|ui| {
-                            widgets::heading(ui, Icon::Settings, t(lang, "settings_title"));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                close =
-                                    widgets::icon_square(ui, Icon::Close, t(lang, "close"), 30.0)
-                                        .clicked();
-                            });
-                        });
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.label(t(lang, "language"));
-                            changed |= widgets::language_picker(ui, &mut self.lang);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let theme_switch =
-                                    widgets::theme_switch(ui, self.settings.dark_theme, lang);
-                                if theme_switch.clicked() {
-                                    self.toggle_theme(ctx, theme_switch.rect.center());
-                                }
-                                ui.label(t(lang, "theme"));
-                            });
-                        });
-                        ui.separator();
-                        // "Custom media" shows the image it last used, so the entry is
-                        // recognisable without opening anything.
-                        let custom_thumb = theme::background_preset("custom-media")
-                            .and_then(|preset| self.background.recent_previews(preset, ctx).ok())
-                            .and_then(|previews| previews.first())
-                            .map(|preview| preview.texture.clone());
-                        ui.horizontal(|ui| {
-                            let (label, default) = if lang == Lang::Pl {
-                                ("Motyw tła", "Domyślny")
-                            } else {
-                                ("Background theme", "Default")
-                            };
-                            ui.label(label);
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let is_default = self.settings.background_theme.is_empty();
-                                let selected =
-                                    theme::background_preset(&self.settings.background_theme)
-                                        .map_or(default, |preset| preset.label(lang));
-                                egui::ComboBox::from_id_salt("background_theme")
-                                    .width(202.0)
-                                    .height(340.0)
-                                    .selected_text(selected)
-                                    .show_ui(ui, |ui| {
-                                        widgets::animate_menu(ui);
-                                        ui.set_max_width(316.0);
-                                        if widgets::theme_row(ui, None, default, is_default)
-                                            .clicked()
-                                        {
-                                            self.settings.background_theme.clear();
-                                            changed = true;
-                                        }
-                                        for preset in theme::BACKGROUND_PRESETS {
-                                            let thumb = if preset.id == "custom-media" {
-                                                custom_thumb.clone()
-                                            } else {
-                                                preset_thumb(ctx, &mut self.theme_thumbs, preset)
-                                            };
-                                            let selected =
-                                                self.settings.background_theme == preset.id;
-                                            if widgets::theme_row(
-                                                ui,
-                                                thumb.as_ref(),
-                                                preset.label(lang),
-                                                selected,
-                                            )
-                                            .clicked()
-                                                && !selected
-                                            {
-                                                self.settings.background_theme =
-                                                    preset.id.to_owned();
-                                                changed = true;
-                                            }
-                                        }
-                                    });
-                            });
-                        });
-                        if let Some(preset) =
-                            theme::background_preset(&self.settings.background_theme)
-                                .filter(|preset| preset.supports_custom_image())
-                        {
-                            ui.horizontal(|ui| {
-                                let (label, reset, failure) = if lang == Lang::Pl {
-                                    ("Plik tła", "Przywróć", "Nie udało się zmienić pliku tła")
-                                } else {
-                                    (
-                                        "Background file",
-                                        "Reset",
-                                        "Could not change the background file",
-                                    )
-                                };
-                                ui.label(label);
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if widgets::icon_button(
-                                        ui,
-                                        Icon::Image,
-                                        t(lang, "choose"),
-                                        BtnKind::Secondary,
-                                        0.0,
-                                    )
-                                    .clicked()
-                                    {
-                                        if let Some(path) = rfd::FileDialog::new()
-                                            .add_filter(
-                                                "PNG / JPEG / GIF / Video",
-                                                &[
-                                                    "png", "jpg", "jpeg", "gif", "mp4", "mkv",
-                                                    "webm", "mov", "avi", "m4v",
-                                                ],
-                                            )
-                                            .pick_file()
-                                        {
-                                            if let Err(error) =
-                                                self.background.set_custom_image(preset, &path)
-                                            {
-                                                self.show_toast(format!("{failure} · {error}"));
-                                            }
-                                        }
-                                    }
-                                    if preset.has_custom_image()
-                                        && ui.add(egui::Button::new(reset).frame(false)).clicked()
-                                    {
-                                        if let Err(error) =
-                                            self.background.reset_custom_image(preset)
-                                        {
-                                            self.show_toast(format!("{failure} · {error}"));
-                                        }
-                                    }
-                                    let mut picked = None;
-                                    match self.background.recent_previews(preset, ctx) {
-                                        Ok(previews) => {
-                                            let size = Vec2::new(34.0, 26.0);
-                                            for preview in previews {
-                                                let response = ui
-                                                    .add(
-                                                        egui::Image::new((
-                                                            preview.texture.id(),
-                                                            size,
-                                                        ))
-                                                        .uv(theme::cover_uv(
-                                                            preview.texture.size_vec2(),
-                                                            size,
-                                                        ))
-                                                        .corner_radius(5)
-                                                        .sense(Sense::click()),
-                                                    )
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .on_hover_text(&preview.name);
-                                                response.widget_info(|| {
-                                                    egui::WidgetInfo::labeled(
-                                                        egui::WidgetType::Button,
-                                                        true,
-                                                        &preview.name,
-                                                    )
-                                                });
-                                                if response.clicked() {
-                                                    picked = Some(preview.path.clone());
-                                                }
-                                            }
-                                        }
-                                        Err(error) => {
-                                            ui.label(format!("{failure} · {error}"));
-                                        }
-                                    }
-                                    if let Some(path) = picked {
-                                        if let Err(error) =
-                                            self.background.use_recent_image(preset, &path)
-                                        {
-                                            self.show_toast(format!("{failure} · {error}"));
-                                        }
-                                    }
-                                });
-                            });
-                        }
-                        ui.separator();
-                        if choose_folder(ui, lang, "output_dir", &mut self.settings.output_dir) {
-                            self.gallery.set_output_dir(&self.settings.output_dir);
-                            changed = true;
-                        }
-                        let mut folders = self.settings.gallery_folders();
-                        if gallery_folders_ui(ui, lang, &mut folders) {
-                            if folders.is_empty() {
-                                folders.push(
-                                    cutgut::media::default_gallery_dir()
-                                        .to_string_lossy()
-                                        .into_owned(),
-                                );
-                            }
-                            self.settings.gallery_dirs = folders;
-                            self.settings.gallery_dir = self
-                                .settings
-                                .gallery_dirs
-                                .first()
-                                .cloned()
-                                .unwrap_or_default();
-                            self.gallery.set_dirs(self.settings.gallery_folders());
-                            changed = true;
-                        }
-                        ui.separator();
-                        changed |= widgets::switch_row(
-                            ui,
-                            &mut self.settings.pause_overlay,
-                            t(lang, "pause_overlay"),
-                        )
-                        .changed();
-                        changed |= widgets::switch_row(
-                            ui,
-                            &mut self.settings.gallery_on_startup,
-                            t(lang, "gallery_startup"),
-                        )
-                        .changed();
-                        ui.horizontal(|ui| {
-                            ui.label(t(lang, "original_cleanup"));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                egui::ComboBox::from_id_salt("original_cleanup_mode")
-                                    .width(202.0)
-                                    .selected_text(t(lang, self.settings.original_cleanup.label()))
-                                    .show_ui(ui, |ui| {
-                                        widgets::animate_menu(ui);
-                                        ui.set_min_width(202.0);
-                                        ui.spacing_mut().item_spacing.y = 2.0;
-                                        for (mode, label) in OriginalCleanup::OPTIONS {
-                                            let selected = self.settings.original_cleanup == mode;
-                                            if widgets::menu_row(ui, None, t(lang, label), selected)
-                                                .clicked()
-                                                && !selected
-                                            {
-                                                self.settings.original_cleanup = mode;
-                                                changed = true;
-                                            }
-                                        }
-                                    });
-                            });
-                        });
-                        ui.add_space(2.0);
-                        ui.separator();
-                        storage_usage_ui(ui, &self.gallery, lang, &mut self.storage_pie);
-                        ui.add_space(2.0);
-                        ui.separator();
-                        if widgets::inset_footer_button(ui, t(lang, "keybinds")).clicked() {
-                            self.show_keybinds = true;
-                        }
-                    });
-            });
-        if close || modal.should_close() {
-            self.show_settings = false;
-        }
-        if changed {
-            self.settings.lang = self.lang;
-            let glass = !self.settings.background_theme.is_empty();
-            if glass != had_glass {
-                theme::configure(ctx, self.settings.dark_theme, glass);
-            }
-            self.queue_settings_save();
-            if self.lang != lang || self.plan_error.is_some() {
-                self.request_plan();
-            }
-        }
-    }
-
-    /// What went wrong with the export, in full.
-    ///
-    /// The engine hands back ffmpeg's own stderr (up to 1800 characters), which
-    /// is exactly what a bug report needs and exactly what a four-second toast
-    /// cannot show.
     fn error_window(&mut self, ctx: &egui::Context) {
         let Some((error, report)) = self.export_error.clone() else {
             return;
@@ -3437,8 +3952,8 @@ impl CutGutApp {
                 ui.label(text);
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
-                    .max_height(260.0)
-                    .auto_shrink([false, true])
+                    .max_height(300.0)
+                    .auto_shrink([true, true])
                     .show(ui, |ui| {
                         let combined = format!(
                             "{error}
@@ -3528,71 +4043,6 @@ impl CutGutApp {
         }
     }
 
-    fn keybinds_window(&mut self, ctx: &egui::Context) {
-        if !self.show_keybinds {
-            return;
-        }
-        let lang = self.lang;
-        let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("keybinds"))
-            .frame(theme::dialog(&ctx.style()))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(14, 2))
-                    .show(ui, |ui| {
-                        ui.set_width(430.0);
-                        let palette = Palette::get(ui);
-                        ui.horizontal(|ui| {
-                            widgets::heading(ui, Icon::Settings, t(lang, "keybinds"));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                close =
-                                    widgets::icon_square(ui, Icon::Close, t(lang, "close"), 30.0)
-                                        .clicked();
-                            });
-                        });
-                        ui.separator();
-                        keybind_row(ui, t(lang, "kb_play"), &[&["SPACE"]], palette);
-                        keybind_row(ui, t(lang, "kb_trim"), &[&["I"], &["O"]], palette);
-                        keybind_row(ui, t(lang, "kb_step"), &[&["←"], &["→"]], palette);
-                        keybind_row(
-                            ui,
-                            t(lang, "kb_frame_step"),
-                            &[&[",", ".", "[", "]"], &["SHIFT", "←", "SHIFT", "→"]],
-                            palette,
-                        );
-                        keybind_row(ui, t(lang, "kb_jump"), &[&["HOME"], &["END"]], palette);
-                        keybind_row(
-                            ui,
-                            t(lang, "kb_zoom"),
-                            &[&["+", "-", "0"], &["CTRL", "SCROLL"]],
-                            palette,
-                        );
-                        keybind_row(
-                            ui,
-                            t(lang, "kb_gallery_navigation"),
-                            &[&["←"], &["→"]],
-                            palette,
-                        );
-                        keybind_row(ui, t(lang, "kb_open"), &[&["CTRL", "O"]], palette);
-                        keybind_row(ui, t(lang, "kb_import"), &[&["CTRL", "O"]], palette);
-                        keybind_row(
-                            ui,
-                            t(lang, "kb_gallery_select"),
-                            &[&["CTRL", "+"], &["SHIFT", "+"]],
-                            palette,
-                        );
-                        keybind_row(ui, t(lang, "kb_select_all"), &[&["CTRL", "A"]], palette);
-                        keybind_row(ui, t(lang, "kb_gallery"), &[&["G"]], palette);
-                        keybind_row(ui, t(lang, "kb_fullscreen"), &[&["F"]], palette);
-                        keybind_row(ui, t(lang, "kb_snapshot"), &[&["S"]], palette);
-                        keybind_row(ui, t(lang, "kb_close"), &[&["ESC"]], palette);
-                    });
-            });
-        if close || modal.should_close() {
-            self.show_keybinds = false;
-        }
-    }
-
     fn toast_window(&mut self, ctx: &egui::Context) {
         let Some((message, created)) = &self.toast else {
             return;
@@ -3602,14 +4052,52 @@ impl CutGutApp {
             return;
         }
         let text = message.clone();
+        // Centred at the top, just under the app bar: the middle of the
+        // window's top edge is empty in both the gallery (between the
+        // path and the search box) and the editor (over the preview),
+        // unlike the top-right corner, which sat on the toolbar buttons.
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(Align2::RIGHT_TOP, Vec2::new(-18.0, 64.0))
+            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 52.0))
             .order(egui::Order::Tooltip)
             .show(ctx, |ui| {
-                theme::surface(ui).show(ui, |ui| {
-                    ui.set_max_width(420.0);
-                    ui.label(RichText::new(text).size(13.0));
-                });
+                let palette = Palette::get(ui);
+                // Fully opaque: a glass wash let whatever sat underneath
+                // show through the text.
+                let fill =
+                    Color32::from_rgb(palette.well.r(), palette.well.g(), palette.well.b());
+                egui::Frame::new()
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0_f32, palette.line))
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 18,
+                        spread: 1,
+                        color: Color32::from_black_alpha(110),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_max_width(420.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
+                            // Info badge: an accent disc with an `i`, so the
+                            // toast reads as a notification at a glance.
+                            let (badge, _) =
+                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                            let painter = ui.painter();
+                            painter.circle_filled(badge.center(), 10.0, palette.accent);
+                            painter.text(
+                                badge.center(),
+                                Align2::CENTER_CENTER,
+                                "i",
+                                FontId::proportional(13.0),
+                                Color32::WHITE,
+                            );
+                            ui.label(
+                                RichText::new(text).size(13.0).color(palette.text),
+                            );
+                        });
+                    });
             });
         ctx.request_repaint_after(Duration::from_millis(200));
     }
@@ -3644,104 +4132,6 @@ fn parse_hex_color(text: &str) -> Color32 {
     }
 }
 
-/// Gallery folder list: one row per folder, each removable, plus "Add folder".
-fn gallery_folders_ui(ui: &mut egui::Ui, lang: Lang, folders: &mut Vec<String>) -> bool {
-    let palette = Palette::get(ui);
-    let mut changed = false;
-    let mut remove = None;
-    let mut add = false;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(t(lang, "gallery_dir")).strong());
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, Icon::Folder, t(lang, "add_folder"), BtnKind::Ghost, 0.0)
-                .clicked()
-            {
-                add = true;
-            }
-        });
-    });
-    for (index, dir) in folders.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.add_space(2.0);
-            let (slot, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-            icons::paint(ui.painter(), Icon::Folder, slot, palette.accent, 1.3);
-            // The bin sits at the far right, one per folder, so any root can go.
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::icon_square(ui, Icon::Trash, t(lang, "remove_folder"), 24.0).clicked() {
-                    remove = Some(index);
-                }
-                let width = (ui.available_width() - 4.0).max(40.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(width, 16.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(dir).size(11.5).color(palette.muted))
-                                .truncate()
-                                .sense(Sense::hover()),
-                        )
-                        .on_hover_text(dir.as_str());
-                    },
-                );
-            });
-        });
-    }
-    if let Some(index) = remove {
-        folders.remove(index);
-        changed = true;
-    }
-    if add {
-        if let Some(folder) = rfd::FileDialog::new()
-            .set_directory(
-                folders
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or_else(|| "C:\\"),
-            )
-            .pick_folder()
-        {
-            let folder = folder.to_string_lossy().into_owned();
-            if !folders.iter().any(|known| known == &folder) {
-                folders.push(folder);
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
-fn choose_folder(ui: &mut egui::Ui, lang: Lang, label: &str, path: &mut String) -> bool {
-    let palette = Palette::get(ui);
-    let mut picked = None;
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(330.0);
-            ui.label(RichText::new(t(lang, label)).strong());
-            ui.add(
-                egui::Label::new(RichText::new(path.as_str()).size(11.5).color(palette.muted))
-                    .truncate(),
-            )
-            .on_hover_text(path.as_str());
-        });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_button(ui, Icon::Folder, t(lang, "choose"), BtnKind::Secondary, 0.0)
-                .clicked()
-            {
-                picked = rfd::FileDialog::new()
-                    .set_directory(path.as_str())
-                    .pick_folder();
-            }
-        });
-    });
-    if let Some(folder) = picked {
-        *path = folder.to_string_lossy().into_owned();
-        true
-    } else {
-        false
-    }
-}
-
-/// Interactively links the segments to the category icons and their totals.
 /// Decodes (once) the small preview of a background theme for the settings picker.
 fn preset_thumb(
     ctx: &egui::Context,
@@ -3763,34 +4153,36 @@ fn preset_thumb(
     Some(texture)
 }
 
-fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang, pie: &mut bool) {
+fn storage_usage_ui(
+    ui: &mut egui::Ui,
+    gallery: &Gallery,
+    lang: Lang,
+    pie: &mut bool,
+    heading: impl FnOnce(&mut egui::Ui),
+) {
     let palette = Palette::get(ui);
     let mut usage = gallery.usage(lang);
     usage.retain(|item| item.size > 0);
     let total: u64 = usage.iter().map(|item| item.size).sum();
-    if total == 0 {
-        return;
-    }
-
     ui.horizontal(|ui| {
-        let (icon, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-        icons::paint(ui.painter(), Icon::Gallery, icon, palette.muted, 1.4);
-        ui.label(
-            RichText::new(t(lang, "storage"))
-                .size(12.0)
-                .color(palette.muted),
-        );
+        heading(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
-                RichText::new(format_size(total))
-                    .size(17.0)
+                theme::mono(format_size(total))
+                    .size(15.0)
                     .strong()
                     .color(palette.text),
             );
             ui.add_space(6.0);
-            widgets::chart_toggle(ui, pie, lang);
+            if total > 0 {
+                widgets::chart_toggle(ui, pie, lang);
+            }
         });
     });
+
+    if total == 0 {
+        return;
+    }
 
     let state_id = ui.make_persistent_id("storage_category");
     let previous = ui.data(|data| data.get_temp::<String>(state_id));
@@ -3838,38 +4230,24 @@ fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang, pie: &mut 
 
         active = hovered.unwrap_or(selected);
         let painter = ui.painter();
-        painter.rect_filled(track, 6, palette.well);
+        // No trough behind the bar: the gaps are the card showing through,
+        // which keeps the strip from reading as a framed box.
         for (index, (item, (segment, response))) in usage.iter().zip(segments).enumerate() {
             let emphasis =
                 ui.ctx()
                     .animate_bool_with_time(state_id.with(&item.name), active == index, 0.15);
-            let is_first = index == 0;
             let is_last = index + 1 == usage.len();
-            let radius = egui::CornerRadius {
-                nw: if is_first { 6 } else { 0 },
-                sw: if is_first { 6 } else { 0 },
-                ne: if is_last { 6 } else { 0 },
-                se: if is_last { 6 } else { 0 },
-            };
+            // A hairline of card showing through between the games, and every
+            // segment with its own small radius: a native disk chart, not one
+            // strip cut into pieces.
             let gap = if is_last {
                 0.0
             } else {
-                (segment.width() * 0.2).min(2.0)
+                2.0_f32.min(segment.width() * 0.25)
             };
             let segment = Rect::from_min_max(segment.min, segment.max - Vec2::new(gap, 0.0));
-            let fill = icons::lerp_color(item.color, palette.panel, 0.34 * (1.0 - emphasis));
-            painter.rect_filled(segment, radius, fill);
-            if segment.width() >= 12.0 {
-                let inset = if is_first || is_last { 5.0 } else { 2.0 };
-                painter.hline(
-                    (segment.left() + inset)..=(segment.right() - inset),
-                    segment.top() + 2.0,
-                    Stroke::new(
-                        1.0_f32,
-                        Color32::from_white_alpha((24.0 + 48.0 * emphasis) as u8),
-                    ),
-                );
-            }
+            let fill = icons::lerp_color(muted_share(item.color), palette.text, 0.08 * emphasis);
+            painter.rect_filled(segment, 4, fill);
 
             let share = item.size as f64 / total as f64 * 100.0;
             let details = format!(
@@ -3893,7 +4271,7 @@ fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang, pie: &mut 
             if response.has_focus() {
                 painter.rect_stroke(
                     segment,
-                    radius,
+                    4,
                     Stroke::new(1.0_f32, palette.text),
                     egui::StrokeKind::Inside,
                 );
@@ -3907,35 +4285,50 @@ fn storage_usage_ui(ui: &mut egui::Ui, gallery: &Gallery, lang: Lang, pie: &mut 
             }
         }
     }
+    // Whatever the pointer is over gets a real hierarchy instead of one muted
+    // run of dots: identity and clip count on the left, size and share on the
+    // right, numbers in monospace so the column never jumps.
     let item = &usage[active];
     let share = item.size as f64 / total as f64 * 100.0;
     ui.horizontal(|ui| {
         let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
-        ui.painter().circle_filled(dot.center(), 3.0, item.color);
-        let metrics = format!(
-            "{}  ·  {:.1}%  ·  {} {}",
-            format_size(item.size),
-            share,
-            item.count,
-            t(lang, "clips_short"),
+        ui.painter()
+            .circle_filled(dot.center(), 3.0, muted_share(item.color));
+        ui.label(
+            RichText::new(&item.name)
+                .size(12.5)
+                .strong()
+                .color(palette.text),
         );
-        let metrics_width = ui
-            .painter()
-            .layout_no_wrap(metrics.clone(), FontId::proportional(11.0), palette.muted)
-            .size()
-            .x;
-        let name_width =
-            (ui.available_width() - metrics_width - ui.spacing().item_spacing.x).max(0.0);
-        ui.allocate_ui_with_layout(
-            Vec2::new(name_width, 15.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.set_min_width(name_width);
-                ui.add(egui::Label::new(RichText::new(&item.name).size(12.0).strong()).truncate());
-            },
+        ui.label(
+            theme::mono(format!("{} {}", item.count, t(lang, "clips_short")))
+                .size(11.0)
+                .color(palette.muted),
         );
-        ui.label(RichText::new(metrics).size(11.0).color(palette.muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(
+                theme::mono(format!("{share:.1}%"))
+                    .size(11.0)
+                    .color(palette.muted),
+            );
+            ui.add_space(7.0);
+            ui.label(
+                theme::mono(format_size(item.size))
+                    .size(12.0)
+                    .color(palette.text),
+            );
+        });
     });
+}
+
+/// Pulls a game's brand colour towards its own grey.
+///
+/// Six saturated brand hues side by side fight the dark surface; at a fifth of
+/// the way to grey they still identify the game but read as one chart.
+fn muted_share(color: Color32) -> Color32 {
+    let luma =
+        0.299 * f32::from(color.r()) + 0.587 * f32::from(color.g()) + 0.114 * f32::from(color.b());
+    icons::lerp_color(color, Color32::from_gray(luma.round() as u8), 0.18)
 }
 
 /// Donut chart of the categories; returns the slice the user just clicked.
@@ -4100,7 +4493,7 @@ fn storage_pie_ui(
             Stroke::new(1.0_f32, palette.line.gamma_multiply(slide)),
         );
         painter.circle_filled(edge, 2.5, item.color);
-        painter.rect_filled(card, 8, palette.raised.gamma_multiply(slide));
+        painter.rect_filled(card, 6, palette.raised.gamma_multiply(slide));
         painter.rect_stroke(
             card,
             8,
@@ -4132,6 +4525,379 @@ fn storage_pie_ui(
         )
     });
     picked
+}
+
+/// Ink for the painted ribbon: warm dark brown rather than black, so it stays
+/// in the same family as the paper.
+const RIBBON_INK: Color32 = Color32::from_rgb(27, 39, 68);
+
+/// Stable, frame-to-frame wobble. Sin sums instead of `rand` on purpose: the
+/// download spinner repaints this dialog constantly, and a random edge would
+/// make the ribbon shiver.
+fn hand_wobble(seed: u32, step: f32) -> f32 {
+    let phase = seed as f32 * 1.618;
+    (step * 1.9 + phase).sin() * 0.62
+        + (step * 4.3 + phase * 2.1).sin() * 0.27
+        + (step * 8.7 + phase * 0.61).sin() * 0.11
+}
+
+/// Integer hash in `0..=1`, the basis of the paper noise. Deterministic, so the
+/// texture is generated once and never shimmers.
+fn hash01(x: i32, y: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x27d4_eb2d)
+        ^ (y as u32).wrapping_mul(0x85eb_ca6b)
+        ^ seed.wrapping_mul(0x9e37_79b9);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2_ae35);
+    h ^= h >> 16;
+    h as f32 / u32::MAX as f32
+}
+
+/// Smooth value noise on a unit grid.
+fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
+    let (xi, yi) = (x.floor(), y.floor());
+    let (xf, yf) = (x - xi, y - yi);
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    let (u, v) = (ease(xf), ease(yf));
+    let (xi, yi) = (xi as i32, yi as i32);
+    let top = hash01(xi, yi, seed) * (1.0 - u) + hash01(xi + 1, yi, seed) * u;
+    let bottom = hash01(xi, yi + 1, seed) * (1.0 - u) + hash01(xi + 1, yi + 1, seed) * u;
+    top * (1.0 - v) + bottom * v
+}
+
+/// The paper the ribbon is painted on: warm cream, watercolour mottling, pulp
+/// fibres and grain. Built once and multiplied by the per-vertex colours, so
+/// the same texels can read as bright band or darker tail.
+fn ribbon_paper_texture() -> egui::ColorImage {
+    const WIDTH: usize = 512;
+    const HEIGHT: usize = 96;
+    let mut pixels = Vec::with_capacity(WIDTH * HEIGHT);
+    for y in 0..HEIGHT {
+        let fy = y as f32 / HEIGHT as f32;
+        for x in 0..WIDTH {
+            let fx = x as f32 / WIDTH as f32;
+            // Thin paint dries unevenly: blobs at three scales, then the
+            // long fibres of the pulp and a little sand.
+            let blotch = value_noise(fx * 7.0, fy * 5.0, 3) * 0.55
+                + value_noise(fx * 17.0, fy * 11.0, 7) * 0.30
+                + value_noise(fx * 28.0, fy * 18.0, 11) * 0.15;
+            let fibre = value_noise(fx * 3.0, fy * 40.0, 19);
+            let grain = hash01(x as i32, y as i32, 31) - 0.5;
+            let shade =
+                (0.82 + blotch * 0.22 + (fibre - 0.5) * 0.13 + grain * 0.09).clamp(0.55, 1.0);
+            pixels.push(Color32::from_gray(
+                (255.0 * shade).round().clamp(0.0, 255.0) as u8,
+            ));
+        }
+    }
+    egui::ColorImage::new([WIDTH, HEIGHT], pixels)
+}
+
+/// A rounded rectangle whose outline wanders like it was cut by hand.
+fn ribbon_path(rect: Rect, radius: f32, amplitude: f32, seed: u32) -> Vec<egui::Pos2> {
+    let radius = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let corners = [
+        (
+            egui::pos2(rect.left() + radius, rect.top() + radius),
+            std::f32::consts::PI,
+        ),
+        (
+            egui::pos2(rect.right() - radius, rect.top() + radius),
+            1.5 * std::f32::consts::PI,
+        ),
+        (
+            egui::pos2(rect.right() - radius, rect.bottom() - radius),
+            0.0,
+        ),
+        (
+            egui::pos2(rect.left() + radius, rect.bottom() - radius),
+            0.5 * std::f32::consts::PI,
+        ),
+    ];
+    const ARC_STEPS: usize = 3;
+    let arc_point = |corner: egui::Pos2, start: f32, step: usize| {
+        let angle = start + step as f32 / ARC_STEPS as f32 * std::f32::consts::FRAC_PI_2;
+        corner + egui::vec2(angle.cos(), angle.sin()) * radius
+    };
+    // Corner arcs plus straight runs sampled densely enough that the wobble
+    // bends the edge instead of turning it into a handful of straight steps.
+    let mut path = Vec::new();
+    for corner in 0..corners.len() {
+        let (center, start) = corners[corner];
+        for step in 0..=ARC_STEPS {
+            path.push(arc_point(center, start, step));
+        }
+        let from = *path.last().expect("the arc just pushed a point");
+        let (next_center, next_start) = corners[(corner + 1) % corners.len()];
+        let to = arc_point(next_center, next_start, 0);
+        let steps = ((from.distance(to) / 10.0).ceil() as usize).max(2);
+        for step in 1..steps {
+            path.push(from + (to - from) * (step as f32 / steps as f32));
+        }
+    }
+    for (index, point) in path.iter_mut().enumerate() {
+        let step = index as f32;
+        // The amplitude drifts along the edge too, so the cut is uneven
+        // instead of evenly noisy.
+        let drift = 0.55 + 0.75 * (step * 0.63 + seed as f32).sin().abs();
+        *point += egui::vec2(
+            hand_wobble(seed, step) * amplitude * drift,
+            hand_wobble(seed.wrapping_add(0x9e37_79b9), step * 1.31) * amplitude * drift,
+        );
+    }
+    path
+}
+
+/// Fills a convex shape with the paper texture: bright in the middle, pooled
+/// darker along the painted edges.
+fn paint_paper_fill(
+    painter: &egui::Painter,
+    points: &[egui::Pos2],
+    paper: &TextureHandle,
+    light: Color32,
+    edge: Color32,
+) {
+    if points.len() < 3 {
+        return;
+    }
+    let bounds = Rect::from_points(points);
+    let texels = paper.size_vec2();
+    let uv = |point: egui::Pos2| {
+        egui::pos2(
+            (point.x - bounds.left()) / texels.x,
+            (point.y - bounds.top()) / texels.y,
+        )
+    };
+    let shade = |point: egui::Pos2| {
+        let along = ((point.y - bounds.top()) / bounds.height().max(1.0)).clamp(0.0, 1.0);
+        let across = ((point.x - bounds.center().x) / (bounds.width() * 0.5).max(1.0))
+            .abs()
+            .clamp(0.0, 1.0);
+        // Light pools in the middle of the paper and the ends dry darker.
+        let lift = (1.0 - (2.0 * along - 1.0).abs()) * (1.0 - across * 0.30);
+        icons::lerp_color(edge, light, 0.34 + lift * 0.66)
+    };
+    let center = points
+        .iter()
+        .map(|point| point.to_vec2())
+        .fold(Vec2::ZERO, |sum, point| sum + point)
+        / points.len() as f32;
+    let center = center.to_pos2();
+
+    let mut mesh = egui::Mesh::with_texture(paper.id());
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: uv(center),
+        color: shade(center),
+    });
+    for &point in points {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: point,
+            uv: uv(point),
+            color: shade(point),
+        });
+    }
+    let count = points.len() as u32;
+    for index in 0..count {
+        mesh.add_triangle(0, 1 + index, 1 + (index + 1) % count);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_paper_shape(
+    painter: &egui::Painter,
+    points: &[egui::Pos2],
+    paper: &TextureHandle,
+    light: Color32,
+    edge: Color32,
+    ink: Stroke,
+) {
+    paint_paper_fill(painter, points, paper, light, edge);
+    if ink.width > 0.0 {
+        painter.add(egui::Shape::closed_line(points.to_vec(), ink));
+    }
+}
+
+/// The painted ribbon over the top edge of the update dialog: paper band with
+/// folded tails and hand-inked edges. Painted after the modal so it can overlap
+/// the frame instead of being clipped by it.
+fn paint_update_ribbon(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    label: &str,
+    paper: &TextureHandle,
+) {
+    let text = label.to_uppercase();
+    let font = FontId::proportional(17.0);
+    let galley = painter.layout_no_wrap(text, font, RIBBON_INK);
+    let text_size = galley.size();
+    let band = Rect::from_center_size(center, egui::vec2((text_size.x + 82.0).max(248.0), 39.0));
+
+    let ink_edge = Stroke::new(2.1_f32, Color32::from_rgba_unmultiplied(24, 35, 60, 240));
+    let ink_fold = Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(33, 48, 80, 205));
+    let ink_thin = Stroke::new(1.35_f32, Color32::from_rgba_unmultiplied(44, 62, 96, 185));
+    let ink_crease = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(50, 72, 115, 60));
+    let tail = 30.0;
+
+    // The banner floats slightly above the dialog edge.
+    painter.add(
+        egui::epaint::RectShape::filled(
+            band.expand2(egui::vec2(tail * 0.85, 0.0))
+                .translate(egui::vec2(0.0, 6.0)),
+            CornerRadius::same(6),
+            Color32::from_black_alpha(95),
+        )
+        .with_blur_width(14.0),
+    );
+
+    let band_light = Color32::from_rgb(142, 169, 232);
+    let band_edge = Color32::from_rgb(87, 115, 186);
+    let wash_light = Color32::from_rgb(216, 229, 255);
+    let wash_edge = Color32::from_rgb(169, 194, 246);
+    let tail_light = Color32::from_rgb(138, 165, 231);
+    let tail_edge = Color32::from_rgb(76, 101, 169);
+    let fold_light = Color32::from_rgb(89, 113, 179);
+    let fold_edge = Color32::from_rgb(56, 75, 125);
+
+    let mirror = |point: egui::Pos2| egui::pos2(2.0 * center.x - point.x, point.y);
+    for flip in [false, true] {
+        let place = |point: egui::Pos2| if flip { mirror(point) } else { point };
+
+        // The underside of each end, folded behind the tail.
+        let fold: Vec<_> = [
+            egui::pos2(band.left() - tail * 0.98, band.bottom() - 6.0),
+            egui::pos2(band.left() - tail * 1.06, band.bottom() + 5.0),
+            egui::pos2(band.left() - tail * 0.22, band.bottom() + 8.0),
+            egui::pos2(band.left() - tail * 0.22, band.bottom() - 6.0),
+        ]
+        .iter()
+        .map(|&point| place(point))
+        .collect();
+        paint_paper_shape(painter, &fold, paper, fold_light, fold_edge, ink_fold);
+
+        // The visible end: a swallow-tail flag. The notch makes the shape
+        // concave, so it is filled as two convex halves and outlined as one.
+        let outline: Vec<_> = [
+            egui::pos2(band.left() + 10.0, band.top() - 0.5),
+            egui::pos2(band.left() - tail * 0.30, band.top() - 2.5),
+            egui::pos2(band.left() - tail, band.top() + 7.0),
+            egui::pos2(band.left() - tail * 0.62, center.y),
+            egui::pos2(band.left() - tail, band.bottom() - 4.0),
+            egui::pos2(band.left() - tail * 0.30, band.bottom() + 2.0),
+            egui::pos2(band.left() + 10.0, band.bottom() + 0.5),
+        ]
+        .iter()
+        .map(|&point| place(point))
+        .collect();
+        let seam = place(egui::pos2(band.left() + 10.0, center.y));
+        let upper = [outline[0], outline[1], outline[2], outline[3], seam];
+        let lower = [seam, outline[3], outline[4], outline[5], outline[6]];
+        paint_paper_fill(painter, &upper, paper, tail_light, tail_edge);
+        paint_paper_fill(painter, &lower, paper, tail_light, tail_edge);
+        painter.add(egui::Shape::closed_line(outline, ink_edge));
+    }
+
+    // Two layers of paint: the darker rim of the band, then a lighter cream
+    // wash inside it, the way the brush left the middle thinner.
+    let band_path = ribbon_path(band, 8.0, 1.5, 5);
+    paint_paper_shape(painter, &band_path, paper, band_light, band_edge, ink_edge);
+    let wash = Rect::from_min_max(
+        band.min + egui::vec2(5.0, 4.5),
+        band.max - egui::vec2(5.0, 4.5),
+    );
+    paint_paper_fill(
+        painter,
+        &ribbon_path(wash, 6.0, 1.3, 9),
+        paper,
+        wash_light,
+        wash_edge,
+    );
+
+    // Second, thinner outline inside the band: the hand-inked border.
+    let inner = Rect::from_min_max(
+        band.min + egui::vec2(11.0, 7.0),
+        band.max - egui::vec2(11.0, 7.0),
+    );
+    painter.add(egui::Shape::closed_line(
+        ribbon_path(inner, 5.0, 0.9, 11),
+        ink_thin,
+    ));
+
+    // Where the band was glued over the tails.
+    for x in [band.left() + 2.0, band.right() - 2.0] {
+        painter.line_segment(
+            [
+                egui::pos2(x, band.top() + 6.0),
+                egui::pos2(x, band.bottom() - 6.0),
+            ],
+            ink_crease,
+        );
+    }
+
+    // Three passes: half-pixel offsets thicken Manrope into a marker weight.
+    let origin = band.center() - text_size * 0.5;
+    painter.galley(origin, galley.clone(), RIBBON_INK);
+    painter.galley(origin + egui::vec2(0.75, 0.0), galley.clone(), RIBBON_INK);
+    painter.galley(origin + egui::vec2(0.35, 0.6), galley, RIBBON_INK);
+}
+
+/// "0.3.0 (2026-11-22)" — the same shape as `current_label`, so both rows
+/// read as one comparison instead of two different formats.
+fn version_line(version: &str, date: &str) -> String {
+    if date.trim().is_empty() {
+        version.to_owned()
+    } else {
+        format!("{version} ({date})")
+    }
+}
+
+/// "Don't show again" keeps this one version quiet for automatic checks; asking
+/// from Settings always shows what was found.
+fn update_is_silenced(manual: bool, skip_version: &str, release_version: &str) -> bool {
+    !manual && !skip_version.is_empty() && skip_version == release_version
+}
+
+/// How much the installed app grows or shrinks, e.g. "+2.1 MB".
+fn size_delta(new: u64, installed: u64) -> String {
+    let megabytes = (new as f64 - installed as f64) / 1_000_000.0;
+    let sign = if megabytes >= 0.0 { "+" } else { "-" };
+    format!("{sign}{:.1} MB", megabytes.abs())
+}
+
+/// Draws a white-on-alpha texture in one colour. The GitHub mark ships as a
+/// mask so the same asset works on the dark and the light dialog.
+fn paint_tinted_icon(painter: &egui::Painter, rect: Rect, texture: &TextureHandle, tint: Color32) {
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    for (pos, uv) in [
+        (rect.left_top(), egui::pos2(0.0, 0.0)),
+        (rect.right_top(), egui::pos2(1.0, 0.0)),
+        (rect.right_bottom(), egui::pos2(1.0, 1.0)),
+        (rect.left_bottom(), egui::pos2(0.0, 1.0)),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv,
+            color: tint,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Decodes the GitHub mark once, the first time the update dialog is opened.
+pub(crate) fn load_github_mark(ctx: &egui::Context) -> Option<TextureHandle> {
+    let image = image::load_from_memory(include_bytes!("../assets/github.png"))
+        .ok()?
+        .to_rgba8();
+    let size = [image.width() as usize, image.height() as usize];
+    Some(ctx.load_texture(
+        "github_mark",
+        egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+        egui::TextureOptions::LINEAR,
+    ))
 }
 
 fn format_size(size: u64) -> String {
@@ -4231,62 +4997,6 @@ fn tick_label(time: f64, step: f64) -> String {
     }
 }
 
-fn keybind_row(ui: &mut egui::Ui, label: &str, shortcuts: &[&[&str]], palette: Palette) {
-    let height = 10.0 + 23.0 * shortcuts.len() as f32;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
-    let painter = ui.painter();
-    painter.hline(
-        rect.x_range(),
-        rect.bottom(),
-        Stroke::new(1.0_f32, palette.line),
-    );
-    painter.text(
-        rect.left_center() + Vec2::new(2.0, 0.0),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.0),
-        palette.text,
-    );
-
-    for (row, keys) in shortcuts.iter().enumerate() {
-        let mut right = rect.right() - 2.0;
-        let y = rect.top() + 5.0 + 23.0 * row as f32;
-        for key in keys.iter().rev() {
-            let galley =
-                painter.layout_no_wrap(key.to_string(), FontId::proportional(11.0), palette.text);
-            let width = (galley.size().x + 10.0).max(22.0);
-            let cap = Rect::from_min_size(egui::pos2(right - width, y), Vec2::new(width, 20.0));
-            painter.rect_filled(cap, 4, palette.line);
-            let face = cap.with_max_y(cap.bottom() - 2.0);
-            painter.rect_filled(face, 4, palette.raised);
-            painter.rect_stroke(
-                face,
-                4,
-                Stroke::new(1.0_f32, palette.line),
-                egui::StrokeKind::Inside,
-            );
-            if let "←" | "→" = *key {
-                let center = face.center();
-                let sign = if *key == "←" { -1.0 } else { 1.0 };
-                let tip = center + Vec2::new(sign * 4.0, 0.0);
-                let stroke = Stroke::new(1.25_f32, palette.text);
-                painter.line_segment([center - Vec2::new(sign * 4.0, 0.0), tip], stroke);
-                painter.add(egui::Shape::line(
-                    vec![
-                        tip + Vec2::new(-sign * 3.0, -3.0),
-                        tip,
-                        tip + Vec2::new(-sign * 3.0, 3.0),
-                    ],
-                    stroke,
-                ));
-            } else {
-                painter.galley(face.center() - galley.size() * 0.5, galley, palette.text);
-            }
-            right = cap.left() - 3.0;
-        }
-    }
-}
-
 fn select_value<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, item: T, label: &str) -> bool {
     let selected = *value == item;
     if widgets::choice(ui, label, selected).clicked() {
@@ -4308,10 +5018,126 @@ impl Drop for CutGutApp {
     }
 }
 
+/// A soft wash of the dialog colour, used to fade changelog text into the
+/// panel where the scroll area clips it.
+fn paint_scroll_fade(painter: &egui::Painter, view: Rect, fill: Color32, from_top: bool) {
+    let height = 42.0_f32.min(view.height() * 0.5);
+    let rect = if from_top {
+        Rect::from_min_size(view.min, Vec2::new(view.width(), height))
+    } else {
+        Rect::from_min_size(
+            egui::pos2(view.left(), view.bottom() - height),
+            Vec2::new(view.width(), height),
+        )
+    };
+    let shade = |alpha: u8| Color32::from_rgba_unmultiplied(fill.r(), fill.g(), fill.b(), alpha);
+    // Three rows keep the edge nearly solid before falling away, which reads
+    // stronger than a plain linear ramp of the same height.
+    let rows = [shade(252), shade(170), shade(0)];
+    let rows = if from_top {
+        rows
+    } else {
+        [rows[2], rows[1], rows[0]]
+    };
+    let heights = [0.0, 0.45, 1.0];
+    let mut mesh = egui::Mesh::default();
+    for (row, color) in rows.iter().enumerate() {
+        let y = rect.top() + rect.height() * heights[row];
+        mesh.colored_vertex(egui::pos2(rect.left(), y), *color);
+        mesh.colored_vertex(egui::pos2(rect.right(), y), *color);
+    }
+    for row in 0..2 {
+        let base = (row * 2) as u32;
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base + 2, base + 1, base + 3);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Width of the compact checkbox row, so callers can centre it.
+fn square_check_width(ui: &egui::Ui, label: &str) -> f32 {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(10.5),
+        Color32::PLACEHOLDER,
+    );
+    11.0 + 6.0 + galley.size().x
+}
+
+/// A compact square checkbox. The themed one is round and tall enough to nudge
+/// the dialog taller, and this line has to stay quiet under the buttons.
+/// Returns true when the value changed.
+fn square_check(
+    ui: &mut egui::Ui,
+    pos: egui::Pos2,
+    checked: &mut bool,
+    label: &str,
+    palette: Palette,
+) -> bool {
+    let font = FontId::proportional(10.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, palette.muted);
+    let box_size = 11.0;
+    let gap = 6.0;
+    let rect = Rect::from_min_size(pos, Vec2::new(box_size + gap + galley.size().x, box_size));
+    let response = ui.interact(
+        rect.expand2(Vec2::new(0.0, 3.0)),
+        ui.id().with("dont_show_again"),
+        Sense::click(),
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let box_rect = Rect::from_min_size(pos, Vec2::splat(box_size));
+    let hover = response.hovered();
+    if *checked {
+        ui.painter().rect_filled(box_rect, 2.0, palette.accent);
+        let center = box_rect.center();
+        ui.painter().add(egui::Shape::line(
+            vec![
+                egui::pos2(center.x - 2.6, center.y + 0.2),
+                egui::pos2(center.x - 0.7, center.y + 2.0),
+                egui::pos2(center.x + 2.8, center.y - 2.2),
+            ],
+            Stroke::new(1.5_f32, palette.panel),
+        ));
+    } else {
+        ui.painter().rect_stroke(
+            box_rect,
+            2.0,
+            Stroke::new(
+                1.0_f32,
+                if hover {
+                    palette.accent
+                } else {
+                    icons::lerp_color(palette.line, palette.muted, 0.55)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.painter().galley(
+        egui::pos2(
+            box_rect.right() + gap,
+            pos.y + (box_size - galley.size().y) * 0.5,
+        ),
+        galley,
+        palette.muted,
+    );
+    if response.clicked() {
+        *checked = !*checked;
+        true
+    } else {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        codec_hint, frame_step_position, tick_label, tick_step, timeline_window, zoomed_window,
+        codec_hint, frame_step_position, ribbon_paper_texture, ribbon_path, size_delta, tick_label,
+        tick_step, timeline_window, update_is_silenced, version_line, zoomed_window,
         CleanupRequest, OriginalFile, Playback,
     };
 
@@ -4331,6 +5157,83 @@ mod tests {
             );
             assert!(hit.height() >= 18.0, "a {hit:?} tall target is hard to hit");
         }
+    }
+
+    /// The paper is generated once and then kept; a texture that changed per
+    /// frame would make the ribbon crawl while the download spinner repaints.
+    #[test]
+    fn the_ribbon_paper_is_stable_and_actually_grained() {
+        use eframe::egui::Color32;
+        let first = ribbon_paper_texture();
+        let second = ribbon_paper_texture();
+        assert_eq!(first.size, second.size);
+        assert_eq!(first.pixels, second.pixels);
+        let unmarked = Color32::WHITE;
+        assert!(
+            first
+                .pixels
+                .iter()
+                .any(|pixel| *pixel != unmarked && pixel.r() < 240),
+            "the paper came out flat: every texel is nearly white"
+        );
+    }
+
+    /// Hand-cut edges may wander, but not so far that the band stops looking
+    /// like a band or leaves the dialog it is pinned to.
+    #[test]
+    fn the_ribbon_outline_stays_near_its_rect() {
+        use eframe::egui::{pos2, vec2, Rect};
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(300.0, 39.0));
+        let path = ribbon_path(rect, 8.0, 1.5, 5);
+        assert!(path.len() > 40, "the outline is too coarse to look painted");
+        for point in path {
+            assert!(
+                rect.expand(3.0).contains(point),
+                "{point:?} wandered off the band"
+            );
+        }
+    }
+
+    /// Both version rows must read the same way, otherwise "0.3.0 (date)" next
+    /// to "0.2.1 (date)" looks like two different kinds of information.
+    #[test]
+    fn the_newest_version_uses_the_current_version_format() {
+        assert_eq!(version_line("0.3.0", "2026-11-22"), "0.3.0 (2026-11-22)");
+        assert_eq!(version_line("0.3.0", ""), "0.3.0");
+        assert_eq!(version_line("0.3.0", "   "), "0.3.0");
+    }
+
+    /// The GitHub mark ships as a white-on-alpha mask. A flattened or fully
+    /// opaque file would render as a grey square next to the version.
+    #[test]
+    fn the_github_mark_keeps_its_transparent_background() {
+        let image = image::load_from_memory(include_bytes!("../assets/github.png"))
+            .expect("the embedded GitHub mark must decode")
+            .to_rgba8();
+        assert_eq!((image.width(), image.height()), (64, 64));
+        assert!(
+            image.pixels().any(|pixel| pixel.0[3] > 200),
+            "the mark itself is missing"
+        );
+        assert!(
+            image.pixels().any(|pixel| pixel.0[3] < 40),
+            "the background is opaque, so the icon would paint as a square"
+        );
+    }
+
+    #[test]
+    fn the_size_line_shows_a_signed_change() {
+        assert_eq!(size_delta(62_000_000, 59_900_000), "+2.1 MB");
+        assert_eq!(size_delta(58_000_000, 59_900_000), "-1.9 MB");
+        assert_eq!(size_delta(60_000_000, 60_000_000), "+0.0 MB");
+    }
+
+    #[test]
+    fn a_silenced_version_stays_quiet_until_it_changes() {
+        assert!(update_is_silenced(false, "0.3.0", "0.3.0"));
+        assert!(!update_is_silenced(false, "0.3.0", "0.3.1"));
+        assert!(!update_is_silenced(true, "0.3.0", "0.3.0"));
+        assert!(!update_is_silenced(false, "", "0.3.0"));
     }
 
     #[test]

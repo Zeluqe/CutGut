@@ -77,6 +77,22 @@ impl PlaybackRate {
         }
     }
 
+    pub fn from_scale(scale: f64) -> Self {
+        if (scale - 0.1).abs() < 0.01 {
+            Self::Tenth
+        } else if (scale - 0.25).abs() < 0.01 {
+            Self::Quarter
+        } else if (scale - 0.5).abs() < 0.01 {
+            Self::Half
+        } else if (scale - 2.0).abs() < 0.01 {
+            Self::Double
+        } else if (scale - 4.0).abs() < 0.01 {
+            Self::Quadruple
+        } else {
+            Self::Normal
+        }
+    }
+
     /// Clip seconds per wall second — the only thing a speed change has to alter.
     pub(crate) fn scale(self) -> f64 {
         match self {
@@ -129,6 +145,12 @@ pub struct Handover {
     pub armed: Arc<AtomicBool>,
     pub go: Arc<AtomicBool>,
 }
+
+/// The audio tracks a preview mixes: `(ordinal among the file's audio
+/// streams, gain percent)` pairs — 100 is the recorded level, 0 keeps
+/// the track in the mix at silence, 200 doubles it. `None` keeps the
+/// player's default single-stream pick; an empty mix is silence.
+pub type TrackMix = Vec<(u32, f32)>;
 
 /// Clip seconds per wall second, read back from the shared word.
 fn scale_of(word: &AtomicU64) -> f64 {
@@ -210,6 +232,9 @@ struct Session {
     source: String,
     span: (f64, f64),
     audio_only: Option<(f64, f64, PlaybackRate)>,
+    /// Audio tracks (with gains) the preview mixes; `None` = the file's
+    /// default single-stream pick, `Some(vec![])` = silent.
+    tracks: Option<TrackMix>,
 }
 
 /// A sound decoder warming up at a new tempo while the old one still plays.
@@ -227,6 +252,7 @@ struct AudioJob {
     start: f64,
     end: f64,
     rate: PlaybackRate,
+    tracks: Option<TrackMix>,
     clock: Arc<OnceLock<Instant>>,
     cursor: Arc<Mutex<Option<Cursor>>>,
     handover: Option<Handover>,
@@ -277,6 +303,7 @@ impl Player {
         start: f64,
         end: f64,
         rate: PlaybackRate,
+        tracks: Option<TrackMix>,
     ) {
         self.stop();
         let (frames, rx) = mpsc::sync_channel(2);
@@ -291,8 +318,25 @@ impl Player {
         let source = path.to_owned();
         let duration = (end - start).max(0.001);
 
+        // Multi-track clips (one audio stream per app) preview with the
+        // selected tracks summed together; `tracks` None means all of them.
+        let effective_tracks: Option<TrackMix> = if info.audio_streams.len() > 1 {
+            Some(match tracks {
+                Some(list) => list,
+                None => info
+                    .audio_streams
+                    .iter()
+                    .map(|stream| (stream.ordinal, 100.0))
+                    .collect(),
+            })
+        } else {
+            None
+        };
+        let want_audio = info.has_audio()
+            && effective_tracks.as_ref().map_or(true, |list| !list.is_empty());
+        let job_tracks = effective_tracks.clone();
         let audio_stop = Arc::new(AtomicBool::new(false));
-        let audio_thread = info.has_audio().then(|| {
+        let audio_thread = want_audio.then(|| {
             spawn_audio(
                 self.ctx.clone(),
                 self.volume.clone(),
@@ -301,6 +345,7 @@ impl Player {
                     start,
                     end,
                     rate,
+                    tracks: job_tracks.clone(),
                     clock: clock.clone(),
                     cursor: cursor.clone(),
                     handover: None,
@@ -347,10 +392,18 @@ impl Player {
             source: path.to_owned(),
             span: (start, end),
             audio_only: None,
+            tracks: effective_tracks,
         });
     }
 
-    pub fn start_audio(&mut self, path: &str, start: f64, end: f64, rate: PlaybackRate) {
+    pub fn start_audio(
+        &mut self,
+        path: &str,
+        start: f64,
+        end: f64,
+        rate: PlaybackRate,
+        tracks: Option<TrackMix>,
+    ) {
         self.stop();
         let (_, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -366,6 +419,7 @@ impl Player {
                 start,
                 end,
                 rate,
+                tracks: tracks.clone(),
                 clock: clock.clone(),
                 cursor: cursor.clone(),
                 handover: None,
@@ -389,6 +443,7 @@ impl Player {
             source: path.to_owned(),
             span: (start, end),
             audio_only: Some((start, end, rate)),
+            tracks,
         });
     }
 
@@ -411,8 +466,9 @@ impl Player {
             // pick the sound up again wherever it has already got to.
             let path = session.source.clone();
             let end = session.span.1;
+            let tracks = session.tracks.clone();
             let position = self.position.unwrap_or(session.span.0);
-            self.start_audio(&path, position, end, rate);
+            self.start_audio(&path, position, end, rate, tracks);
             return;
         }
 
@@ -440,6 +496,7 @@ impl Player {
                     start: picture_media(session, Instant::now()),
                     end: session.span.1,
                     rate,
+                    tracks: session.tracks.clone(),
                     clock: session.clock.clone(),
                     cursor: session.cursor.clone(),
                     handover: Some(Handover { armed, go }),
@@ -450,6 +507,109 @@ impl Player {
         };
         // A second change of mind before the first handover: drop the half-warm
         // decoder instead of letting two of them pile up.
+        let stale = session.pending_audio.replace(job);
+        self.retired_audio.extend(stale.map(|stale| {
+            stale.stop.store(true, Ordering::Relaxed);
+            stale.decoder.cancel();
+            stale.thread
+        }));
+    }
+
+    /// Switches which audio tracks the preview mixes. The picture is never
+    /// touched: the new selection warms up behind the scenes and takes the
+    /// sound device over at the picture's current position (the same
+    /// handover a speed change uses). An empty selection silences the
+    /// preview; selecting tracks while silent starts a plain stream.
+    pub fn set_audio_tracks(&mut self, tracks: Option<TrackMix>) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.tracks == tracks {
+            return;
+        }
+        session.tracks = tracks.clone();
+        let silent = tracks.as_ref().is_some_and(|list| list.is_empty());
+        if session.audio_only.is_some() {
+            let path = session.source.clone();
+            let end = session.span.1;
+            let rate = session
+                .audio_only
+                .map(|(_, _, rate)| rate)
+                .unwrap_or_default();
+            let position = self.position.unwrap_or(session.span.0);
+            self.start_audio(&path, position, end, rate, tracks);
+            return;
+        }
+        if silent {
+            if let Some(stop) = session.audio_stop.take() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            session.audio.cancel();
+            if let Some(thread) = session.audio_thread.take() {
+                self.retired_audio.push(thread);
+            }
+            if let Some(pending) = session.pending_audio.take() {
+                pending.stop.store(true, Ordering::Relaxed);
+                pending.decoder.cancel();
+                self.retired_audio.push(pending.thread);
+            }
+            return;
+        }
+        let rate = PlaybackRate::from_scale(scale_of(&session.rate));
+        if session.audio_stop.is_none() && session.pending_audio.is_none() {
+            // Nothing was playing (every track was deselected): start a
+            // plain stream at the picture, no handover needed.
+            let decoder = Process::default();
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread = spawn_audio(
+                self.ctx.clone(),
+                self.volume.clone(),
+                AudioJob {
+                    path: session.source.clone(),
+                    start: picture_media(session, Instant::now()),
+                    end: session.span.1,
+                    rate,
+                    tracks: tracks.clone(),
+                    clock: session.clock.clone(),
+                    cursor: session.cursor.clone(),
+                    handover: None,
+                    stop: stop.clone(),
+                    decoder: decoder.clone(),
+                },
+            );
+            session.audio = decoder;
+            session.audio_stop = Some(stop);
+            session.audio_thread = Some(thread);
+            return;
+        }
+        // Warm the new mix up and cut over when it is ready, exactly like
+        // a speed change.
+        let armed = Arc::new(AtomicBool::new(false));
+        let go = Arc::new(AtomicBool::new(false));
+        let audio_stop = Arc::new(AtomicBool::new(false));
+        let decoder = Process::default();
+        let job = PendingAudio {
+            armed: armed.clone(),
+            go: go.clone(),
+            stop: audio_stop.clone(),
+            decoder: decoder.clone(),
+            thread: spawn_audio(
+                self.ctx.clone(),
+                self.volume.clone(),
+                AudioJob {
+                    path: session.source.clone(),
+                    start: picture_media(session, Instant::now()),
+                    end: session.span.1,
+                    rate,
+                    tracks,
+                    clock: session.clock.clone(),
+                    cursor: session.cursor.clone(),
+                    handover: Some(Handover { armed, go }),
+                    stop: audio_stop,
+                    decoder,
+                },
+            ),
+        };
         let stale = session.pending_audio.replace(job);
         self.retired_audio.extend(stale.map(|stale| {
             stale.stop.store(true, Ordering::Relaxed);
@@ -575,6 +735,7 @@ fn spawn_audio(ctx: egui::Context, volume: Arc<AtomicU32>, job: AudioJob) -> Joi
             job.start,
             job.end,
             job.rate,
+            job.tracks,
             volume,
             job.clock,
             job.cursor,
@@ -590,6 +751,7 @@ fn spawn_audio(ctx: egui::Context, volume: Arc<AtomicU32>, job: AudioJob) -> Joi
                 job.start,
                 job.end,
                 job.rate,
+                job.tracks,
                 job.clock,
                 job.cursor,
                 job.handover,
@@ -807,6 +969,7 @@ fn play_audio(
     start: f64,
     end: f64,
     rate: PlaybackRate,
+    tracks: Option<TrackMix>,
     clock: Arc<OnceLock<Instant>>,
     cursor: Arc<Mutex<Option<Cursor>>>,
     handover: Option<Handover>,
@@ -839,21 +1002,29 @@ fn play_audio(
     }
     let remaining = (end - from).max(0.05);
     let mut command = cutgut::ffmpeg::command(&cutgut::ffmpeg::ffplay_path());
+    // ffplay cannot sum several tracks (no filter_complex); on this
+    // fallback path the first selected track is the one that plays.
+    let map_arg = tracks
+        .as_ref()
+        .and_then(|list| list.first())
+        .map(|(only, _gain)| format!("0:a:{only}"));
+    let mut args: Vec<String> = vec![
+        "-nodisp".into(),
+        "-vn".into(),
+        "-autoexit".into(),
+        "-loglevel".into(),
+        "quiet".into(),
+        "-ss".into(),
+        format!("{from:.6}"),
+        "-t".into(),
+        format!("{remaining:.6}"),
+    ];
+    if let Some(map) = map_arg {
+        args.extend(["-map".into(), map]);
+    }
+    args.extend(["-af".into(), rate.audio_filter(remaining), path.to_string()]);
     command
-        .args([
-            "-nodisp",
-            "-vn",
-            "-autoexit",
-            "-loglevel",
-            "quiet",
-            "-ss",
-            &format!("{from:.6}"),
-            "-t",
-            &format!("{remaining:.6}"),
-            "-af",
-            &rate.audio_filter(remaining),
-            path,
-        ])
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -909,6 +1080,7 @@ mod tests {
             pix_fmt: "yuv420p".into(),
             color_transfer: "bt709".into(),
             audio_channels: 0,
+            audio_streams: Vec::new(),
         };
         let size = PreviewSize::playback(&info);
         assert!(
@@ -1004,7 +1176,7 @@ mod tests {
         let info = cutgut::media::probe_video(path).expect("sample information");
         let mut player = Player::new(egui::Context::default());
         player.set_volume(0.0);
-        player.start(path, &info, 0.0, info.duration, PlaybackRate::Normal);
+        player.start(path, &info, 0.0, info.duration, PlaybackRate::Normal, None);
         assert!(next_frame(&mut player, Duration::from_secs(5)).is_some());
 
         for (rate, expected) in [(PlaybackRate::Half, 0.5), (PlaybackRate::Double, 2.0)] {
@@ -1056,7 +1228,7 @@ mod tests {
         let mut player = Player::new(egui::Context::default());
         player.set_volume(0.0);
         for start in [0.0, 2.0, 1.0] {
-            player.start(path, &info, start, info.duration, PlaybackRate::Normal);
+            player.start(path, &info, start, info.duration, PlaybackRate::Normal, None);
             let deadline = Instant::now() + Duration::from_secs(4);
             let frame = loop {
                 if let Some(frame) = player.poll() {

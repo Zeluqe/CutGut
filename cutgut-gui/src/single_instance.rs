@@ -1,0 +1,294 @@
+//! One CutGut GUI instance per session.
+//!
+//! The first launch takes a named mutex and creates a named "activate"
+//! event; additional launches find the mutex taken, set the event and
+//! exit right away. The running instance waits on the event in a
+//! background thread and treats it exactly like the tray icon's
+//! "open" action (`TrayEvent::Open` plus a paint wake), so relaunching
+//! the app brings its window back even when it is hidden to the tray.
+//!
+//! An older build has no mutex, so a fresh launch that finds an existing
+//! CutGut window while the mutex is free activates that window instead
+//! of starting a duplicate next to it.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+use eframe::egui;
+use windows::Win32::Foundation::{
+    CloseHandle, GetLastError, HANDLE, HWND, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, OpenEventW, OpenProcess, ResetEvent, SetEvent,
+    WaitForSingleObject, EVENT_MODIFY_STATE, PROCESS_SYNCHRONIZE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+};
+use windows::core::PCWSTR;
+
+use crate::tray::TrayEvent;
+
+static ACTIVATE_EVENT: AtomicUsize = AtomicUsize::new(0);
+
+pub(crate) enum Acquire {
+    /// This process is the (first) instance. The guard must be kept
+    /// alive for the whole process lifetime: it owns the mutex handle.
+    First(InstanceGuard),
+    /// Another instance is already running (and was signaled); the
+    /// caller should exit without starting the GUI or its recorder.
+    AlreadyRunning,
+}
+
+/// Handles stay open for the process lifetime (the OS reclaims them at
+/// exit); the fields exist so `acquire`'s result keeps them referenced.
+#[allow(dead_code)]
+pub(crate) struct InstanceGuard {
+    _mutex: HANDLE,
+    _event: HANDLE,
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn instance_names() -> (Vec<u16>, Vec<u16>, String) {
+    // The suffix only exists so smoke tests can run an isolated pair of
+    // instances next to the user's real one; unset in normal use, when
+    // it also enables the older-build window check in `acquire`.
+    let suffix =
+        std::env::var("CUTGUT_SINGLE_INSTANCE_SUFFIX").unwrap_or_default();
+    (
+        wide(&format!("Local\\CutGutSingleInstanceMutex{suffix}")),
+        wide(&format!("Local\\CutGutActivateInstance{suffix}")),
+        suffix,
+    )
+}
+
+fn find_main_window() -> Option<HWND> {
+    let class_name = wide("Window Class");
+    let title = wide("CutGut");
+    unsafe {
+        FindWindowW(
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR(title.as_ptr()),
+        )
+        .ok()
+    }
+}
+
+/// Last-resort activation for an instance that never listens on the
+/// event (an older build): restore and foreground its window directly.
+fn activate_window() {
+    if let Some(hwnd) = find_main_window() {
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            let _ = SetForegroundWindow(hwnd);
+        }
+        crate::tray::wake_main_window();
+    }
+}
+
+/// Tell the running instance to show itself, retrying while it is still
+/// starting up (mutex taken, but the GUI/event not created yet).
+fn signal_existing(event_name: &[u16]) {
+    for _ in 0..50 {
+        unsafe {
+            if let Ok(event) = OpenEventW(
+                EVENT_MODIFY_STATE,
+                false,
+                PCWSTR(event_name.as_ptr()),
+            ) {
+                let _ = SetEvent(event);
+                let _ = CloseHandle(event);
+                crate::log::write(
+                    "single-instance",
+                    "signaled the running instance to show itself",
+                );
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    crate::log::write(
+        "single-instance",
+        "running instance did not answer; activating its window directly",
+    );
+    activate_window();
+}
+
+/// Flag the portable self-update uses to hand this instance over to its
+/// replacement (see `update::install_in_place`). The string is duplicated
+/// there because `update` also compiles without the Windows-only
+/// single-instance module; keep the two in sync.
+pub(crate) const WAIT_FOR_PID_FLAG: &str = "--wait-for-pid";
+
+/// The pid named by `--wait-for-pid <pid>` (or `--wait-for-pid=<pid>`),
+/// when present and parseable.
+pub(crate) fn wait_pid_from_args(args: &[String]) -> Option<u32> {
+    let with_value = format!("{WAIT_FOR_PID_FLAG}=");
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == WAIT_FOR_PID_FLAG {
+            if let Some(value) = iter.next().and_then(|value| value.parse().ok()) {
+                return Some(value);
+            }
+        } else if let Some(value) = arg.strip_prefix(&with_value) {
+            if let Ok(pid) = value.parse() {
+                return Some(pid);
+            }
+        }
+    }
+    None
+}
+
+/// Block until `pid` exits (bounded), so a freshly spawned replacement
+/// build takes the single-instance mutex only after the old instance has
+/// released it by exiting. Waiting *before* [`acquire`] matters: acquiring
+/// first would signal the still-running old instance to show its window
+/// and then bow out as `AlreadyRunning`, losing the restart.
+///
+/// Fails open in every direction: an unopenable pid (already gone) and a
+/// timeout both proceed to `acquire`, matching this module's policy of
+/// never bricking the app over its own bookkeeping.
+pub(crate) fn wait_for_pid(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
+        return;
+    }
+    // SAFETY: PROCESS_SYNCHRONIZE is the only access the wait below needs;
+    // the handle is owned here and closed before returning.
+    let handle = match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+        Ok(handle) => handle,
+        Err(error) => {
+            crate::log::write(
+                "single-instance",
+                format!("wait-for-pid {pid}: cannot open the old process ({error}); continuing"),
+            );
+            return;
+        }
+    };
+    // SAFETY: `handle` comes from OpenProcess above and stays valid until
+    // the CloseHandle below; the bounded wait only observes termination.
+    let waited = unsafe { WaitForSingleObject(handle, 10_000) };
+    // SAFETY: same owned handle as above; closed exactly once.
+    let _ = unsafe { CloseHandle(handle) };
+    if waited == WAIT_OBJECT_0 {
+        crate::log::write(
+            "single-instance",
+            format!("wait-for-pid {pid}: the old process exited"),
+        );
+    } else {
+        debug_assert_eq!(waited, WAIT_TIMEOUT);
+        crate::log::write(
+            "single-instance",
+            format!("wait-for-pid {pid}: still running after 10 s; continuing anyway"),
+        );
+    }
+}
+
+pub(crate) fn acquire() -> Acquire {
+    let (mutex_name, event_name, suffix) = instance_names();
+    unsafe {
+        match CreateMutexW(None, false, PCWSTR(mutex_name.as_ptr())) {
+            Ok(mutex) if GetLastError() == ERROR_ALREADY_EXISTS => {
+                let _ = CloseHandle(mutex);
+                signal_existing(&event_name);
+                Acquire::AlreadyRunning
+            }
+            Ok(mutex) => {
+                // The mutex was free, so no current build is running —
+                // but an older one (which predates the mutex) may be.
+                // Its window is already on screen; focus it and bow out
+                // rather than open a second copy next to it.
+                if suffix.is_empty() && find_main_window().is_some() {
+                    crate::log::write(
+                        "single-instance",
+                        "existing CutGut window found; focusing it instead of launching a copy",
+                    );
+                    activate_window();
+                    let _ = CloseHandle(mutex);
+                    return Acquire::AlreadyRunning;
+                }
+                let event = CreateEventW(
+                    None,
+                    true,
+                    false,
+                    PCWSTR(event_name.as_ptr()),
+                )
+                .unwrap_or_default();
+                ACTIVATE_EVENT.store(event.0 as usize, Ordering::SeqCst);
+                Acquire::First(InstanceGuard {
+                    _mutex: mutex,
+                    _event: event,
+                })
+            }
+            Err(error) => {
+                // Fail open: a broken mutex must not brick the app.
+                crate::log::write(
+                    "single-instance",
+                    format!("CreateMutexW failed ({error}); launching without the guard"),
+                );
+                Acquire::First(InstanceGuard {
+                    _mutex: HANDLE::default(),
+                    _event: HANDLE::default(),
+                })
+            }
+        }
+    }
+}
+
+/// Background thread of the first instance: each activation signal
+/// becomes the same `Open` the tray icon sends, so a relaunch unhides
+/// the window from the tray and focuses it when visible.
+pub(crate) fn spawn_listener(tx: Sender<TrayEvent>, ctx: egui::Context) {
+    let raw = ACTIVATE_EVENT.load(Ordering::SeqCst);
+    if raw == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        let event = HANDLE(raw as *mut std::ffi::c_void);
+        loop {
+            let signaled =
+                unsafe { WaitForSingleObject(event, u32::MAX) } == WAIT_OBJECT_0;
+            if !signaled {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            // Consume the signal first so a launch landing while we
+            // handle this one is not lost.
+            let _ = unsafe { ResetEvent(event) };
+            if tx.send(TrayEvent::Open).is_err() {
+                break;
+            }
+            ctx.request_repaint();
+            crate::tray::wake_main_window();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_for_pid_parses_both_flag_forms() {
+        let separate = vec!["CutGut.exe".to_string(), WAIT_FOR_PID_FLAG.to_string(), "4242".to_string()];
+        assert_eq!(wait_pid_from_args(&separate), Some(4242));
+        let joined = vec!["CutGut.exe".to_string(), format!("{WAIT_FOR_PID_FLAG}=4242")];
+        assert_eq!(wait_pid_from_args(&joined), Some(4242));
+        assert_eq!(wait_pid_from_args(&["CutGut.exe".to_string()]), None);
+        assert_eq!(
+            wait_pid_from_args(&["CutGut.exe".to_string(), WAIT_FOR_PID_FLAG.to_string()]),
+            None
+        );
+        assert_eq!(
+            wait_pid_from_args(&[
+                "CutGut.exe".to_string(),
+                WAIT_FOR_PID_FLAG.to_string(),
+                "not-a-pid".to_string()
+            ]),
+            None
+        );
+    }
+}
