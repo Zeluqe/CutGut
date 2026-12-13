@@ -1,0 +1,729 @@
+//! Operating-system glue for the main window: tray icon and its
+//! events, recorder lifecycle, close-to-tray handling, file
+//! drag-and-drop, and the auto-update plumbing (check/download/poll)
+//! with its dormant popup painting helpers.
+//!
+//! Extracted from `app/mod.rs` as the system slice, so the Windows
+//! touchpoints of `app/` collect in one layer (the `unsafe` audit
+//! will find them here next to `recorder_engine.rs`, `drag_out.rs`,
+//! `audio.rs`, `single_instance.rs` and `tray.rs`).
+
+use super::*;
+
+/// Ink for the painted ribbon: warm dark brown rather than black, so it stays
+/// in the same family as the paper.
+const RIBBON_INK: Color32 = Color32::from_rgb(27, 39, 68);
+
+/// Stable, frame-to-frame wobble. Sin sums instead of `rand` on purpose: the
+/// download spinner repaints this dialog constantly, and a random edge would
+/// make the ribbon shiver.
+fn hand_wobble(seed: u32, step: f32) -> f32 {
+    let phase = seed as f32 * 1.618;
+    (step * 1.9 + phase).sin() * 0.62
+        + (step * 4.3 + phase * 2.1).sin() * 0.27
+        + (step * 8.7 + phase * 0.61).sin() * 0.11
+}
+
+/// Integer hash in `0..=1`, the basis of the paper noise. Deterministic, so the
+/// texture is generated once and never shimmers.
+fn hash01(x: i32, y: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x27d4_eb2d)
+        ^ (y as u32).wrapping_mul(0x85eb_ca6b)
+        ^ seed.wrapping_mul(0x9e37_79b9);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x85eb_ca6b);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xc2b2_ae35);
+    h ^= h >> 16;
+    h as f32 / u32::MAX as f32
+}
+
+/// Smooth value noise on a unit grid.
+fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
+    let (xi, yi) = (x.floor(), y.floor());
+    let (xf, yf) = (x - xi, y - yi);
+    let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+    let (u, v) = (ease(xf), ease(yf));
+    let (xi, yi) = (xi as i32, yi as i32);
+    let top = hash01(xi, yi, seed) * (1.0 - u) + hash01(xi + 1, yi, seed) * u;
+    let bottom = hash01(xi, yi + 1, seed) * (1.0 - u) + hash01(xi + 1, yi + 1, seed) * u;
+    top * (1.0 - v) + bottom * v
+}
+
+/// The paper the ribbon is painted on: warm cream, watercolour mottling, pulp
+/// fibres and grain. Built once and multiplied by the per-vertex colours, so
+/// the same texels can read as bright band or darker tail.
+pub(super) fn ribbon_paper_texture() -> egui::ColorImage {
+    const WIDTH: usize = 512;
+    const HEIGHT: usize = 96;
+    let mut pixels = Vec::with_capacity(WIDTH * HEIGHT);
+    for y in 0..HEIGHT {
+        let fy = y as f32 / HEIGHT as f32;
+        for x in 0..WIDTH {
+            let fx = x as f32 / WIDTH as f32;
+            // Thin paint dries unevenly: blobs at three scales, then the
+            // long fibres of the pulp and a little sand.
+            let blotch = value_noise(fx * 7.0, fy * 5.0, 3) * 0.55
+                + value_noise(fx * 17.0, fy * 11.0, 7) * 0.30
+                + value_noise(fx * 28.0, fy * 18.0, 11) * 0.15;
+            let fibre = value_noise(fx * 3.0, fy * 40.0, 19);
+            let grain = hash01(x as i32, y as i32, 31) - 0.5;
+            let shade =
+                (0.82 + blotch * 0.22 + (fibre - 0.5) * 0.13 + grain * 0.09).clamp(0.55, 1.0);
+            pixels.push(Color32::from_gray(
+                (255.0 * shade).round().clamp(0.0, 255.0) as u8,
+            ));
+        }
+    }
+    egui::ColorImage::new([WIDTH, HEIGHT], pixels)
+}
+
+/// A rounded rectangle whose outline wanders like it was cut by hand.
+pub(super) fn ribbon_path(rect: Rect, radius: f32, amplitude: f32, seed: u32) -> Vec<egui::Pos2> {
+    let radius = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let corners = [
+        (
+            egui::pos2(rect.left() + radius, rect.top() + radius),
+            std::f32::consts::PI,
+        ),
+        (
+            egui::pos2(rect.right() - radius, rect.top() + radius),
+            1.5 * std::f32::consts::PI,
+        ),
+        (
+            egui::pos2(rect.right() - radius, rect.bottom() - radius),
+            0.0,
+        ),
+        (
+            egui::pos2(rect.left() + radius, rect.bottom() - radius),
+            0.5 * std::f32::consts::PI,
+        ),
+    ];
+    const ARC_STEPS: usize = 3;
+    let arc_point = |corner: egui::Pos2, start: f32, step: usize| {
+        let angle = start + step as f32 / ARC_STEPS as f32 * std::f32::consts::FRAC_PI_2;
+        corner + egui::vec2(angle.cos(), angle.sin()) * radius
+    };
+    // Corner arcs plus straight runs sampled densely enough that the wobble
+    // bends the edge instead of turning it into a handful of straight steps.
+    let mut path = Vec::new();
+    for corner in 0..corners.len() {
+        let (center, start) = corners[corner];
+        for step in 0..=ARC_STEPS {
+            path.push(arc_point(center, start, step));
+        }
+        let from = *path.last().expect("the arc just pushed a point");
+        let (next_center, next_start) = corners[(corner + 1) % corners.len()];
+        let to = arc_point(next_center, next_start, 0);
+        let steps = ((from.distance(to) / 10.0).ceil() as usize).max(2);
+        for step in 1..steps {
+            path.push(from + (to - from) * (step as f32 / steps as f32));
+        }
+    }
+    for (index, point) in path.iter_mut().enumerate() {
+        let step = index as f32;
+        // The amplitude drifts along the edge too, so the cut is uneven
+        // instead of evenly noisy.
+        let drift = 0.55 + 0.75 * (step * 0.63 + seed as f32).sin().abs();
+        *point += egui::vec2(
+            hand_wobble(seed, step) * amplitude * drift,
+            hand_wobble(seed.wrapping_add(0x9e37_79b9), step * 1.31) * amplitude * drift,
+        );
+    }
+    path
+}
+
+/// Fills a convex shape with the paper texture: bright in the middle, pooled
+/// darker along the painted edges.
+fn paint_paper_fill(
+    painter: &egui::Painter,
+    points: &[egui::Pos2],
+    paper: &TextureHandle,
+    light: Color32,
+    edge: Color32,
+) {
+    if points.len() < 3 {
+        return;
+    }
+    let bounds = Rect::from_points(points);
+    let texels = paper.size_vec2();
+    let uv = |point: egui::Pos2| {
+        egui::pos2(
+            (point.x - bounds.left()) / texels.x,
+            (point.y - bounds.top()) / texels.y,
+        )
+    };
+    let shade = |point: egui::Pos2| {
+        let along = ((point.y - bounds.top()) / bounds.height().max(1.0)).clamp(0.0, 1.0);
+        let across = ((point.x - bounds.center().x) / (bounds.width() * 0.5).max(1.0))
+            .abs()
+            .clamp(0.0, 1.0);
+        // Light pools in the middle of the paper and the ends dry darker.
+        let lift = (1.0 - (2.0 * along - 1.0).abs()) * (1.0 - across * 0.30);
+        icons::lerp_color(edge, light, 0.34 + lift * 0.66)
+    };
+    let center = points
+        .iter()
+        .map(|point| point.to_vec2())
+        .fold(Vec2::ZERO, |sum, point| sum + point)
+        / points.len() as f32;
+    let center = center.to_pos2();
+
+    let mut mesh = egui::Mesh::with_texture(paper.id());
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: uv(center),
+        color: shade(center),
+    });
+    for &point in points {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: point,
+            uv: uv(point),
+            color: shade(point),
+        });
+    }
+    let count = points.len() as u32;
+    for index in 0..count {
+        mesh.add_triangle(0, 1 + index, 1 + (index + 1) % count);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_paper_shape(
+    painter: &egui::Painter,
+    points: &[egui::Pos2],
+    paper: &TextureHandle,
+    light: Color32,
+    edge: Color32,
+    ink: Stroke,
+) {
+    paint_paper_fill(painter, points, paper, light, edge);
+    if ink.width > 0.0 {
+        painter.add(egui::Shape::closed_line(points.to_vec(), ink));
+    }
+}
+
+/// The painted ribbon over the top edge of the update dialog: paper band with
+/// folded tails and hand-inked edges. Painted after the modal so it can overlap
+/// the frame instead of being clipped by it.
+fn paint_update_ribbon(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    label: &str,
+    paper: &TextureHandle,
+) {
+    let text = label.to_uppercase();
+    let font = FontId::proportional(17.0);
+    let galley = painter.layout_no_wrap(text, font, RIBBON_INK);
+    let text_size = galley.size();
+    let band = Rect::from_center_size(center, egui::vec2((text_size.x + 82.0).max(248.0), 39.0));
+
+    let ink_edge = Stroke::new(2.1_f32, Color32::from_rgba_unmultiplied(24, 35, 60, 240));
+    let ink_fold = Stroke::new(1.3_f32, Color32::from_rgba_unmultiplied(33, 48, 80, 205));
+    let ink_thin = Stroke::new(1.35_f32, Color32::from_rgba_unmultiplied(44, 62, 96, 185));
+    let ink_crease = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(50, 72, 115, 60));
+    let tail = 30.0;
+
+    // The banner floats slightly above the dialog edge.
+    painter.add(
+        egui::epaint::RectShape::filled(
+            band.expand2(egui::vec2(tail * 0.85, 0.0))
+                .translate(egui::vec2(0.0, 6.0)),
+            CornerRadius::same(6),
+            Color32::from_black_alpha(95),
+        )
+        .with_blur_width(14.0),
+    );
+
+    let band_light = Color32::from_rgb(142, 169, 232);
+    let band_edge = Color32::from_rgb(87, 115, 186);
+    let wash_light = Color32::from_rgb(216, 229, 255);
+    let wash_edge = Color32::from_rgb(169, 194, 246);
+    let tail_light = Color32::from_rgb(138, 165, 231);
+    let tail_edge = Color32::from_rgb(76, 101, 169);
+    let fold_light = Color32::from_rgb(89, 113, 179);
+    let fold_edge = Color32::from_rgb(56, 75, 125);
+
+    let mirror = |point: egui::Pos2| egui::pos2(2.0 * center.x - point.x, point.y);
+    for flip in [false, true] {
+        let place = |point: egui::Pos2| if flip { mirror(point) } else { point };
+
+        // The underside of each end, folded behind the tail.
+        let fold: Vec<_> = [
+            egui::pos2(band.left() - tail * 0.98, band.bottom() - 6.0),
+            egui::pos2(band.left() - tail * 1.06, band.bottom() + 5.0),
+            egui::pos2(band.left() - tail * 0.22, band.bottom() + 8.0),
+            egui::pos2(band.left() - tail * 0.22, band.bottom() - 6.0),
+        ]
+        .iter()
+        .map(|&point| place(point))
+        .collect();
+        paint_paper_shape(painter, &fold, paper, fold_light, fold_edge, ink_fold);
+
+        // The visible end: a swallow-tail flag. The notch makes the shape
+        // concave, so it is filled as two convex halves and outlined as one.
+        let outline: Vec<_> = [
+            egui::pos2(band.left() + 10.0, band.top() - 0.5),
+            egui::pos2(band.left() - tail * 0.30, band.top() - 2.5),
+            egui::pos2(band.left() - tail, band.top() + 7.0),
+            egui::pos2(band.left() - tail * 0.62, center.y),
+            egui::pos2(band.left() - tail, band.bottom() - 4.0),
+            egui::pos2(band.left() - tail * 0.30, band.bottom() + 2.0),
+            egui::pos2(band.left() + 10.0, band.bottom() + 0.5),
+        ]
+        .iter()
+        .map(|&point| place(point))
+        .collect();
+        let seam = place(egui::pos2(band.left() + 10.0, center.y));
+        let upper = [outline[0], outline[1], outline[2], outline[3], seam];
+        let lower = [seam, outline[3], outline[4], outline[5], outline[6]];
+        paint_paper_fill(painter, &upper, paper, tail_light, tail_edge);
+        paint_paper_fill(painter, &lower, paper, tail_light, tail_edge);
+        painter.add(egui::Shape::closed_line(outline, ink_edge));
+    }
+
+    // Two layers of paint: the darker rim of the band, then a lighter cream
+    // wash inside it, the way the brush left the middle thinner.
+    let band_path = ribbon_path(band, 8.0, 1.5, 5);
+    paint_paper_shape(painter, &band_path, paper, band_light, band_edge, ink_edge);
+    let wash = Rect::from_min_max(
+        band.min + egui::vec2(5.0, 4.5),
+        band.max - egui::vec2(5.0, 4.5),
+    );
+    paint_paper_fill(
+        painter,
+        &ribbon_path(wash, 6.0, 1.3, 9),
+        paper,
+        wash_light,
+        wash_edge,
+    );
+
+    // Second, thinner outline inside the band: the hand-inked border.
+    let inner = Rect::from_min_max(
+        band.min + egui::vec2(11.0, 7.0),
+        band.max - egui::vec2(11.0, 7.0),
+    );
+    painter.add(egui::Shape::closed_line(
+        ribbon_path(inner, 5.0, 0.9, 11),
+        ink_thin,
+    ));
+
+    // Where the band was glued over the tails.
+    for x in [band.left() + 2.0, band.right() - 2.0] {
+        painter.line_segment(
+            [
+                egui::pos2(x, band.top() + 6.0),
+                egui::pos2(x, band.bottom() - 6.0),
+            ],
+            ink_crease,
+        );
+    }
+
+    // Three passes: half-pixel offsets thicken Manrope into a marker weight.
+    let origin = band.center() - text_size * 0.5;
+    painter.galley(origin, galley.clone(), RIBBON_INK);
+    painter.galley(origin + egui::vec2(0.75, 0.0), galley.clone(), RIBBON_INK);
+    painter.galley(origin + egui::vec2(0.35, 0.6), galley, RIBBON_INK);
+}
+
+/// "0.3.0 (2026-11-22)" — the same shape as `current_label`, so both rows
+/// read as one comparison instead of two different formats.
+pub(super) fn version_line(version: &str, date: &str) -> String {
+    if date.trim().is_empty() {
+        version.to_owned()
+    } else {
+        format!("{version} ({date})")
+    }
+}
+
+/// "Don't show again" keeps this one version quiet for automatic checks; asking
+/// from Settings always shows what was found.
+pub(super) fn update_is_silenced(manual: bool, skip_version: &str, release_version: &str) -> bool {
+    !manual && !skip_version.is_empty() && skip_version == release_version
+}
+
+/// How much the installed app grows or shrinks, e.g. "+2.1 MB".
+pub(super) fn size_delta(new: u64, installed: u64) -> String {
+    let megabytes = (new as f64 - installed as f64) / 1_000_000.0;
+    let sign = if megabytes >= 0.0 { "+" } else { "-" };
+    format!("{sign}{:.1} MB", megabytes.abs())
+}
+
+/// Draws a white-on-alpha texture in one colour. The GitHub mark ships as a
+/// mask so the same asset works on the dark and the light dialog.
+fn paint_tinted_icon(painter: &egui::Painter, rect: Rect, texture: &TextureHandle, tint: Color32) {
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    for (pos, uv) in [
+        (rect.left_top(), egui::pos2(0.0, 0.0)),
+        (rect.right_top(), egui::pos2(1.0, 0.0)),
+        (rect.right_bottom(), egui::pos2(1.0, 1.0)),
+        (rect.left_bottom(), egui::pos2(0.0, 1.0)),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv,
+            color: tint,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+impl CutGutApp {
+    pub(super) fn start_update_check(&mut self, manual: bool) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        self.update_manual = manual;
+        self.update_status = crate::update::Status::Checking;
+        self.update_download_error = None;
+        self.update_rx = Some(crate::update::check(
+            self.ctx.clone(),
+            self.settings.update_channel.includes_prereleases(),
+        ));
+    }
+
+    pub(super) fn poll_update(&mut self) {
+        let Some(result) = self.update_rx.as_ref().map(Receiver::try_recv) else {
+            return;
+        };
+        match result {
+            Ok(status) => {
+                self.update_rx = None;
+                self.update_manual = false;
+                self.update_status = status;
+
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                self.update_status =
+                    crate::update::Status::Failed("The update check stopped.".to_owned());
+            }
+        }
+    }
+
+    pub(super) fn update_window(&mut self, _ctx: &egui::Context) {
+        // Update popup disabled for now; the top bar shows an "Update CutGut" button instead.
+        // The download started from Settings keeps running in the background.
+        self.update_prompt = None;
+        self.update_install_error = None;
+        self.poll_update_download();
+    }
+
+    /// Moves a finished download forward: both an installer and a portable
+    /// build replace this copy and restart it. If that is not possible the
+    /// downloaded file is revealed in its folder instead.
+    pub(super) fn poll_update_download(&mut self) {
+        let Some(job) = self.update_download.as_ref() else {
+            return;
+        };
+        match job.rx.try_recv() {
+            Ok(Ok(path)) => {
+                self.update_download = None;
+                if crate::update::is_installer(&path) {
+                    match crate::update::run_installer(&path) {
+                        Ok(()) => std::process::exit(0),
+                        Err(error) => self.update_download_error = Some(error),
+                    }
+                } else if crate::update::is_build(&path) {
+                    // A portable build replaces this file and spawns the
+                    // new copy with `--wait-for-pid <our pid>`; exiting
+                    // releases the single-instance mutex so that waiting
+                    // copy takes over and the user lands back in CutGut.
+                    match crate::update::install_in_place(&path) {
+                        Ok(()) => {
+                            crate::update::remove_downloaded(&path);
+                            std::process::exit(0);
+                        }
+                        Err(error) => {
+                            crate::update::show_in_folder(&path);
+                            self.update_downloaded = Some(path);
+                            self.update_download_error = Some(error);
+                        }
+                    }
+                } else {
+                    crate::update::show_in_folder(&path);
+                    self.update_downloaded = Some(path);
+                }
+            }
+            Ok(Err(error)) => {
+                self.update_download = None;
+                self.update_download_error = Some(error);
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.update_download = None;
+                self.update_download_error = Some("The download stopped.".to_owned());
+            }
+        }
+    }
+
+    pub(super) fn poll_history(&mut self) {
+        let Some(result) = self.history_rx.as_ref().map(Receiver::try_recv) else {
+            return;
+        };
+        match result {
+            Ok(releases) => {
+                self.history_rx = None;
+                self.history = releases;
+                self.history_loaded = true;
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.history_rx = None;
+                self.history_loaded = true;
+            }
+        }
+    }
+
+    /// Drains recorder events: finished clips join the gallery at once, and
+    /// warnings/errors surface as toasts. Also honors a pending restart once
+    /// the previous recorder process has fully exited.
+    pub(super) fn poll_recorder(&mut self) {
+        let ctx = self.ctx.clone();
+        let events = self.recorder.poll(&ctx);
+        for event in events {
+            match event {
+                RecorderEvent::Ready { encoder } => {
+                    self.show_toast(format!(
+                        "{} ({encoder})",
+                        t(self.lang, "recorder_ready")
+                    ));
+                }
+                RecorderEvent::ClipReady { .. } => {
+                    self.gallery.reload();
+                    self.show_toast(t(self.lang, "recorder_clip_saved").to_string());
+                }
+                RecorderEvent::Warning(message) | RecorderEvent::Error(message) => {
+                    self.show_toast(message);
+                }
+                RecorderEvent::Buffering { .. } | RecorderEvent::Exited => {}
+            }
+        }
+        if self.recorder_restart_pending
+            && self.settings.recorder.enabled
+            && matches!(self.recorder.state(), RecorderState::Disabled)
+        {
+            self.recorder_restart_pending = false;
+            if let Err(error) = self.recorder.start(&self.settings, &ctx) {
+                self.show_toast(error);
+            }
+        }
+    }
+
+    pub(super) fn tray_labels(&self) -> [String; 4] {
+        [
+            t(self.lang, "tray_open").to_string(),
+            t(self.lang, "tray_save_clip").to_string(),
+            if self.settings.recorder.enabled {
+                t(self.lang, "tray_disable").to_string()
+            } else {
+                t(self.lang, "tray_enable").to_string()
+            },
+            t(self.lang, "tray_exit").to_string(),
+        ]
+    }
+
+    /// Keeps the notification-area icon in sync with the recorder: visible
+    /// (behind the taskbar chevron) while the recorder process is starting
+    /// or running, gone as soon as it stops.
+    pub(super) fn sync_tray(&mut self) {
+        // The icon lives while the recorder runs, and also while the main
+        // window is hidden to the tray (even if clips were then turned off
+        // from the tray menu, so the user can re-enable or exit).
+        let want_tray = self.recorder.is_active() || self.window_hidden_to_tray;
+        if want_tray {
+            if self.tray.is_none() && !self.tray_failed {
+                match TrayIcon::new(self.tray_tx.clone(), self.ctx.clone()) {
+                    Ok(mut tray) => {
+                        let labels = self.tray_labels();
+                        tray.set_labels(labels.clone());
+                        tray.show("CutGut");
+                        self.tray_menu_labels = Some(labels);
+                        self.tray = Some(tray);
+                    }
+                    Err(_) => self.tray_failed = true,
+                }
+            }
+            if let Some(tray) = &self.tray {
+                let labels = self.tray_labels();
+                if self.tray_menu_labels.as_ref() != Some(&labels) {
+                    tray.set_labels(labels.clone());
+                    self.tray_menu_labels = Some(labels);
+                }
+            }
+            let buffered = match self.recorder.state() {
+                RecorderState::Running { buffered_s, .. } => *buffered_s,
+                _ => 0,
+            };
+            let tip = if !self.recorder.is_active() {
+                if self.lang == Lang::Pl {
+                    "CutGut — klipy wyłączone (kliknij, aby otworzyć)".to_string()
+                } else {
+                    "CutGut — clips off (click to open)".to_string()
+                }
+            } else if self.lang == Lang::Pl {
+                if buffered > 0 {
+                    format!("CutGut — nagrywanie aktywne · bufor {buffered} s")
+                } else {
+                    "CutGut — nagrywanie aktywne".to_string()
+                }
+            } else if buffered > 0 {
+                format!("CutGut — recording active · buffer {buffered} s")
+            } else {
+                "CutGut — recording active".to_string()
+            };
+            if let Some(tray) = &mut self.tray {
+                tray.set_tip(&tip);
+            }
+            if self.window_hidden_to_tray {
+                // Keep polling tray clicks promptly while hidden.
+                self.ctx.request_repaint_after(Duration::from_millis(250));
+            }
+        } else if let Some(mut tray) = self.tray.take() {
+            tray.hide();
+        }
+    }
+
+    pub(super) fn poll_tray_events(&mut self) {
+        while let Ok(event) = self.tray_rx.try_recv() {
+            crate::log::write("app", &format!("tray event: {event:?}"));
+            match event {
+                TrayEvent::Open => {
+                    self.window_hidden_to_tray = false;
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                }
+                TrayEvent::SaveClip => self.recorder.clip_now(),
+                TrayEvent::ToggleRecorder => {
+                    self.set_recorder_enabled(!self.settings.recorder.enabled)
+                }
+                TrayEvent::ExitApp => {
+                    // Real quit: keep the persisted clips preference, stop
+                    // the recorder process, and let the close go through.
+                    self.exit_requested = true;
+                    self.settings.save();
+                    self.settings_dirty = false;
+                    self.settings_changed_at = None;
+                    self.recorder.stop(&self.ctx);
+                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    // The close lands next frame; while the window is hidden
+                    // no frame runs on its own, so paint-wake it a few times
+                    // until the frame that honors the close has run.
+                    std::thread::spawn(|| {
+                        for _ in 0..4 {
+                            std::thread::sleep(Duration::from_millis(120));
+                            crate::tray::wake_main_window();
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// Closing the window while clips are enabled hides it to the tray
+    /// instead of quitting, so clip recording continues in the background.
+    /// The tray window proc wakes egui with a paint message after every
+    /// tray interaction, so tray actions are handled promptly while hidden.
+    /// The tray icon then offers reopening, toggling clips and exiting.
+    pub(super) fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|input| input.viewport().close_requested()) {
+            return;
+        }
+        if self.exit_requested {
+            self.recorder.stop(ctx);
+            return;
+        }
+        if self.settings.recorder.enabled && self.tray.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.window_hidden_to_tray = true;
+            crate::log::write("app", "window hidden to tray (clips keep recording)");
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    /// Makes sure the clips folder is one of the gallery folders, so clips
+    /// show up grouped by game without extra setup.
+    pub(super) fn ensure_clips_dir_in_gallery(&mut self, save: bool) {
+        let dir = self.settings.recorder.clips_dir.clone();
+        if dir.trim().is_empty() {
+            return;
+        }
+        let known = self
+            .settings
+            .gallery_dirs
+            .iter()
+            .any(|existing| Path::new(existing) == Path::new(&dir));
+        if !known {
+            self.settings.gallery_dirs.push(dir);
+            self.gallery.set_dirs(self.settings.gallery_dirs.clone());
+            if save {
+                self.queue_settings_save();
+            }
+        }
+    }
+
+    /// Master clips switch (Settings → Clips). Enabling spawns the recorder
+    /// process with the persisted snapshot; disabling gracefully shuts it
+    /// down and reaps it — no capture, audio session or pipe survives.
+    pub(super) fn set_recorder_enabled(&mut self, enabled: bool) {
+        self.settings.recorder.enabled = enabled;
+        self.queue_settings_save();
+        let ctx = self.ctx.clone();
+        if enabled {
+            self.recorder_restart_pending = false;
+            self.ensure_clips_dir_in_gallery(true);
+            match self.recorder.start(&self.settings, &ctx) {
+                Ok(()) => self.show_toast(t(self.lang, "recorder_starting").to_string()),
+                Err(error) => self.show_toast(error),
+            }
+        } else {
+            self.recorder_restart_pending = false;
+            self.recorder.stop(&ctx);
+            self.show_toast(t(self.lang, "recorder_off").to_string());
+        }
+    }
+
+    /// Restarts the recorder with the current settings snapshot (used when a
+    /// setting the running process cannot change live is edited). The new
+    /// process starts only after the old one has exited, via
+    /// `poll_recorder`.
+    pub(super) fn restart_recorder(&mut self) {
+        if !self.settings.recorder.enabled {
+            return;
+        }
+        let ctx = self.ctx.clone();
+        if self.recorder.is_active() || matches!(self.recorder.state(), RecorderState::Stopping) {
+            self.recorder_restart_pending = true;
+            self.recorder.stop(&ctx);
+        } else if let Err(error) = self.recorder.start(&self.settings, &ctx) {
+            self.show_toast(error);
+        }
+    }
+
+    pub(super) fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|input| input.raw.dropped_files.clone());
+        let paths: Vec<_> = dropped.into_iter().filter_map(|file| file.path).collect();
+        if paths.is_empty() {
+            return;
+        }
+        if self.show_settings {
+            return;
+        }
+        if self.show_gallery {
+            self.gallery.import(paths, self.lang);
+        } else {
+            self.load_video(&paths[0].to_string_lossy());
+            if paths.len() > 1 {
+                self.gallery.import(paths[1..].to_vec(), self.lang);
+            }
+        }
+    }
+}
