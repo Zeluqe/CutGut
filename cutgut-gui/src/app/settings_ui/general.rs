@@ -407,7 +407,7 @@ impl CutGutApp {
                                     static QA_FOLDER_MENU: std::sync::OnceLock<bool> =
                                         std::sync::OnceLock::new();
                                     if *QA_FOLDER_MENU
-                                        .get_or_init(|| std::env::var("CUTGUT_FOLDER_MENU").is_ok())
+                                        .get_or_init(|| crate::app::qa_env("CUTGUT_FOLDER_MENU").is_some())
                                         && index + 1 == folders.len()
                                     {
                                         ui.ctx().memory_mut(|mem| {
