@@ -586,10 +586,8 @@ impl CutGutApp {
             if let Some(tray) = &mut self.tray {
                 tray.set_tip(&tip);
             }
-            if self.window_hidden_to_tray {
-                // Keep polling tray clicks promptly while hidden.
-                self.ctx.request_repaint_after(Duration::from_millis(250));
-            }
+            // No periodic repaint while hidden: tray window-proc messages and
+            // recorder events already wake egui when something changes.
         } else if let Some(mut tray) = self.tray.take() {
             tray.hide();
         }

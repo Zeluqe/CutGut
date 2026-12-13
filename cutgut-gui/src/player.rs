@@ -18,29 +18,61 @@ unsafe extern "system" {
     fn timeEndPeriod(period: u32) -> u32;
 }
 
-/// Switches the system timer to 1 ms for as long as it is alive.
+/// Reference-counted switch to the system timer's 1 ms resolution.
 ///
 /// Frames are paced with `park_timeout`, and Windows rounds those waits up to the
 /// current timer tick — 15.6 ms by default, which is more than a whole frame at
 /// 60 fps. Without this the preview judders no matter how fast the decoder is.
-/// The resolution is restored when the guard is dropped.
-pub struct TimerResolution(());
+/// The resolution is raised by the first live guard and restored when the last
+/// one drops, so idle/tray time does not pay for the finer timer tick.
+pub struct TimerResolution {
+    _active: bool,
+}
+
+#[cfg(windows)]
+const TIMERR_NOERROR: u32 = 0;
+
+#[cfg(windows)]
+fn timer_state() -> &'static Mutex<(u32, bool)> {
+    static STATE: OnceLock<Mutex<(u32, bool)>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new((0, false)))
+}
+
+#[cfg(windows)]
+fn timer_active_after_raise() -> bool {
+    let mut state = timer_state().lock().unwrap_or_else(|e| e.into_inner());
+    state.0 = state.0.saturating_add(1);
+    if state.0 == 1 && !state.1 {
+        state.1 = unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR;
+    }
+    state.1
+}
+
+#[cfg(not(windows))]
+fn timer_active_after_raise() -> bool {
+    false
+}
 
 impl TimerResolution {
     pub fn raise() -> Self {
-        #[cfg(windows)]
-        unsafe {
-            timeBeginPeriod(1);
+        Self {
+            _active: timer_active_after_raise(),
         }
-        Self(())
     }
 }
 
 impl Drop for TimerResolution {
     fn drop(&mut self) {
         #[cfg(windows)]
-        unsafe {
-            timeEndPeriod(1);
+        {
+            let mut state = timer_state().lock().unwrap_or_else(|e| e.into_inner());
+            state.0 = state.0.saturating_sub(1);
+            if state.0 == 0 && state.1 {
+                unsafe {
+                    timeEndPeriod(1);
+                }
+                state.1 = false;
+            }
         }
     }
 }
@@ -263,6 +295,7 @@ struct AudioJob {
 pub struct Player {
     ctx: egui::Context,
     session: Option<Session>,
+    timer: Option<TimerResolution>,
     retired: Vec<(JoinHandle<()>, Option<JoinHandle<()>>)>,
     retired_audio: Vec<JoinHandle<()>>,
     position: Option<f64>,
@@ -274,6 +307,7 @@ impl Player {
         Self {
             ctx,
             session: None,
+            timer: None,
             retired: Vec::new(),
             retired_audio: Vec::new(),
             position: None,
@@ -306,6 +340,7 @@ impl Player {
         tracks: Option<TrackMix>,
     ) {
         self.stop();
+        self.timer = Some(TimerResolution::raise());
         let (frames, rx) = mpsc::sync_channel(2);
         let stop = Arc::new(AtomicBool::new(false));
         let video = Process::default();
@@ -405,6 +440,7 @@ impl Player {
         tracks: Option<TrackMix>,
     ) {
         self.stop();
+        self.timer = Some(TimerResolution::raise());
         let (_, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let audio = Process::default();
@@ -635,6 +671,7 @@ impl Player {
             self.retired.push((session.thread, session.audio_thread));
         }
         self.position = None;
+        self.timer = None;
         self.retired.retain(|(video, audio)| {
             !video.is_finished() || audio.as_ref().is_some_and(|thread| !thread.is_finished())
         });
