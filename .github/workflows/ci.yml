@@ -85,6 +85,12 @@ jobs:
           # Package the CLI instead of dropping cutgut.exe next to CutGut.exe:
           # Windows filenames are case-insensitive, so the two would collide.
           Compress-Archive -Path cutgut-rs\target\release\cutgut.exe -DestinationPath cutgut-cli.zip -Force
+          # The portable build trusts an ffmpeg.exe sitting next to CutGut.exe
+          # only when a portable.txt marker is beside it (see
+          # cutgut::ffmpeg::find_binary). Ship the empty marker in the zip so
+          # portable users can drop a local ffmpeg.exe next to CutGut.exe.
+          New-Item -ItemType File -Path portable.txt -Force | Out-Null
+          Compress-Archive -Path CutGut.exe, portable.txt -DestinationPath CutGut-portable.zip -Force
 
       - name: Inno Setup
         run: choco install innosetup -y --no-progress
@@ -97,6 +103,7 @@ jobs:
         with:
           files: |
             CutGut.exe
+            CutGut-portable.zip
             cutgut-cli.zip
             dist/CutGut-Setup-*.exe
           generate_release_notes: true
