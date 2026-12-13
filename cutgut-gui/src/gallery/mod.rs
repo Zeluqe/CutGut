@@ -380,6 +380,9 @@ pub struct Gallery {
     edit_position: f64,
     /// Clip to keep highlighted (e.g. just exported) until it is opened.
     highlight: Option<PathBuf>,
+    /// Card focused by keyboard navigation (arrows/Home/End); ring-drawn in
+    /// the grid and opened with Enter/Space.
+    focused_clip: Option<PathBuf>,
     /// Scroll position (content y) of the highlighted card, once located.
     highlight_y: Option<f32>,
     /// Still need to scroll the grid to the highlighted card.
@@ -601,6 +604,7 @@ impl Gallery {
             edit_request: None,
             edit_position: 0.0,
             highlight: None,
+            focused_clip: None,
             highlight_y: None,
             highlight_scroll: false,
             selected: None,

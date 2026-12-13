@@ -33,6 +33,9 @@ impl Gallery {
             .all_clips()
             .filter(|clip| self.library.favorites.contains(&clip.path))
             .count();
+        // Id of the search field, so grid keyboard navigation can stay out of
+        // the way while the user is typing a query.
+        let mut search_id: Option<egui::Id> = None;
 
         ui.add_space(4.0);
         egui::Frame::NONE
@@ -114,14 +117,15 @@ impl Gallery {
                         );
                         self.sort_menu(ui, lang);
                         self.layout_menu(ui, lang);
-                        self.reset_scroll |= widgets::search(
+                        let search_response = widgets::search(
                             ui,
                             &mut self.search,
                             t(lang, "search"),
                             search_width,
                             search_width,
-                        )
-                        .changed();
+                        );
+                        search_id = Some(search_response.id);
+                        self.reset_scroll |= search_response.changed();
                     });
                 });
 
@@ -327,6 +331,8 @@ impl Gallery {
 
         let mut opened = None;
         let mut open_from: Option<(PathBuf, Rect)> = None;
+        let mut grid_columns = 1_usize;
+        let mut clicked_path: Option<PathBuf> = None;
         let mut card_rects: HashMap<PathBuf, Rect> = HashMap::new();
         let mut drag_out = None;
         let mut mark_toggle: Option<Clip> = None;
@@ -381,6 +387,17 @@ impl Gallery {
         });
         self.sort_gallery();
         let sections = self.sections(lang);
+        // Flattened owned clones + section ranges for keyboard navigation.
+        // Built before `sections` moves into the scroll closure so the
+        // handler can take `&mut self` afterwards.
+        let mut flat_clips: Vec<Clip> = Vec::new();
+        let mut section_bounds: Vec<(usize, usize)> = Vec::new();
+        for section in &sections {
+            let start = flat_clips.len();
+            flat_clips.extend(section.clips.iter().map(|clip| (*clip).clone()));
+            section_bounds.push((start, flat_clips.len()));
+        }
+        let focused_before = self.focused_clip.clone();
         if self.sort_by == SortBy::Duration && self.duration_pending.len() < 24 {
             let available = 24 - self.duration_pending.len();
             visible_without_duration.extend(
@@ -443,6 +460,7 @@ impl Gallery {
                 let available = ui.available_width();
                 let target = self.card_size.target_width();
                 let columns = (((available + gap) / (target + gap)).floor() as usize).clamp(1, 8);
+                grid_columns = columns;
                 let card_width =
                     ((available - gap * (columns - 1) as f32) / columns as f32).floor();
                 let card_height = card_width * 9.0 / 16.0 + 21.0;
@@ -528,6 +546,9 @@ impl Gallery {
                                     })
                                     .inner;
                                 dismiss_highlight |= dismiss;
+                                if !matches!(action, CardAction::None) {
+                                    clicked_path = Some(clip.path.clone());
+                                }
                                 match action {
                                     CardAction::Open => {
                                         opened = Some(clip.clone());
@@ -540,6 +561,14 @@ impl Gallery {
                                         menu_command = Some((command, clip.clone()));
                                     }
                                     CardAction::None => {}
+                                }
+                                if focused_before.as_ref() == Some(&clip.path) {
+                                    row_ui.painter().rect_stroke(
+                                        card_rect.expand(1.5),
+                                        egui::CornerRadius::same(6),
+                                        Stroke::new(2.0, palette.accent),
+                                        egui::StrokeKind::Inside,
+                                    );
                                 }
                             }
                         }
@@ -570,6 +599,18 @@ impl Gallery {
             self.touch_texture(key);
         }
         self.trim_textures(&visible_textures);
+        if let Some(path) = clicked_path {
+            self.focused_clip = Some(path);
+        }
+        if opened.is_none() {
+            opened =
+                self.handle_grid_keys(ctx, &flat_clips, &section_bounds, grid_columns, search_id);
+            if let Some(clip) = &opened {
+                open_from = card_rects
+                    .get(&clip.path)
+                    .map(|rect| (clip.path.clone(), *rect));
+            }
+        }
 
         let offset = scroll_output.state.offset.y;
         self.grid_offset = offset;
@@ -1558,5 +1599,134 @@ impl Gallery {
             let _ = tx.send(blurred_backdrop(&cache));
             ctx.request_repaint();
         });
+    }
+}
+
+/// One grid-navigation key, as a plain value so [`nav_target`] can be tested
+/// without an egui context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NavKey {
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+}
+
+/// Flat index a navigation key moves to.
+///
+/// `sections` are `(start, end)` flat-index ranges, one per displayed
+/// section. Left/Right step through the flattened list (crossing section
+/// boundaries), Up/Down move by a row *within* the current section and
+/// clamp onto its first/last row, and Home/End jump to the section edges.
+/// With nothing focused yet, Right/Down/Home seed the first clip and
+/// Left/Up/End the last.
+pub(super) fn nav_target(
+    current: Option<usize>,
+    sections: &[(usize, usize)],
+    columns: usize,
+    key: NavKey,
+) -> Option<usize> {
+    let total = sections.last().map_or(0, |&(_, end)| end);
+    if total == 0 {
+        return None;
+    }
+    let Some(index) = current else {
+        return Some(match key {
+            NavKey::Left | NavKey::Up | NavKey::End => total - 1,
+            NavKey::Right | NavKey::Down | NavKey::Home => 0,
+        });
+    };
+    let (start, end) = sections
+        .iter()
+        .find(|&&(s, e)| index >= s && index < e)
+        .copied()
+        .unwrap_or((0, total));
+    let cols = columns.max(1);
+    let col = (index - start) % cols;
+    Some(match key {
+        NavKey::Left => index.saturating_sub(1),
+        NavKey::Right => (index + 1).min(total - 1),
+        NavKey::Home => start,
+        NavKey::End => end - 1,
+        NavKey::Up => {
+            if index >= start + cols {
+                index - cols
+            } else {
+                start + col
+            }
+        }
+        NavKey::Down => {
+            let below = index + cols;
+            if below < end {
+                below
+            } else {
+                let last_row = start + ((end - 1 - start) / cols) * cols;
+                (last_row + col).min(end - 1)
+            }
+        }
+    })
+}
+
+impl Gallery {
+    /// Arrow/Home/End keyboard navigation for the clip grid, Enter/Space to
+    /// open the focused card. Stays out of the way while a modal is open,
+    /// while the search field has focus, or when Ctrl/Alt/Cmd is held (so
+    /// browser-style shortcuts keep working). Returns the clip to open.
+    fn handle_grid_keys(
+        &mut self,
+        ctx: &egui::Context,
+        flat: &[Clip],
+        sections: &[(usize, usize)],
+        columns: usize,
+        search_id: Option<egui::Id>,
+    ) -> Option<Clip> {
+        if flat.is_empty() || self.has_modal() {
+            return None;
+        }
+        let search_focused =
+            search_id.is_some_and(|id| ctx.memory(|memory| memory.focused()) == Some(id));
+        if search_focused {
+            return None;
+        }
+        let (open_requested, key) = ctx.input(|input| {
+            if input.modifiers.ctrl || input.modifiers.alt || input.modifiers.command {
+                return (false, None);
+            }
+            let open =
+                input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space);
+            let key = if input.key_pressed(egui::Key::ArrowLeft) {
+                Some(NavKey::Left)
+            } else if input.key_pressed(egui::Key::ArrowRight) {
+                Some(NavKey::Right)
+            } else if input.key_pressed(egui::Key::ArrowUp) {
+                Some(NavKey::Up)
+            } else if input.key_pressed(egui::Key::ArrowDown) {
+                Some(NavKey::Down)
+            } else if input.key_pressed(egui::Key::Home) {
+                Some(NavKey::Home)
+            } else if input.key_pressed(egui::Key::End) {
+                Some(NavKey::End)
+            } else {
+                None
+            };
+            (open, key)
+        });
+        let current = self
+            .focused_clip
+            .as_ref()
+            .and_then(|path| flat.iter().position(|clip| &clip.path == path));
+        if open_requested {
+            return current.map(|index| flat[index].clone());
+        }
+        let target = nav_target(current, sections, columns, key?)?;
+        let clip = &flat[target];
+        self.focused_clip = Some(clip.path.clone());
+        self.highlight = Some(clip.path.clone());
+        self.highlight_y = None;
+        self.highlight_scroll = true;
+        ctx.request_repaint();
+        None
     }
 }
