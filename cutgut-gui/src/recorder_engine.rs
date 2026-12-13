@@ -56,7 +56,7 @@ use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows_core::{Interface, GUID};
 
@@ -117,6 +117,41 @@ fn fail(message: impl Into<String>) {
     let message = message.into();
     crate::log::write("recorder", &message);
     emit(serde_json::json!({ "event": "error", "message": message }));
+}
+
+/// RAII guard for a COM apartment on the current thread.
+///
+/// `CoUninitialize` runs only when `CoInitializeEx` actually initialized
+/// this thread (S_OK or S_FALSE) — never for RPC_E_CHANGED_MODE, where
+/// the apartment belongs to an earlier initialization this guard does
+/// not own (COM calls still work there). Real failures are logged once
+/// per call site instead of being silently swallowed.
+struct ComApartment;
+
+impl ComApartment {
+    fn init(context: &str) -> Option<Self> {
+        let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if hr.is_ok() {
+            // S_OK or S_FALSE: this thread's apartment was initialized (or
+            // re-entered) — the guard must balance it with CoUninitialize.
+            Some(Self)
+        } else if hr.0 == 0x8001_0106u32 as i32 {
+            // RPC_E_CHANGED_MODE: the thread already has an apartment of the
+            // other model. COM calls still work, but it is not ours to close.
+            None
+        } else {
+            warn(format!("COM initialization failed ({context}): {hr:?}"));
+            None
+        }
+    }
+}
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        // SAFETY: paired with the successful CoInitializeEx in init();
+        // a guard exists only in that case, so the counts always balance.
+        unsafe { CoUninitialize() }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -181,6 +216,9 @@ struct UnicodeStringView {
     buffer: *mut u16,
 }
 
+// SAFETY: callers pass an open PROCESS_VM_READ handle to a live process
+// and a plain-old-data `T`; the buffer is zero-initialized and a value is
+// returned only after a full `size_of::<T>()` read.
 unsafe fn read_process_memory<T>(handle: *mut c_void, address: usize) -> Option<T> {
     let mut value: T = std::mem::zeroed();
     let mut read = 0usize;
@@ -198,6 +236,11 @@ unsafe fn read_process_memory<T>(handle: *mut c_void, address: usize) -> Option<
 
 /// The target process's command line via its PEB (x64 offsets:
 /// ProcessParameters at PEB+0x20, CommandLine UNICODE_STRING at +0x70).
+// SAFETY (for the unsafe blocks inside): `handle` must be an open
+// PROCESS_VM_READ | PROCESS_QUERY_INFORMATION handle to a live process.
+// The PEB offsets used (+0x20 ProcessParameters, +0x70 CommandLine) are
+// the stable x64 layout; the target-supplied length is a u16, bounding
+// the scratch allocation to 64 KiB.
 unsafe fn process_command_line(handle: *mut c_void) -> Option<String> {
     let mut basic: ProcessBasicInformation = std::mem::zeroed();
     let status = unsafe {
@@ -243,6 +286,10 @@ fn sweep_orphan_captures(ring_dir: &Path) {
         .to_string_lossy()
         .replace('\\', "/")
         .to_lowercase();
+    // SAFETY: the snapshot handle is validated (null / INVALID_HANDLE_VALUE)
+    // and closed exactly once below; entry.dwSize is set before First/Next
+    // (with the 560-byte fallback on ERROR_BAD_LENGTH); every OpenProcess
+    // handle is closed after use.
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(0x2, 0); // TH32CS_SNAPPROCESS
         if snapshot.is_null() || snapshot as isize == -1 {
@@ -275,12 +322,12 @@ fn sweep_orphan_captures(ring_dir: &Path) {
                             TerminateProcess(handle, 1);
                         }
                     }
-                    CloseHandle(HANDLE(handle));
+                    let _ = CloseHandle(HANDLE(handle));
                 }
             }
             found = Process32NextW(snapshot, &mut entry);
         }
-        CloseHandle(HANDLE(snapshot));
+        let _ = CloseHandle(HANDLE(snapshot));
     }
 }
 
@@ -329,6 +376,9 @@ const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
 /// many open duplication sessions"). Returns 0 when unavailable;
 /// session teardown still kills the child the graceful way.
 fn create_capture_job() -> usize {
+    // SAFETY: the job handle is null-checked before use; on setup failure
+    // it is closed before returning 0. On success ownership moves to
+    // Shared.capture_job, closed once at recorder exit.
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
         if job.is_null() {
@@ -343,8 +393,8 @@ fn create_capture_job() -> usize {
             std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
         );
         if ok == 0 {
-            warn(format!("capture job setup failed (error {})", unsafe { GetLastError() }));
-            CloseHandle(HANDLE(job));
+            warn(format!("capture job setup failed (error {})", GetLastError()));
+            let _ = CloseHandle(HANDLE(job));
             return 0;
         }
         job as usize
@@ -356,10 +406,12 @@ fn assign_capture_to_job(shared: &Shared, child: &std::process::Child) {
         return;
     }
     use std::os::windows::io::AsRawHandle;
+    // SAFETY: capture_job != 0 was checked above and `child` is alive for
+    // the call; on success the job holds the process until it exits/closes.
     let ok = unsafe {
         AssignProcessToJobObject(
             shared.capture_job as *mut c_void,
-            child.as_raw_handle() as *mut c_void,
+            child.as_raw_handle(),
         )
     };
     if ok == 0 {
@@ -450,6 +502,8 @@ fn process_name(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;
     }
+    // SAFETY: the OpenProcess handle is null-checked and closed exactly
+    // once before any return; the API clamps `size` to the 1024-u16 buffer.
     unsafe {
         let handle = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, 0, pid);
         if handle.is_null() {
@@ -458,7 +512,7 @@ fn process_name(pid: u32) -> Option<String> {
         let mut buffer = vec![0u16; 1024];
         let mut size = buffer.len() as u32;
         let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size);
-        CloseHandle(HANDLE(handle));
+        let _ = CloseHandle(HANDLE(handle));
         if ok == 0 {
             return None;
         }
@@ -474,6 +528,8 @@ fn process_name(pid: u32) -> Option<String> {
 }
 
 fn foreground_pid() -> u32 {
+    // SAFETY: a null foreground window is rejected first; the pid
+    // out-param is a valid stack slot for the call.
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
@@ -497,6 +553,8 @@ fn foreground_label() -> (u32, String) {
 }
 
 extern "system" fn enum_monitors_proc(monitor: *mut c_void, _dc: *mut c_void, _rect: *const c_void, param: isize) -> i32 {
+    // SAFETY: `param` is the &mut Vec<usize> from foreground_monitor_idx,
+    // valid for the whole EnumDisplayMonitors call; the push stays in-bounds.
     unsafe {
         let list = &mut *(param as *mut Vec<usize>);
         list.push(monitor as usize);
@@ -520,6 +578,8 @@ fn dxgi_index_for_device(device: &str, dxgi_devices: &[String]) -> Option<u32> {
 /// at session starts and on the 5 s housekeeping tick at most.
 fn dxgi_output_device_names() -> Vec<String> {
     let mut names = Vec::new();
+    // SAFETY: factory/adapter/outputs are COM smart pointers owned by this
+    // fn and dropped at return; DeviceName is read within its array bounds.
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
         return names;
     };
@@ -527,7 +587,7 @@ fn dxgi_output_device_names() -> Vec<String> {
         return names;
     };
     let mut index = 0u32;
-    while let Ok(output) = (unsafe { adapter.EnumOutputs(index) }) {
+    while let Ok(output) = unsafe { adapter.EnumOutputs(index) } {
         // Push even on a failed GetDesc so positions stay aligned.
         let name = match unsafe { output.GetDesc() } {
             Ok(desc) => {
@@ -552,6 +612,9 @@ fn dxgi_output_device_names() -> Vec<String> {
 /// enumeration position, whose order differs between the two APIs.
 /// `None` when there is no foreground window to ask.
 fn foreground_monitor_idx() -> Option<u32> {
+    // SAFETY: hwnd is null-checked first; MONITORINFOEXW.cbSize is preset;
+    // the EnumDisplayMonitors callback receives &mut Vec<usize> (stack,
+    // below) that outlives the call.
     unsafe {
         let hwnd = GetForegroundWindow();
         if hwnd.is_null() {
@@ -583,7 +646,7 @@ fn foreground_monitor_idx() -> Option<u32> {
         EnumDisplayMonitors(
             std::ptr::null_mut(),
             std::ptr::null(),
-            enum_monitors_proc as usize,
+            enum_monitors_proc as *const () as usize,
             &mut monitors as *mut Vec<usize> as isize,
         );
         monitors.iter().position(|&m| m == target).map(|index| index as u32)
@@ -602,6 +665,9 @@ fn find_process_pid(exe_name: &str) -> u32 {
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
+    // SAFETY: the snapshot handle is closed exactly once on every path;
+    // entry.dwSize is set before Process32FirstW, and szExeFile is only
+    // read within its fixed array bounds.
     unsafe {
         let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
             return 0;
@@ -675,8 +741,10 @@ pub struct AudioSessionApp {
 /// are *actually* producing sound right now (peak meter), instead of
 /// guessing from the foreground window.
 pub fn list_audio_session_apps() -> Vec<AudioSessionApp> {
+    // SAFETY: _com keeps the apartment alive for the whole scan; every COM
+    // object is a smart pointer, dropped at return — early exits included.
     unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED).ok();
+        let _com = ComApartment::init("audio session scan");
         let enumerator: IMMDeviceEnumerator =
             match CoCreateInstance(&CLSID_MMDEVICE_ENUMERATOR, None, CLSCTX_ALL) {
                 Ok(e) => e,
@@ -832,6 +900,8 @@ fn pwstr_to_string(ptr: *mut u16) -> String {
     if ptr.is_null() {
         return String::new();
     }
+    // SAFETY: ptr is a COM-allocated, NUL-terminated PWSTR (GetId /
+    // PropVariantToStringAlloc); copied out first, then freed exactly once.
     unsafe {
         let mut len = 0usize;
         while *ptr.add(len) != 0 {
@@ -844,8 +914,10 @@ fn pwstr_to_string(ptr: *mut u16) -> String {
 }
 
 fn default_endpoint_id(render: bool) -> Result<String, String> {
+    // SAFETY: _com balances the apartment when the block exits, `?` paths
+    // included; the endpoint-id PWSTR is freed by pwstr_to_string.
     unsafe {
-        windows::Win32::System::Com::CoInitializeEx(None, COINIT_MULTITHREADED).ok();
+        let _com = ComApartment::init("default endpoint id");
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&CLSID_MMDEVICE_ENUMERATOR, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator: {e}"))?;
@@ -863,6 +935,8 @@ fn default_endpoint_id(render: bool) -> Result<String, String> {
 /// Friendly name (`PKEY_Device_FriendlyName`) of an endpoint, falling
 /// back to its id when the property store has nothing better.
 fn endpoint_label(device: &IMMDevice) -> String {
+    // SAFETY: `device` is a live caller-owned interface; the GetId PWSTR
+    // is freed by pwstr_to_string, and the PROPVARIANT below is cleared once.
     let fallback = unsafe { device.GetId() }
         .map(|id| pwstr_to_string(id.0))
         .unwrap_or_default();
@@ -899,8 +973,10 @@ fn endpoint_label(device: &IMMDevice) -> String {
 /// order the enumerator reports them. Empty when enumeration fails —
 /// the settings picker then just offers the default device.
 pub fn list_capture_devices() -> Vec<CaptureDevice> {
+    // SAFETY: _com balances the apartment for the enumeration; all COM
+    // objects are smart pointers dropped at return (early exits included).
     unsafe {
-        windows::Win32::System::Com::CoInitializeEx(None, COINIT_MULTITHREADED).ok();
+        let _com = ComApartment::init("capture devices");
         let Ok(enumerator): Result<IMMDeviceEnumerator, _> =
             CoCreateInstance(&CLSID_MMDEVICE_ENUMERATOR, None, CLSCTX_ALL)
         else {
@@ -938,8 +1014,10 @@ fn capture_client_for_id(id: &str) -> Result<IAudioClient, String> {
     if id.trim().is_empty() {
         return device_client(false);
     }
+    // SAFETY: _com balances the apartment across this call, including the
+    // `?` early returns inside the block.
     unsafe {
-        windows::Win32::System::Com::CoInitializeEx(None, COINIT_MULTITHREADED).ok();
+        let _com = ComApartment::init("microphone client");
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&CLSID_MMDEVICE_ENUMERATOR, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator: {e}"))?;
@@ -953,8 +1031,10 @@ fn capture_client_for_id(id: &str) -> Result<IAudioClient, String> {
 }
 
 fn device_client(render: bool) -> Result<IAudioClient, String> {
+    // SAFETY: _com balances the apartment across this call, including the
+    // `?` early returns inside the block.
     unsafe {
-        windows::Win32::System::Com::CoInitializeEx(None, COINIT_MULTITHREADED).ok();
+        let _com = ComApartment::init("device client");
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&CLSID_MMDEVICE_ENUMERATOR, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator: {e}"))?;
@@ -1018,8 +1098,11 @@ struct RawBlobPropVariant {
 }
 
 fn process_loopback_client(pid: u32, _render_id: &str) -> Result<IAudioClient, String> {
+    // SAFETY: _com balances the apartment for this call; the hand-laid
+    // VT_BLOB propvariant points at the stack params, which outlive the
+    // synchronous ActivateAudioInterfaceAsync call that copies them.
     unsafe {
-        windows::Win32::System::Com::CoInitializeEx(None, COINIT_MULTITHREADED).ok();
+        let _com = ComApartment::init("process loopback");
         let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
             Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
@@ -1079,6 +1162,9 @@ struct MixFormat {
 }
 
 fn read_mix_format(ptr: *mut windows::Win32::Media::Audio::WAVEFORMATEX) -> Result<MixFormat, String> {
+    // SAFETY: ptr is a GetMixFormat buffer (cbSize + 18 bytes) owned by
+    // the caller, who frees it; WAVE_FORMAT_EXTENSIBLE implies the
+    // extensible layout (>= 40 bytes), so SubFormat bytes 24..26 are in-bounds.
     unsafe {
         if ptr.is_null() {
             return Err("mix format is null".into());
@@ -1111,6 +1197,8 @@ fn read_mix_format(ptr: *mut windows::Win32::Media::Audio::WAVEFORMATEX) -> Resu
 }
 
 fn mix_format_of(client: &IAudioClient) -> Result<MixFormat, String> {
+    // SAFETY: the GetMixFormat buffer is freed exactly once below, after
+    // the read, whether the read succeeded or not.
     unsafe {
         let ptr = client
             .GetMixFormat()
@@ -1174,6 +1262,8 @@ fn init_client(source: &AudioSource, render_id: &str) -> Result<(IAudioClient, M
             }
         };
         let format = read_mix_format(ptr);
+        // SAFETY: Initialize copies the format during the call; the
+        // CoTaskMem buffer is freed exactly once right below, on every path.
         let init = unsafe {
             client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, ptr, None)
         };
@@ -1198,12 +1288,18 @@ fn probe_audio(source: &AudioSource, render_id: &str) -> Result<MixFormat, Strin
     } else {
         mix_format_of(&client)?
     };
+    // SAFETY: `client` is owned by this fn; Stop on a never-started probe
+    // client is best-effort cleanup, failures logged rather than silenced.
     unsafe {
-        let _ = client.Stop();
+        if let Err(error) = client.Stop() {
+            engine_log(&format!("audio probe stop: {error}"));
+        }
     }
     Ok(format)
 }
 
+// SAFETY: callers pass a validated, owned, non-zero event handle; the
+// zero-timeout probe never blocks and is compared to WAIT_OBJECT_0.
 fn session_stopped(stop_event: usize) -> bool {
     stop_event != 0
         && unsafe { WaitForSingleObject(stop_event as *mut c_void, 0) } == WAIT_OBJECT_0
@@ -1401,8 +1497,13 @@ fn u8_to_s16le(data: &[u8]) -> Vec<u8> {
 /// gap is worse than no audio at all. Exits only when the capture session is
 /// torn down.
 fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_event: usize) {
+    // SAFETY: one unsafe region for the thread's whole life. _com balances
+    // COM at thread exit; the WASAPI event handle is closed exactly once on
+    // every reconnect path; GetBuffer payloads are copied before
+    // ReleaseBuffer (null/silent handled); stop_event is owned by the
+    // AudioTrackHandle, which joins this thread before closing it.
     unsafe {
-        windows::Win32::System::Com::CoInitializeEx(None, COINIT_MULTITHREADED).ok();
+        let _com = ComApartment::init("audio thread");
         engine_log(&format!("audio {}: thread start", plan.role));
         let mut warned = false;
         'reconnect: loop {
@@ -1439,7 +1540,9 @@ fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_even
                 Ok(capture) => capture,
                 Err(error) => {
                     engine_log(&format!("audio {} service: {error}", plan.role));
-                    let _ = client.Stop();
+                    if let Err(error) = client.Stop() {
+                        engine_log(&format!("audio {}: stop: {error}", plan.role));
+                    }
                     if WaitForSingleObject(stop_event as *mut c_void, 1_000) == WAIT_OBJECT_0 {
                         break;
                     }
@@ -1450,9 +1553,11 @@ fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_even
             if event.is_null() || client.SetEventHandle(HANDLE(event)).is_err() {
                 engine_log(&format!("audio {} event handle failed", plan.role));
                 if !event.is_null() {
-                    CloseHandle(HANDLE(event));
+                    let _ = CloseHandle(HANDLE(event));
                 }
-                let _ = client.Stop();
+                if let Err(error) = client.Stop() {
+                    engine_log(&format!("audio {}: stop: {error}", plan.role));
+                }
                 if WaitForSingleObject(stop_event as *mut c_void, 1_000) == WAIT_OBJECT_0 {
                     break;
                 }
@@ -1460,7 +1565,7 @@ fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_even
             }
             if client.Start().is_err() {
                 engine_log(&format!("audio {} start failed", plan.role));
-                CloseHandle(HANDLE(event));
+                let _ = CloseHandle(HANDLE(event));
                 if WaitForSingleObject(stop_event as *mut c_void, 1_000) == WAIT_OBJECT_0 {
                     break;
                 }
@@ -1475,8 +1580,10 @@ fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_even
                 Ok(writer) => writer,
                 Err(error) => {
                     engine_log(&format!("audio {}: pcm writer: {error}", plan.role));
-                    let _ = client.Stop();
-                    CloseHandle(HANDLE(event));
+                    if let Err(error) = client.Stop() {
+                        engine_log(&format!("audio {}: stop: {error}", plan.role));
+                    }
+                    let _ = CloseHandle(HANDLE(event));
                     if WaitForSingleObject(stop_event as *mut c_void, 1_000) == WAIT_OBJECT_0 {
                         break;
                     }
@@ -1542,8 +1649,10 @@ fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_even
                     break 'stream;
                 }
             }
-            let _ = client.Stop();
-            CloseHandle(HANDLE(event));
+            if let Err(error) = client.Stop() {
+                engine_log(&format!("audio {}: stop: {error}", plan.role));
+            }
+            let _ = CloseHandle(HANDLE(event));
             if session_stopped(stop_event) {
                 break;
             }
@@ -1582,17 +1691,30 @@ struct AudioManager {
 
 fn stop_audio_handle(mut handle: AudioTrackHandle) {
     if handle.stop_event != 0 {
-        unsafe { SetEvent(handle.stop_event as *mut c_void) };
+        // SAFETY: stop_event is owned by this handle (created in
+        // spawn_audio_track); signalled here, closed below after the join.
+        unsafe {
+            if SetEvent(handle.stop_event as *mut c_void) == 0 {
+                warn(format!("audio {} stop event signal failed", handle.role));
+            }
+        }
     }
     if let Some(thread) = handle.thread.take() {
-        let _ = thread.join();
+        if thread.join().is_err() {
+            engine_log(&format!("audio {}: capture thread panicked", handle.role));
+        }
     }
     if handle.stop_event != 0 {
-        unsafe { CloseHandle(HANDLE(handle.stop_event as *mut c_void)) };
+        // SAFETY: the thread was joined above and this handle owns the
+        // event's only reference, so closing here is exactly-once.
+        unsafe { let _ = CloseHandle(HANDLE(handle.stop_event as *mut c_void)); };
     }
 }
 
 fn spawn_audio_track(shared: &Shared, plan: AudioPlan, pid: u32, ring_dir: &Path) {
+    // SAFETY: a null handle returns below with a warning; otherwise the
+    // event is owned by the AudioTrackHandle, signalled and closed once
+    // in stop_audio_handle after the thread joins.
     let stop_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) } as usize;
     if stop_event == 0 {
         warn(format!("audio {}: could not create stop event", plan.role));
@@ -1944,6 +2066,9 @@ fn start_engine_inner(shared: Arc<Shared>) {
 
     // One stop event per capture session: teardown signals it so this
     // session's threads wind down without touching the next session.
+    // SAFETY: a null handle is handled immediately below (fail + shutdown);
+    // ownership passes to the engine record and the event is closed exactly
+    // once, in teardown_session (or the ffmpeg-spawn failure path).
     let session_stop = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) } as usize;
     if session_stop == 0 {
         fail("could not create capture session event");
@@ -2016,8 +2141,14 @@ fn start_engine_inner(shared: Arc<Shared>) {
             fail(format!("ffmpeg spawn: {error}"));
             // Audio threads belong to the manager and keep running;
             // only this capture session winds down before shutdown.
-            unsafe { SetEvent(session_stop as *mut c_void) };
-            unsafe { CloseHandle(HANDLE(session_stop as *mut c_void)) };
+            // SAFETY: this session's event, closed on the next line and
+            // nowhere else on this path, so signalling stays exactly-once.
+            unsafe {
+                if SetEvent(session_stop as *mut c_void) == 0 {
+                    warn("capture session stop event signal failed");
+                }
+            }
+            unsafe { let _ = CloseHandle(HANDLE(session_stop as *mut c_void)); };
             post_action(Action::Shutdown);
             return;
         }
@@ -2035,6 +2166,11 @@ fn start_engine_inner(shared: Arc<Shared>) {
     let stop_event = shared.stop_event;
     let watcher_session_stop = session_stop;
     let shared_watcher = Arc::clone(&shared);
+    // SAFETY: the closure waits on raw handle values owned by Shared/engine
+    // state — the ffmpeg Child (kept alive in Shared.engine until teardown
+    // reaps it) and the session stop event, which is signalled before it
+    // is closed. Probes use a zero timeout; the only blocking wait is on
+    // the process handle, which teardown guarantees dies.
     std::thread::spawn(move || unsafe {
         WaitForSingleObject(watcher_handle as *mut c_void, INFINITE_WAIT);
         // Intentional teardown (restart/shutdown) signals the session
@@ -2083,6 +2219,9 @@ fn start_engine_inner(shared: Arc<Shared>) {
         // Waits on the session event, so idle cost is zero between passes
         // and the thread ends with its capture session.
         loop {
+            // SAFETY: house_session_stop is the live session event; teardown
+            // signals it (and closes it only after the session's ffmpeg is
+            // reaped), which is how this thread is told to exit.
             let waited = unsafe {
                 WaitForSingleObject(house_session_stop as *mut c_void, HOUSEKEEPING_INTERVAL_MS)
             };
@@ -2600,6 +2739,8 @@ fn assemble_clip(shared: Arc<Shared>) {
 }
 
 fn register_current_hotkey(hwnd: *mut c_void, shared: &Shared) {
+    // SAFETY: hwnd is the recorder's message-only window; unregistering
+    // before registering keeps exactly one HOTKEY_ID registration.
     unsafe { UnregisterHotKey(hwnd, HOTKEY_ID) };
     let binding = shared
         .engine
@@ -2622,6 +2763,8 @@ fn register_current_hotkey(hwnd: *mut c_void, shared: &Shared) {
     }
 }
 
+// SAFETY: plain OS callback — hwnd/msg/wparam/lparam come from the
+// window manager; anything not handled forwards to DefWindowProcW below.
 extern "system" fn window_proc(
     hwnd: *mut c_void,
     msg: u32,
@@ -2669,7 +2812,13 @@ fn teardown_session(shared: &Shared) {
         }
     };
     if session_stop != 0 {
-        unsafe { SetEvent(session_stop as *mut c_void) };
+        // SAFETY: mem::replace above moved ownership here, so this signal
+        // and the close below happen exactly once per session.
+        unsafe {
+            if SetEvent(session_stop as *mut c_void) == 0 {
+                warn("capture session stop event signal failed");
+            }
+        }
     }
     if let Some(mut stdin) = stdin {
         let _ = stdin.write_all(b"q");
@@ -2685,12 +2834,18 @@ fn teardown_session(shared: &Shared) {
         let _ = child.wait();
     }
     if session_stop != 0 {
-        unsafe { CloseHandle(HANDLE(session_stop as *mut c_void)) };
+        unsafe { let _ = CloseHandle(HANDLE(session_stop as *mut c_void)); };
     }
 }
 
 fn stop_engine(shared: &Shared) {
-    unsafe { SetEvent(shared.stop_event as *mut c_void) };
+    // SAFETY: the stop event is created once in run() and never closed
+    // during the process lifetime; signalling it is idempotent.
+    unsafe {
+        if SetEvent(shared.stop_event as *mut c_void) == 0 {
+            warn("recorder stop event signal failed");
+        }
+    }
     teardown_session(shared);
     stop_all_audio_tracks(shared);
     let ring_dir = {
@@ -2731,9 +2886,11 @@ pub fn run(config_path: &Path) -> i32 {
         }
     };
 
-    unsafe {
-        windows::Win32::System::Com::CoInitializeEx(None, COINIT_MULTITHREADED).ok();
-    }
+    // SAFETY: _com holds the MTA apartment for this (pump) thread for
+    // the rest of run(); CoUninitialize runs exactly once, when it returns.
+    let _com = ComApartment::init("recorder");
+    // SAFETY: a null handle is checked immediately below; the event lives
+    // in Shared for the whole process and is signalled at shutdown.
     let stop_event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
     if stop_event.is_null() {
         fail("could not create stop event");
@@ -2775,6 +2932,8 @@ pub fn run(config_path: &Path) -> i32 {
     });
 
     // Hidden message-only window for the hotkey and IPC wakeups.
+    // SAFETY: class/window name buffers from wide() are NUL-terminated and
+    // live for both calls; a null module name means this EXE's own handle.
     let hwnd = unsafe {
         let instance = GetModuleHandleW(std::ptr::null());
         let class_name = wide("CutGutRecorderWindow");
@@ -2865,10 +3024,14 @@ pub fn run(config_path: &Path) -> i32 {
             pt_x: 0,
             pt_y: 0,
         };
+        // SAFETY: msg is re-zeroed every iteration; got <= 0 (error or quit)
+        // breaks out before the message is translated/dispatched.
         let got = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
         if got <= 0 {
             break;
         }
+        // SAFETY: &msg is valid for both calls; the message was just
+        // returned by GetMessageW above.
         unsafe {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
@@ -2944,7 +3107,7 @@ pub fn run(config_path: &Path) -> i32 {
     if shared.capture_job != 0 {
         // Closing the job terminates any capture ffmpeg still assigned
         // (graceful teardown already reaped it in the normal path).
-        unsafe { CloseHandle(HANDLE(shared.capture_job as *mut c_void)) };
+        unsafe { let _ = CloseHandle(HANDLE(shared.capture_job as *mut c_void)); };
     }
     0
 }
