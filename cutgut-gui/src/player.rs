@@ -940,6 +940,23 @@ pub fn upload(
     }
 }
 
+/// Uploads a shared image without cloning its pixels: the `Arc` is handed to
+/// egui as `ImageData::Color`, so scrubbing a cached frame costs a refcount
+/// bump instead of copying megabytes per frame.
+pub fn upload_arc(
+    ctx: &egui::Context,
+    texture: &mut Option<TextureHandle>,
+    name: &str,
+    image: &std::sync::Arc<ColorImage>,
+) {
+    let data = eframe::egui::ImageData::Color(image.clone());
+    if let Some(texture) = texture {
+        texture.set(data, TextureOptions::LINEAR);
+    } else {
+        *texture = Some(ctx.load_texture(name, data, TextureOptions::LINEAR));
+    }
+}
+
 fn decoder_command(path: &str, time: f64, size: PreviewSize) -> std::process::Command {
     let mut command = cutgut::ffmpeg::command(&cutgut::ffmpeg::ffmpeg_path());
     command

@@ -266,48 +266,59 @@ fn clicking_the_active_game_chip_returns_to_the_previous_filter() {
 }
 
 #[test]
-fn texture_budget_evicts_unused_thumbnails_but_keeps_visible_ones() {
+fn texture_budget_evicts_least_recently_used_thumbnails_but_keeps_visible_ones() {
     let root = tempfile::tempdir().unwrap();
     let ctx = egui::Context::default();
     let mut gallery = Gallery::new(
         vec![root.path().to_string_lossy().into_owned()],
         ctx.clone(),
     );
+    // Fifteen 16 MiB thumbnails: 240 MiB against a 128 MiB budget.
+    let each = 16 * 1024 * 1024;
     let mut keys = Vec::new();
-    for index in 0..TEXTURE_BUDGET + 40 {
+    for index in 0..15 {
         let key = format!("clip-{index}.mp4");
-        gallery.textures.insert(
+        gallery.insert_texture(
             key.clone(),
             ctx.load_texture(
                 key.clone(),
                 egui::ColorImage::filled([1, 1], Color32::WHITE),
                 egui::TextureOptions::LINEAR,
             ),
+            each,
         );
         gallery.thumb_versions.insert(key.clone(), (0, 0));
-        gallery.texture_order.push_back(key.clone());
         keys.push(key);
     }
+    assert_eq!(gallery.texture_bytes_total, 15 * each);
 
+    // A hit makes clip-1 the most recently used; clip-0 is on screen.
+    gallery.touch_texture(&keys[1]);
     let visible = vec![keys[0].clone()];
     gallery.trim_textures(&visible);
-    assert_eq!(gallery.textures.len(), TEXTURE_BUDGET);
+
+    assert!(gallery.texture_bytes_total <= TEXTURE_BUDGET_BYTES);
+    assert_eq!(gallery.textures.len(), 8);
     assert!(
         gallery.textures.contains_key(&keys[0]),
         "a thumbnail on screen must never be evicted"
     );
     assert!(
-        !gallery.textures.contains_key(&keys[1]),
-        "the oldest unused thumbnail should be released"
+        gallery.textures.contains_key(&keys[1]),
+        "a recently used thumbnail must outlive older unused ones"
     );
     assert!(
-        !gallery.thumb_versions.contains_key(&keys[1]),
+        !gallery.textures.contains_key(&keys[2]),
+        "the oldest unused thumbnail should be released first"
+    );
+    assert!(
+        !gallery.thumb_versions.contains_key(&keys[2]),
         "an evicted texture must be requestable again"
     );
     assert_eq!(gallery.texture_order.len(), gallery.textures.len());
 
     gallery.trim_textures(&visible);
-    assert_eq!(gallery.textures.len(), TEXTURE_BUDGET);
+    assert_eq!(gallery.textures.len(), 8);
 }
 
 #[test]

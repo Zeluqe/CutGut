@@ -79,12 +79,7 @@ impl CutGutApp {
         // then the cached frame stays up until the sharp one arrives.
         if let Some((index, image)) = self.scrub.frame_at(time) {
             if self.preview_cached != Some(index) {
-                player::upload(
-                    &self.ctx,
-                    &mut self.preview_tex,
-                    "preview",
-                    (*image).clone(),
-                );
+                player::upload_arc(&self.ctx, &mut self.preview_tex, "preview", &image);
                 self.preview_cached = Some(index);
             }
             if !immediate {

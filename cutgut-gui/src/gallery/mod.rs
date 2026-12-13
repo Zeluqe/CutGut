@@ -249,13 +249,13 @@ struct ScanUpdate {
 
 type GameCache = BTreeMap<PathBuf, (u64, u64, Option<String>)>;
 
-/// How many thumbnail textures may live on the GPU at once.
+/// Byte budget for the thumbnail textures kept on the GPU, evicted LRU.
 ///
-/// Textures are a few hundred kilobytes each, so scrolling a long gallery used to
-/// keep every thumbnail it ever showed resident (~1 GB of VRAM after a few
-/// thousand clips). Dropped thumbnails come back from the on-disk JPG cache in a
-/// frame or two, which is why the budget can be this small.
-const TEXTURE_BUDGET: usize = 200;
+/// A count cap alone let large thumbnails crowd out small ones unpredictably
+/// (scrolling a long gallery used to keep ~1 GB resident). Dropped
+/// thumbnails come back from the on-disk JPG cache in a frame or two, which
+/// is why the budget can be this small.
+const TEXTURE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
 /// While duration results are still arriving, rewrite the whole cache at
 /// most this often instead of serializing it again for every frame batch.
@@ -335,8 +335,12 @@ pub struct Gallery {
     scroll_pending: f32,
     reset_scroll: bool,
     textures: HashMap<String, TextureHandle>,
-    /// Insertion order of `textures`, oldest first, used to pick eviction victims.
+    /// Recency order of `textures`, least recently used first: hits move their
+    /// key to the back, eviction takes from the front.
     texture_order: VecDeque<String>,
+    /// Per-texture byte size (`w * h * 4`) backing the byte budget.
+    texture_sizes: HashMap<String, usize>,
+    texture_bytes_total: usize,
     thumb_requests: mpsc::Sender<Clip>,
     thumb_results: Receiver<ThumbMsg>,
     thumb_pending: HashSet<(PathBuf, u64, u64)>,
@@ -566,6 +570,8 @@ impl Gallery {
             reset_scroll: false,
             textures: HashMap::new(),
             texture_order: VecDeque::new(),
+            texture_sizes: HashMap::new(),
+            texture_bytes_total: 0,
             thumb_requests,
             thumb_results,
             thumb_pending: HashSet::new(),
@@ -1284,12 +1290,7 @@ impl Gallery {
         // then the cached frame stays up until the sharp one arrives.
         if let Some((index, image)) = self.scrub.frame_at(time) {
             if self.preview_cached != Some(index) {
-                player::upload(
-                    &self.ctx,
-                    &mut self.preview_tex,
-                    "gallery_preview",
-                    (*image).clone(),
-                );
+                player::upload_arc(&self.ctx, &mut self.preview_tex, "gallery_preview", &image);
                 self.preview_cached = Some(index);
             }
             if !immediate {
@@ -1463,6 +1464,9 @@ impl Gallery {
                 .get(path)
                 .is_some_and(|version| Some(version) == self.thumb_versions.get(path))
         });
+        self.texture_sizes
+            .retain(|path, _| self.textures.contains_key(path));
+        self.texture_bytes_total = self.texture_sizes.values().sum();
         self.thumb_versions
             .retain(|path, version| current.get(path) == Some(version));
         self.durations.retain(|path, _| {
@@ -1591,35 +1595,62 @@ impl Gallery {
             self.thumb_versions
                 .insert(path.clone(), (clip.mtime, clip.size));
             if let Some(image) = image {
+                let bytes = image.size[0] * image.size[1] * 4;
                 let texture = ctx.load_texture(&path, image, egui::TextureOptions::LINEAR);
-                self.textures.insert(path.clone(), texture);
-                self.texture_order.push_back(path);
+                self.insert_texture(path, texture, bytes);
             }
         }
         ctx.request_repaint();
     }
 
-    /// Keeps the GPU texture set bounded while never dropping a thumbnail that is
-    /// on screen this frame. Evicted entries forget their version too, so the
-    /// card asks for the thumbnail again and it is reloaded from the JPG cache.
+    /// Inserts (or replaces) a thumbnail, recording its byte size and marking
+    /// it most recently used.
+    fn insert_texture(&mut self, key: String, texture: TextureHandle, bytes: usize) {
+        if let Some(old) = self.texture_sizes.insert(key.clone(), bytes) {
+            self.texture_bytes_total = self.texture_bytes_total.saturating_sub(old);
+        }
+        self.texture_bytes_total += bytes;
+        self.textures.insert(key.clone(), texture);
+        if let Some(pos) = self.texture_order.iter().position(|entry| entry == &key) {
+            self.texture_order.remove(pos);
+        }
+        self.texture_order.push_back(key);
+    }
+
+    /// Marks a thumbnail as just used, moving it to the most-recent end.
+    fn touch_texture(&mut self, key: &str) {
+        if let Some(pos) = self.texture_order.iter().position(|entry| entry == key) {
+            if let Some(entry) = self.texture_order.remove(pos) {
+                self.texture_order.push_back(entry);
+            }
+        }
+    }
+
+    /// Keeps the GPU texture set within the byte budget while never dropping a
+    /// thumbnail that is on screen this frame, evicting least recently used
+    /// entries first. Evicted entries forget their version too, so the card
+    /// asks for the thumbnail again and it is reloaded from the JPG cache.
     fn trim_textures(&mut self, visible: &[String]) {
-        // Steady state: nothing to evict and the order list has no stale entries.
-        if self.texture_order.len() == self.textures.len() && self.textures.len() <= TEXTURE_BUDGET
+        // Drop order entries whose texture is already gone (renames, retains).
+        self.texture_order
+            .retain(|key| self.textures.contains_key(key));
+        // Steady state: within budget and the order list has no stale entries.
+        if self.texture_order.len() == self.textures.len()
+            && self.texture_bytes_total <= TEXTURE_BUDGET_BYTES
         {
             return;
         }
         let visible: HashSet<&str> = visible.iter().map(String::as_str).collect();
-        let excess = self.textures.len().saturating_sub(TEXTURE_BUDGET);
-        let mut evicted = 0;
         let mut kept = VecDeque::with_capacity(self.texture_order.len());
         for key in std::mem::take(&mut self.texture_order) {
-            if !self.textures.contains_key(&key) {
-                continue;
-            }
-            if evicted < excess && !visible.contains(key.as_str()) {
+            if self.texture_bytes_total > TEXTURE_BUDGET_BYTES
+                && !visible.contains(key.as_str())
+            {
                 self.textures.remove(&key);
+                if let Some(bytes) = self.texture_sizes.remove(&key) {
+                    self.texture_bytes_total = self.texture_bytes_total.saturating_sub(bytes);
+                }
                 self.thumb_versions.remove(&key);
-                evicted += 1;
             } else {
                 kept.push_back(key);
             }
@@ -1881,6 +1912,9 @@ impl Gallery {
         }
         if let Some(texture) = self.textures.remove(&old_key) {
             self.textures.insert(new_key.clone(), texture);
+            if let Some(bytes) = self.texture_sizes.remove(&old_key) {
+                self.texture_sizes.insert(new_key.clone(), bytes);
+            }
             // Keep the eviction order pointing at the texture under its new name.
             if let Some(entry) = self.texture_order.iter_mut().find(|key| **key == old_key) {
                 *entry = new_key.clone();

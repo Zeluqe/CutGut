@@ -81,7 +81,9 @@ struct Shared {
     filled: usize,
     /// Every cached frame shrunk into one tile: the timeline paints from this.
     atlas: ColorImage,
-    atlas_dirty: bool,
+    /// Tiles repainted since the last atlas upload, by index. Only these are
+    /// sent to the GPU (`set_partial`) instead of the whole atlas image.
+    dirty_tiles: Vec<usize>,
     /// Frames the clip should produce, so the UI can show how far along it is.
     expected: usize,
     /// Chunk decoders still running.
@@ -157,7 +159,7 @@ impl Default for ScrubCache {
                 highest: 0.0,
                 filled: 0,
                 atlas: ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
-                atlas_dirty: false,
+                dirty_tiles: Vec::new(),
                 expected: 0,
                 workers_left: 0,
                 finished: true,
@@ -199,7 +201,7 @@ impl ScrubCache {
         shared.filled = 0;
         shared.workers_left = 0;
         shared.finished = true;
-        shared.atlas_dirty = false;
+        shared.dirty_tiles.clear();
         shared.highest = 0.0;
         drop(shared);
         self.atlas_texture = None;
@@ -233,7 +235,7 @@ impl ScrubCache {
                     [ATLAS_COLS * cell[0], rows * cell[1]],
                     vec![Color32::TRANSPARENT; ATLAS_COLS * cell[0] * rows * cell[1]],
                 ),
-                atlas_dirty: true,
+                dirty_tiles: Vec::new(),
                 expected,
                 workers_left: 0,
                 finished: false,
@@ -335,26 +337,42 @@ impl ScrubCache {
         (shared.cell, ATLAS_COLS)
     }
 
-    /// Uploads the tile atlas when new frames landed, and hands back the texture.
+    /// Uploads changed atlas tiles when new frames landed, and hands back the
+    /// texture. The first upload after an `open` is a full one; later uploads
+    /// send only the dirty tiles via `set_partial`, so a decoding pass never
+    /// clones or re-uploads the whole (up to 48 MB) atlas.
     pub fn atlas(&mut self, ctx: &Context) -> Option<&eframe::egui::TextureHandle> {
         const UPLOAD_EVERY: std::time::Duration = std::time::Duration::from_millis(110);
         let ready = self
             .atlas_uploaded
             .is_none_or(|uploaded| uploaded.elapsed() >= UPLOAD_EVERY);
-        let image = {
+        enum Upload {
+            Full(ColorImage),
+            Partial(Vec<([usize; 2], ColorImage)>),
+        }
+        let upload = {
             let mut shared = self.lock();
-            if shared.atlas_dirty && (ready || shared.finished) {
-                shared.atlas_dirty = false;
-                Some(shared.atlas.clone())
-            } else {
+            if !ready && !shared.finished {
                 None
+            } else if self.atlas_texture.is_none() {
+                shared.dirty_tiles.clear();
+                Some(Upload::Full(shared.atlas.clone()))
+            } else if shared.dirty_tiles.is_empty() {
+                None
+            } else {
+                let cell = shared.cell;
+                let tiles = std::mem::take(&mut shared.dirty_tiles)
+                    .into_iter()
+                    .map(|index| tile_image(&shared.atlas, cell, ATLAS_COLS, index))
+                    .collect();
+                Some(Upload::Partial(tiles))
             }
         };
-        if image.is_some() {
+        if upload.is_some() {
             self.atlas_uploaded = Some(std::time::Instant::now());
         }
-        if let Some(image) = image {
-            match &mut self.atlas_texture {
+        match upload {
+            Some(Upload::Full(image)) => match &mut self.atlas_texture {
                 Some(texture) => texture.set(image, eframe::egui::TextureOptions::LINEAR),
                 None => {
                     self.atlas_texture = Some(ctx.load_texture(
@@ -363,7 +381,15 @@ impl ScrubCache {
                         eframe::egui::TextureOptions::LINEAR,
                     ))
                 }
+            },
+            Some(Upload::Partial(tiles)) => {
+                if let Some(texture) = &mut self.atlas_texture {
+                    for (pos, image) in tiles {
+                        texture.set_partial(pos, image, eframe::egui::TextureOptions::LINEAR);
+                    }
+                }
             }
+            None => {}
         }
         self.atlas_texture.as_ref()
     }
@@ -513,7 +539,9 @@ impl Chunk {
                     shared.highest = shared.highest.max(time);
                     let cell = shared.cell;
                     paint_cell(&mut shared.atlas, cell, ATLAS_COLS, index, &image);
-                    shared.atlas_dirty = true;
+                    if !shared.dirty_tiles.contains(&index) {
+                        shared.dirty_tiles.push(index);
+                    }
                     shared.slots[index] = Some(CachedFrame { time, image });
                 }
             }
@@ -579,6 +607,30 @@ impl Job {
     }
 }
 
+/// Copies one atlas tile out under the lock, ready for `set_partial` once the
+/// lock is released, with the tile's top-left corner in atlas pixels.
+fn tile_image(
+    atlas: &ColorImage,
+    cell: [usize; 2],
+    cols: usize,
+    index: usize,
+) -> ([usize; 2], ColorImage) {
+    let [cw, ch] = cell;
+    let [aw, ah] = atlas.size;
+    let ox = (index % cols) * cw;
+    let oy = (index / cols) * ch;
+    let mut pixels = vec![Color32::TRANSPARENT; cw * ch];
+    if ox < aw && oy < ah {
+        let copy_w = cw.min(aw - ox);
+        let copy_h = ch.min(ah - oy);
+        for y in 0..copy_h {
+            let src = (oy + y) * aw + ox;
+            pixels[y * cw..y * cw + copy_w].copy_from_slice(&atlas.pixels[src..src + copy_w]);
+        }
+    }
+    ([ox, oy], ColorImage::new(cell, pixels))
+}
+
 /// Box-filters one frame into its atlas cell: nearest-neighbour would sparkle at
 /// a fraction of the size.
 fn paint_cell(
@@ -634,7 +686,7 @@ mod tests {
             highest: 0.0,
             filled: 0,
             atlas: ColorImage::new([1, 1], vec![Color32::TRANSPARENT]),
-            atlas_dirty: false,
+            dirty_tiles: Vec::new(),
             expected: len,
             workers_left: 0,
             finished: false,
@@ -730,5 +782,19 @@ mod tests {
         assert_eq!(atlas.pixels[8], Color32::from_rgb(10, 20, 30));
         assert_eq!(atlas.pixels[15], Color32::from_rgb(10, 20, 30));
         assert_eq!(atlas.pixels[16], Color32::TRANSPARENT);
+    }
+
+    #[test]
+    fn a_dirty_tile_copies_out_at_its_atlas_position() {
+        let src = ColorImage::new([8, 8], vec![Color32::from_rgb(10, 20, 30); 64]);
+        let mut atlas = ColorImage::new([32, 16], vec![Color32::TRANSPARENT; 512]);
+        paint_cell(&mut atlas, [8, 8], 4, 5, &src);
+        let (pos, tile) = tile_image(&atlas, [8, 8], 4, 5);
+        assert_eq!(pos, [8, 8]);
+        assert_eq!(tile.size, [8, 8]);
+        assert!(tile.pixels.iter().all(|p| *p == Color32::from_rgb(10, 20, 30)));
+        let (pos, tile) = tile_image(&atlas, [8, 8], 4, 0);
+        assert_eq!(pos, [0, 0]);
+        assert!(tile.pixels.iter().all(|p| *p == Color32::TRANSPARENT));
     }
 }
