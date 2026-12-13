@@ -94,7 +94,7 @@ impl CutGutApp {
         ))
     }
 
-    pub(super) fn speed_hw(&self) -> (&'static str, bool) {
+    fn speed_hw(&self) -> (&'static str, bool) {
         match self.settings.export.engine {
             0 => ("hq", true),
             1 => ("fast", true),

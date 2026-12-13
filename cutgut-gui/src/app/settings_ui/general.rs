@@ -53,7 +53,7 @@ impl CutGutApp {
         changed
     }
 
-    pub(super) fn appearance_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang) -> bool {
+    fn appearance_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang) -> bool {
         ui.spacing_mut().item_spacing.y = f32::from(APPEARANCE_GAP);
         ui.spacing_mut().interact_size.y = widgets::SETTINGS_CONTROL_HEIGHT;
         let mut changed = false;
@@ -75,7 +75,7 @@ impl CutGutApp {
         changed
     }
 
-    pub(super) fn background_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang) -> bool {
+    fn background_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang) -> bool {
         let mut changed = false;
         let (label, default, reset, failure) = if lang == Lang::Pl {
             (
@@ -246,7 +246,7 @@ impl CutGutApp {
         changed
     }
 
-    pub(super) fn playback_settings(&mut self, ui: &mut egui::Ui, lang: Lang) -> bool {
+    fn playback_settings(&mut self, ui: &mut egui::Ui, lang: Lang) -> bool {
         let mut changed = false;
         changed |= widgets::switch_row(
             ui,
@@ -536,7 +536,7 @@ impl CutGutApp {
         output_changed || list_changed
     }
 
-    pub(super) fn apply_folder_action(&mut self, action: FolderAction, lang: Lang) -> bool {
+    fn apply_folder_action(&mut self, action: FolderAction, lang: Lang) -> bool {
         match action {
             FolderAction::Add => {
                 let Some(paths) = folder_picker(
@@ -1440,7 +1440,7 @@ impl CutGutApp {
     /// window, fully opaque, with bold lead-ins per choice, and
     /// closes on backdrop click, Esc, or the Close button — so it
     /// never overlaps the settings rows behind it.
-    pub(super) fn encoder_info_window(&mut self, ui: &mut egui::Ui, lang: Lang) {
+    fn encoder_info_window(&mut self, ui: &mut egui::Ui, lang: Lang) {
         let palette = Palette::get(ui);
         let frame = egui::Frame::new()
             .fill(theme::opaque_window_fill(ui.style()))
@@ -1730,7 +1730,7 @@ impl CutGutApp {
 
     /// Newest-first release rows: the fetched history, or the local builds
     /// when the feed is unreachable. The running build always closes the list.
-    pub(super) fn history_rows(
+    fn history_rows(
         &self,
         palette: Palette,
         available: Option<&update::Release>,

@@ -369,7 +369,7 @@ impl CutGutApp {
             });
     }
 
-    pub(super) fn preview_ui(&mut self, ui: &mut egui::Ui, height: f32) {
+    fn preview_ui(&mut self, ui: &mut egui::Ui, height: f32) {
         let palette = Palette::get(ui);
         let aspect = self
             .video
@@ -669,7 +669,7 @@ impl CutGutApp {
     }
 
     /// The part of the clip the timeline shows: a zoomed span and its left edge.
-    pub(super) fn timeline_view(&self, duration: f64) -> (f64, f64) {
+    fn timeline_view(&self, duration: f64) -> (f64, f64) {
         timeline_window(self.zoom, self.view_start, duration)
     }
 
@@ -681,7 +681,7 @@ impl CutGutApp {
         self.view_start = start;
     }
 
-    pub(super) fn timeline_ui(&mut self, ui: &mut egui::Ui) {
+    fn timeline_ui(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
         let duration = self.duration();
         let (rect, _) =
@@ -1079,7 +1079,7 @@ impl CutGutApp {
         }
     }
 
-    pub(super) fn controls_ui(&mut self, ui: &mut egui::Ui) {
+    fn controls_ui(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let full = self.playback == Some(Playback::Full);
         let trim = self.playback == Some(Playback::Trim);
@@ -1224,7 +1224,7 @@ impl CutGutApp {
         );
     }
 
-    pub(super) fn export_card(&mut self, ui: &mut egui::Ui) {
+    fn export_card(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
         theme::surface(ui)
             .corner_radius(0)
@@ -1345,7 +1345,7 @@ impl CutGutApp {
         });
     }
 
-    pub(super) fn profile_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
+    fn profile_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
         let labels_pl = [
             "Discord Free (20 MB)",
             "Discord Nitro (50 MB)",
@@ -1413,7 +1413,7 @@ impl CutGutApp {
         changed
     }
 
-    pub(super) fn crop_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
+    fn crop_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
         let options = [
             t(self.lang, "original"),
             t(self.lang, "portrait"),
@@ -1439,7 +1439,7 @@ impl CutGutApp {
         changed
     }
 
-    pub(super) fn limit_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
+    fn limit_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
         let labels = [
             "10 MB".to_string(),
             "20 MB".to_string(),
@@ -1483,7 +1483,7 @@ impl CutGutApp {
         changed
     }
 
-    pub(super) fn codec_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
+    fn codec_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
         let options = ["H.264", "HEVC", "AV1"];
         let mut changed = false;
         ui.vertical(|ui| {
@@ -1518,7 +1518,7 @@ impl CutGutApp {
         changed
     }
 
-    pub(super) fn engine_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
+    fn engine_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
         let options = [
             t(self.lang, "gpu_hq"),
             t(self.lang, "gpu_fast"),
@@ -1544,7 +1544,7 @@ impl CutGutApp {
         changed
     }
 
-    pub(super) fn format_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
+    fn format_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
         let labels = [
             "MP4 (universal)",
             "MKV (low overhead)",
@@ -1591,7 +1591,7 @@ impl CutGutApp {
         )
     }
 
-    pub(super) fn audio_tracks_ui(&mut self, ui: &mut egui::Ui) {
+    fn audio_tracks_ui(&mut self, ui: &mut egui::Ui) {
         let Some(video) = &self.video else { return };
         if video.info.audio_streams.len() < 2 {
             return;
@@ -1638,7 +1638,7 @@ impl CutGutApp {
         }
     }
 
-    pub(super) fn quality_card(&mut self, ui: &mut egui::Ui) {
+    fn quality_card(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
         theme::surface(ui)
             .corner_radius(0)
