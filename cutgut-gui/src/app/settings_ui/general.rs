@@ -231,7 +231,7 @@ impl CutGutApp {
                     )
                     .pick_file()
                 {
-                    if let Err(error) = self.background.set_custom_image(preset, &path) {
+                    if let Err(error) = self.background.set_custom_image(ctx, preset, &path) {
                         self.show_toast(format!("{failure} · {error}"));
                     }
                 }
@@ -240,6 +240,9 @@ impl CutGutApp {
                 if let Err(error) = self.background.reset_custom_image(preset) {
                     self.show_toast(format!("{failure} · {error}"));
                 }
+            }
+            if let Some(error) = self.background.take_custom_error() {
+                self.show_toast(format!("{failure} · {error}"));
             }
         }
 

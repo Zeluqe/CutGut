@@ -11,6 +11,7 @@ mod gallery;
 mod game_icons;
 mod i18n;
 mod icons;
+mod image_loader;
 mod keybinds;
 mod library;
 mod log;
