@@ -15,7 +15,17 @@ use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{self, BtnKind};
 
-const URL: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+/// Pinned FFmpeg build (see `FFMPEG_SHA256`): the versioned essentials
+/// archive from the GyanD/codexffmpeg mirror, instead of the rolling
+/// `ffmpeg-release-essentials.zip` on gyan.dev.
+const FFMPEG_VERSION: &str = "9.1";
+const URL: &str =
+    "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip";
+/// SHA-256 of the pinned archive (matches gyan.dev's published
+/// `ffmpeg-release-essentials.zip.sha256` for 9.1).
+const FFMPEG_SHA256: &str = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
+/// Hard ceiling for the download, via curl's `--max-filesize`.
+const MAX_DOWNLOAD_BYTES: u64 = 300 * 1024 * 1024;
 
 enum State {
     Hidden,
@@ -245,21 +255,25 @@ fn locate_ffmpeg() -> Result<(), Option<String>> {
 }
 
 fn download() -> Result<(), String> {
-    let work = std::env::temp_dir().join(format!("cutgut-ffmpeg-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|error| error.to_string())?;
-    let zip = work.join("ffmpeg.zip");
-    let archive = work.join("archive");
+    // Random temp directory: a predictable `cutgut-ffmpeg-<pid>` path would
+    // let another local process pre-plant files (or a symlink) there.
+    let work = tempfile::Builder::new()
+        .prefix("cutgut-ffmpeg-")
+        .tempdir()
+        .map_err(|error| error.to_string())?;
+    let zip = work.path().join("ffmpeg.zip");
+    let archive = work.path().join("archive");
     std::fs::create_dir_all(&archive).map_err(|error| error.to_string())?;
 
     download_file(&zip)?;
+    verify_sha256(&zip)?;
     extract(&zip, &archive)?;
     let ffmpeg = find_named(&archive, "ffmpeg.exe", 4)
         .ok_or_else(|| "The downloaded archive did not contain ffmpeg.exe.".to_owned())?;
     let ffprobe = find_named(&archive, "ffprobe.exe", 4)
         .ok_or_else(|| "The downloaded archive did not contain ffprobe.exe.".to_owned())?;
     let result = install(&ffmpeg, &ffprobe);
-    let _ = std::fs::remove_dir_all(&work);
+    drop(work);
     result
 }
 
@@ -279,34 +293,86 @@ fn ps_quote(value: &str) -> String {
     out
 }
 
-fn download_file(zip: &Path) -> Result<(), String> {
-    let curl = cutgut::ffmpeg::command("curl.exe")
-        .args(["-L", "--fail", "--silent", "--show-error", "--output"])
-        .arg(zip)
-        .arg(URL)
-        .status();
-    if curl.is_ok_and(|status| status.success()) {
-        return Ok(());
-    }
+fn parse_sha256_output(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find_map(|line| {
+        let lower = line.to_ascii_lowercase();
+        (lower.len() == 64 && lower.chars().all(|ch| ch.is_ascii_hexdigit())).then_some(lower)
+    })
+}
 
-    // Windows 10 has curl.exe, but an older image or a stripped PATH may not.
-    let script = format!(
-        "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri {} -OutFile {}",
-        ps_quote(URL),
-        ps_quote(&zip.display().to_string())
-    );
-    let powershell = cutgut::ffmpeg::command("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .status();
-    if powershell.is_ok_and(|status| status.success()) && zip.is_file() {
+fn sha256_hex(path: &Path) -> Result<String, String> {
+    let output = cutgut::ffmpeg::system32_command("certutil.exe")
+        .arg("-hashfile")
+        .arg(path)
+        .arg("SHA256")
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err("Could not verify the downloaded FFmpeg archive.".to_owned());
+    }
+    parse_sha256_output(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| "Could not read the archive checksum.".to_owned())
+}
+
+fn verify_sha256(path: &Path) -> Result<(), String> {
+    let actual = sha256_hex(path)?;
+    if actual == FFMPEG_SHA256 {
         Ok(())
     } else {
-        Err("Could not download FFmpeg. Check the connection and try again.".to_owned())
+        Err(format!(
+            "The downloaded FFmpeg archive failed its SHA-256 check (expected {FFMPEG_SHA256}, got {actual})."
+        ))
     }
 }
 
+fn download_file(zip: &Path) -> Result<(), String> {
+    let max_filesize = MAX_DOWNLOAD_BYTES.to_string();
+    let curl = cutgut::ffmpeg::curl_command()
+        .args([
+            "-L",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "600",
+        ])
+        .args(["--max-filesize", &max_filesize, "--output"])
+        .arg(zip)
+        .arg(URL)
+        .status();
+    if !curl.is_ok_and(|status| status.success()) {
+        // Windows 10 has curl.exe, but an older image or a stripped PATH may not.
+        let script = format!(
+            "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri {} -OutFile {}",
+            ps_quote(URL),
+            ps_quote(&zip.display().to_string())
+        );
+        let powershell = cutgut::ffmpeg::system32_command("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .status();
+        if !powershell.is_ok_and(|status| status.success()) || !zip.is_file() {
+            return Err("Could not download FFmpeg. Check the connection and try again.".to_owned());
+        }
+    }
+    // curl enforces the ceiling via `--max-filesize`; the PowerShell fallback
+    // cannot, so check the size it actually wrote before trusting the file.
+    if let Ok(metadata) = std::fs::metadata(zip) {
+        if metadata.len() > MAX_DOWNLOAD_BYTES {
+            let _ = std::fs::remove_file(zip);
+            return Err("The downloaded FFmpeg archive was unexpectedly large.".to_owned());
+        }
+    }
+    Ok(())
+}
+
 fn extract(zip: &Path, destination: &Path) -> Result<(), String> {
-    let tar = cutgut::ffmpeg::command("tar.exe")
+    let tar = cutgut::ffmpeg::system32_command("tar.exe")
         .args(["-xf"])
         .arg(zip)
         .arg("-C")
@@ -320,7 +386,7 @@ fn extract(zip: &Path, destination: &Path) -> Result<(), String> {
         ps_quote(&zip.display().to_string()),
         ps_quote(&destination.display().to_string())
     );
-    let powershell = cutgut::ffmpeg::command("powershell.exe")
+    let powershell = cutgut::ffmpeg::system32_command("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .status();
     if powershell.is_ok_and(|status| status.success()) {
@@ -359,5 +425,23 @@ fn install(ffmpeg: &Path, ffprobe: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err("FFmpeg was copied but could not be started.".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn certutil_output_yields_the_hash_line() {
+        let text = "SHA256 hash of C:\\tmp\\ffmpeg.zip:\r\nB9BBBB3ACECE000CBEEC994F856649354E52C773807841E78908374B24D658FD\r\nCertUtil: -hashfile command completed successfully.\r\n";
+        assert_eq!(parse_sha256_output(text).as_deref(), Some(FFMPEG_SHA256));
+        assert_eq!(parse_sha256_output("no hash here"), None);
+    }
+
+    #[test]
+    fn the_pinned_version_matches_the_url() {
+        assert!(URL.contains(&format!("/download/{FFMPEG_VERSION}/")));
+        assert!(URL.contains(&format!("ffmpeg-{FFMPEG_VERSION}-essentials_build.zip")));
     }
 }

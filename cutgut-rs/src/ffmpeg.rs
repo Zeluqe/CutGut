@@ -30,6 +30,82 @@ pub fn command(program: &str) -> Command {
     cmd
 }
 
+/// Builds a command for a tool in `%SystemRoot%\System32` (curl, tar,
+/// certutil, powershell), so a download never resolves its helper through a
+/// writable PATH entry. Falls back to the bare program name when SystemRoot
+/// is unavailable (or off Windows).
+pub fn system32_command(program: &str) -> Command {
+    #[cfg(windows)]
+    {
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            let path = PathBuf::from(root).join("System32").join(program);
+            let mut cmd = Command::new(path);
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            return cmd;
+        }
+    }
+    command(program)
+}
+
+/// The system curl, resolved from System32 on Windows (see
+/// `system32_command`). Callers add their own `--proto`/`--max-filesize`.
+pub fn curl_command() -> Command {
+    #[cfg(windows)]
+    {
+        return system32_command("curl.exe");
+    }
+    #[cfg(not(windows))]
+    {
+        command("curl")
+    }
+}
+
+/// Directories of the per-user managed FFmpeg install, best first. On
+/// Windows this is `%APPDATA%\CutGut\ffmpeg\bin`, then its parent; elsewhere
+/// the XDG data dir equivalents (`$XDG_DATA_HOME/CutGut/ffmpeg/bin` or
+/// `$HOME/.local/share/CutGut/ffmpeg/bin`).
+fn managed_binary_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            let base = PathBuf::from(appdata).join("CutGut").join("ffmpeg");
+            dirs.push(base.join("bin"));
+            dirs.push(base);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|value| !value.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local").join("share"))
+            })
+            .map(|data| data.join("CutGut").join("ffmpeg"));
+        if let Some(base) = base {
+            dirs.push(base.join("bin"));
+            dirs.push(base);
+        }
+    }
+    dirs
+}
+
+/// A helper binary sitting next to the running executable is trusted only in
+/// portable mode, i.e. when the user dropped a `portable.txt` marker beside
+/// it. A freshly downloaded CutGut.exe in a folder someone else prepared
+/// must not pick up a planted `ffmpeg.exe` from that same folder.
+fn portable_adjacent_allowed() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("portable.txt")))
+        .map(|marker| marker.is_file())
+        .unwrap_or(false)
+}
+
 fn find_binary(name: &str) -> Option<String> {
     let exe_name = if cfg!(windows) {
         format!("{name}.exe")
@@ -37,26 +113,27 @@ fn find_binary(name: &str) -> Option<String> {
         name.to_string()
     };
 
-    // A copy placed next to CutGut.exe wins over PATH: it lets users pick a
-    // lean/fast FFmpeg build (a 200 MB static build costs ~0.5 s per spawn,
-    // which is the whole seek latency).
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let candidate = dir.join(&exe_name);
-            if candidate.is_file() {
-                return Some(candidate.to_string_lossy().to_string());
-            }
+    // The managed install downloaded by the first-run setup wins over both a
+    // copy beside the executable and the PATH, so a stale or planted build
+    // cannot shadow the pinned one.
+    for directory in managed_binary_dirs() {
+        let candidate = directory.join(&exe_name);
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().to_string());
         }
     }
 
-    // A build downloaded by the first-run setup lives in the app's config
-    // directory. It is searched before PATH so a stale system copy cannot win.
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        let base = PathBuf::from(appdata).join("CutGut").join("ffmpeg");
-        for directory in [base.join("bin"), base] {
-            let candidate = directory.join(&exe_name);
-            if candidate.is_file() {
-                return Some(candidate.to_string_lossy().to_string());
+    // A copy placed next to CutGut.exe is honoured only in portable mode
+    // (see `portable_adjacent_allowed`); it lets users pick a lean/fast
+    // FFmpeg build (a 200 MB static build costs ~0.5 s per spawn, which is
+    // the whole seek latency).
+    if portable_adjacent_allowed() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                let candidate = dir.join(&exe_name);
+                if candidate.is_file() {
+                    return Some(candidate.to_string_lossy().to_string());
+                }
             }
         }
     }
