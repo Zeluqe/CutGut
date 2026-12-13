@@ -67,19 +67,33 @@ wchodzi do edytora od razu.
 
 - Windows 10 lub 11 (aplikacja używa `waveOut`, OLE drag-out i `%APPDATA%`).
 - [FFmpeg](https://ffmpeg.org/) z `ffmpeg.exe` i `ffprobe.exe` w `PATH` albo obok
-  `CutGut.exe`. FFmpeg nie jest dołączony do builda.
+  `CutGut.exe`. FFmpeg nie jest dołączony do builda; okno przy pierwszym uruchomieniu może
+  pobrać go do `%APPDATA%\CutGut\ffmpeg\bin`.
 - Do kodowania sprzętowego: aktualny sterownik NVIDIA lub AMD. AV1 sprzętowo wymaga karty
   RTX 40-series / RDNA 3 lub nowszej; starsze GPU przechodzą na CPU.
 
 ## Uruchomienie
 
-Nie ma instalatora. Wydanie zawiera `CutGut.exe` dla aplikacji oraz `cutgut-cli.zip` z CLI
-(`cutgut.exe`). Pobierz
+Wydanie zawiera `CutGut-Setup-<wersja>.exe`, przenośny `CutGut.exe` oraz `cutgut-cli.zip`
+z CLI (`cutgut.exe`). Pobierz
 [najnowsze wydanie](https://github.com/Zeluqe/CutGut/releases/latest) albo zbuduj całość
 ze źródeł (poniżej).
 
-1. Wrzuć `ffmpeg.exe` i `ffprobe.exe` do `PATH` albo obok `CutGut.exe`.
-2. Uruchom `CutGut.exe`.
+Instalator działa dla bieżącego użytkownika i nie wymaga uprawnień administratora. Instaluje
+się w `%LOCALAPPDATA%\CutGut`, dodaje skrót w menu Start, opcjonalnie na pulpicie, oraz
+deinstalator. Przenośny exe działa bez skrótu i deinstalatora.
+
+1. Uruchom instalator albo połóż przenośny `CutGut.exe` w dowolnym folderze.
+2. Wrzuć `ffmpeg.exe` i `ffprobe.exe` do `PATH`, obok `CutGut.exe`, albo zaakceptuj pobranie
+   zaproponowane przy pierwszym uruchomieniu.
+
+Aplikacja sprawdza wydania GitHub przy starcie. Gdy jest nowsza wersja, **Pobierz i uruchom
+ponownie** pobiera wydanie i zastępuje bieżący build. Instalator startuje cicho i zostawia
+plik w tym samym folderze, a skrót w menu Start nadal wskazuje na nową wersję. Jeśli wydanie ma
+tylko przenośny `CutGut.exe`, jest on podstawiany pod uruchomiony plik (poprzedni zostaje jako
+`CutGut.exe.old`) i aplikacja startuje ponownie — dzięki temu skrót w menu Start zawsze otwiera
+najnowszy build. Gdy podmiana jest niemożliwa (np. brak praw do folderu albo przerwane
+pobieranie), okno pokazuje pobrany plik i błąd, więc można dokończyć ręcznie.
 
 Ustawienia i logi są w `%APPDATA%\CutGut`. Logi trafiają do `%APPDATA%\CutGut\logs`, a po
 nieudanym eksporcie okno błędu ma przycisk otwierający ten folder.
@@ -143,7 +157,9 @@ Pełny opis, razem z pomiarami VMAF dla AV1/HEVC/H.264 i uzasadnieniem 4% zapasu
 
 - Tylko Windows. Przeniesienie na Linuksa lub macOS wymaga wymiany kodu audio i
   przeciągania plików.
-- Brak instalatora i auto-update'u. Aktualizacja to podmiana pliku exe.
+- Aktualizacje idą przez instalator. Nie jest on podpisany, więc Windows SmartScreen może
+  zapytać o potwierdzenie przy pierwszym uruchomieniu; aplikacja nie podmienia własnego exe
+  bez tego kroku.
 - Pliki exe nie są podpisane, więc Windows SmartScreen zapyta o potwierdzenie przy pierwszym
   uruchomieniu.
 - Interfejs i dokumentacja są po angielsku i polsku; domyślnie włącza się angielski.

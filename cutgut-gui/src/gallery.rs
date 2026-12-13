@@ -13,17 +13,19 @@ use std::time::Instant;
 use chrono::TimeZone;
 use cutgut::ffmpeg;
 use cutgut::media::{self, Clip};
-use cutgut::plan::VideoInfo;
+use cutgut::plan::{AudioStreamInfo, VideoInfo};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, RichText, Sense,
     Stroke, TextureHandle, Vec2,
 };
 
 use crate::game_icons::{self, GameIcons};
+use crate::keybinds::{Action, Keybinds};
 use crate::i18n::{t, Lang};
 use crate::icons::{self, Icon};
 use crate::library::Library;
-use crate::player::{self, PlaybackRate, Player, PreviewSize};
+use crate::player::{self, PlaybackRate, Player, PreviewSize, TrackMix};
+use crate::scrub::ScrubCache;
 use crate::still_preview::StillPreview;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, BtnKind, Volume};
@@ -252,6 +254,17 @@ const ZOOM_TIME: f32 = 0.26;
 const ZOOM_BACK_TIME: f32 = 0.34;
 
 /// A thumbnail morphing between a gallery card and the preview picture.
+/// What the "Assign to game" dialog is working on. The clip paths are captured
+/// when the menu opens, so marking another card while the dialog is up cannot
+/// change the selection underneath it.
+#[derive(Clone)]
+struct AssignGame {
+    paths: Vec<PathBuf>,
+    name: String,
+    icon: Option<PathBuf>,
+    clear_icon: bool,
+}
+
 struct ZoomAnim {
     /// Where the thumbnail starts (the card image) and where it goes.
     from: Rect,
@@ -267,10 +280,10 @@ struct ZoomAnim {
 }
 
 pub struct Gallery {
-    pub dir: String,
-    /// Every scanned folder; `dir` mirrors the first one.
+    /// Recording folders, with the primary folder first.
     dirs: Vec<String>,
     output_dir: PathBuf,
+    show_output: bool,
     output_paths: HashSet<PathBuf>,
     groups: Groups,
     game_icons: GameIcons,
@@ -318,11 +331,17 @@ pub struct Gallery {
     scan_cancel: Arc<AtomicBool>,
     ctx: egui::Context,
     open_on_scan: bool,
+    assign_on_scan: bool,
     play_on_probe: bool,
     rename: Option<(String, String)>,
     /// Clips waiting for the delete confirmation.
     delete: Option<Vec<String>>,
+    /// The game/category assignment dialog. `None` when it is closed.
+    assign: Option<AssignGame>,
     edit_request: Option<String>,
+    /// Position (seconds) the preview was on when "Edit in CutGut" was clicked,
+    /// so the editor opens on the same frame.
+    edit_position: f64,
     /// Clip to keep highlighted (e.g. just exported) until it is opened.
     highlight: Option<PathBuf>,
     /// Scroll position (content y) of the highlighted card, once located.
@@ -336,9 +355,21 @@ pub struct Gallery {
     /// Where a Shift+click range starts.
     mark_anchor: Option<PathBuf>,
     player: Player,
+    /// The shortcuts from settings, so a remap also drives the preview.
+    keybinds: Keybinds,
     preview_tex: Option<TextureHandle>,
     playing: bool,
     playback_rate: PlaybackRate,
+    /// Which of the opened clip's audio tracks the preview plays, by
+    /// `audio_streams` order. `None` = every track (the preview mixes
+    /// them); reset for each opened clip.
+    preview_tracks: Option<Vec<bool>>,
+    /// Per-track preview gains in percent (100 = recorded level),
+    /// parallel to `preview_tracks`; reset for each opened clip.
+    preview_track_gains: Option<Vec<f32>>,
+    /// Result of a quick audio merge running on its own thread.
+    audio_merge_rx: Option<Receiver<Result<PathBuf, String>>>,
+    audio_merging: bool,
     preview_press: widgets::PreviewPress,
     /// Speed badge that slides in from the top of the picture while it is held
     /// down (or right after the speed was picked from the menu).
@@ -363,13 +394,39 @@ pub struct Gallery {
     flash: Option<(bool, Instant)>,
     probe: Option<Receiver<Result<VideoInfo, String>>>,
     still: StillPreview,
+    /// Frames of the open clip, decoded once in parallel chunks: scrubbing the
+    /// seek bar reads them from memory instead of starting a decoder per request.
+    scrub: ScrubCache,
+    /// Which cached frame is on screen, so a drag uploads only when it changes.
+    preview_cached: Option<usize>,
+    /// Last still request, so a drag does not spawn a decoder per pixel.
+    last_frame_request: Option<(Instant, f64)>,
     backdrop_rx: Option<Receiver<Option<egui::ColorImage>>>,
     /// Time the preview modal appeared, used for the smooth zoom-in animation.
     modal_opened_at: Option<f64>,
     /// The preview asked for a fullscreen window, so closing it gives the frame back.
     preview_fullscreen: bool,
-    /// Middle-button panning of the grid: pointer y and offset when it started.
+    /// Browser-style middle-click autoscroll of the grid: the anchor point
+    /// the user middle-clicked and the scroll offset to continue from.
+    /// The farther the pointer strays from the anchor, the faster it scrolls.
+    /// A single quick click latches it on; pressing any mouse button
+    /// while it runs stops it dead in place.
+    autoscroll: Option<(Pos2, f32)>,
+    /// Middle-button hold-to-pan of the grid (plain 1:1 drag): pointer y
+    /// and scroll offset when the press started.
     pan: Option<(f32, f32)>,
+    /// Glide velocity (pointer convention, px/s) after a pan flick
+    /// release; decays with friction until it rests.
+    pan_glide: Option<f32>,
+    /// A middle press in flight: where and when it started, the grid
+    /// offset then, and whether autoscroll was running (a click then
+    /// only stops it instead of restarting it).
+    middle_press: Option<(Pos2, f64, f32, bool)>,
+    /// Game chip being dragged to reorder the category row: its name, the
+    /// grab offset (pointer minus chip center) and the chip size.
+    chip_drag: Option<(String, Vec2, Vec2)>,
+    /// Previous frame's game chip rects, for drop-target maths.
+    chip_rects: Vec<(String, Rect)>,
     /// Last known vertical scroll offset of the grid.
     grid_offset: f32,
     /// When the last clip change happened and which way it came from (-1 / +1),
@@ -385,8 +442,61 @@ pub struct Gallery {
     volume_change: Option<f32>,
 }
 
+/// The recorder's system safety track carries this exact title. It is
+/// the full output mix — every app's sound summed — so matching on the
+/// title is what lets the preview/export defaults avoid doubling:
+/// that mix is already inside every per-app track.
+pub(crate) fn is_system_mix_stream(stream: &AudioStreamInfo) -> bool {
+    stream.title.trim().eq_ignore_ascii_case("System output")
+}
+
+/// Microphone tracks ("Microphone", or a device label like
+/// "Mic (MCHOSE V9 PRO)") never overlap the system mix, so they do
+/// not count as app tracks for the doubling rule.
+fn is_microphone_stream(stream: &AudioStreamInfo) -> bool {
+    let title = stream.title.trim().to_ascii_lowercase();
+    title == "microphone" || title.starts_with("mic (") || title.starts_with("mic:")
+}
+
+/// A stream with its own sound source that the system mix also
+/// contains (per-app process-loopback tracks, Discord, games).
+fn is_app_stream(stream: &AudioStreamInfo) -> bool {
+    !is_system_mix_stream(stream) && !is_microphone_stream(stream)
+}
+
+/// Default ticked tracks for a freshly opened clip: everything on,
+/// except the system safety mix when the clip also has per-app
+/// tracks — those already carry the same sound, so mixing the safety
+/// track in would play every app twice. System-only clips (system +
+/// microphone) keep the mix ticked: it is their only app sound.
+pub(crate) fn default_track_selection(streams: &[AudioStreamInfo]) -> Vec<bool> {
+    let has_app = streams.iter().any(is_app_stream);
+    streams
+        .iter()
+        .map(|stream| !(has_app && is_system_mix_stream(stream)))
+        .collect()
+}
+
+/// True when `selection` mixes the system safety track together with
+/// at least one app track — the combination that doubles app sounds
+/// in the preview mix (and in a merged sibling).
+pub(crate) fn selection_doubles_system(streams: &[AudioStreamInfo], selection: &[bool]) -> bool {
+    if selection.len() != streams.len() {
+        return false;
+    }
+    let system_on = streams
+        .iter()
+        .zip(selection)
+        .any(|(stream, on)| *on && is_system_mix_stream(stream));
+    let app_on = streams
+        .iter()
+        .zip(selection)
+        .any(|(stream, on)| *on && is_app_stream(stream));
+    system_on && app_on
+}
+
 impl Gallery {
-    pub fn new(dir: String, ctx: egui::Context) -> Self {
+    pub fn new(dirs: Vec<String>, ctx: egui::Context) -> Self {
         let thumb_cache_dir = media::get_temp_dir().join("gallery_cache");
         let (thumb_requests, thumb_results) = thumbnail_workers(&thumb_cache_dir, &ctx);
         let (duration_requests, duration_results) = duration_workers(&ctx);
@@ -395,13 +505,16 @@ impl Gallery {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        let library = Library::load();
+        let mut game_icons = GameIcons::new(&ctx);
+        game_icons.load_custom(&ctx, &library.game_icons);
         Self {
-            dirs: vec![dir.clone()],
-            dir,
+            dirs,
             output_dir: PathBuf::new(),
+            show_output: true,
             output_paths: Default::default(),
             groups: Vec::new(),
-            game_icons: GameIcons::new(&ctx),
+            game_icons,
             filter: Filter::All,
             filter_before_group: Filter::All,
             sort_by: SortBy::Date,
@@ -409,7 +522,7 @@ impl Gallery {
             card_size: CardSize::default(),
             descending: true,
             sort_dirty: true,
-            library: Library::load(),
+            library,
             imported: Vec::new(),
             notice: None,
             backdrop: None,
@@ -439,10 +552,13 @@ impl Gallery {
             scan_cancel: Arc::new(AtomicBool::new(false)),
             ctx: ctx.clone(),
             open_on_scan: false,
+            assign_on_scan: false,
             play_on_probe: false,
             rename: None,
             delete: None,
+            assign: None,
             edit_request: None,
+            edit_position: 0.0,
             highlight: None,
             highlight_y: None,
             highlight_scroll: false,
@@ -451,9 +567,14 @@ impl Gallery {
             marked: Vec::new(),
             mark_anchor: None,
             player: Player::new(ctx.clone()),
+            keybinds: Keybinds::default(),
             preview_tex: None,
             playing: false,
             playback_rate: PlaybackRate::default(),
+            preview_tracks: None,
+            preview_track_gains: None,
+            audio_merge_rx: None,
+            audio_merging: false,
             preview_press: widgets::PreviewPress::default(),
             rate_osd: None,
             rate_osd_held: false,
@@ -467,10 +588,18 @@ impl Gallery {
             flash: None,
             probe: None,
             still: StillPreview::new(ctx),
+            scrub: ScrubCache::default(),
+            preview_cached: None,
+            last_frame_request: None,
             backdrop_rx: None,
             modal_opened_at: None,
             preview_fullscreen: false,
+            autoscroll: None,
             pan: None,
+            pan_glide: None,
+            middle_press: None,
+            chip_drag: None,
+            chip_rects: Vec::new(),
             grid_offset: 0.0,
             slide_at: None,
             slide_dir: 1.0,
@@ -492,33 +621,27 @@ impl Gallery {
         self.volume_change.take()
     }
 
-    pub fn set_dir(&mut self, dir: String) {
-        self.set_dirs(vec![dir]);
-    }
-
     /// Every folder the gallery scans; the first one is the primary folder.
     pub fn set_dirs(&mut self, dirs: Vec<String>) {
         let changed = self.dirs != dirs;
         self.dirs = dirs;
-        self.dir = self
-            .dirs
-            .first()
-            .cloned()
-            .unwrap_or_else(|| media::default_gallery_dir().to_string_lossy().into_owned());
         if changed || (!self.scanned && self.scan.is_none()) {
             self.reset_scroll = true;
             self.reload();
         }
     }
 
-    pub fn set_output_dir(&mut self, dir: &str) {
-        let dir = if dir.is_empty() {
-            media::get_default_output_dir()
-        } else {
-            PathBuf::from(dir)
-        };
-        if self.output_dir != dir {
+    pub fn set_output_dir(&mut self, dir: &str, show_output: bool) {
+        let dir = PathBuf::from(dir);
+        if self.output_dir != dir || self.show_output != show_output {
             self.output_dir = dir;
+            self.show_output = show_output;
+            if !show_output && self.filter == Filter::Output {
+                self.filter = Filter::All;
+            }
+            if !show_output && self.filter_before_group == Filter::Output {
+                self.filter_before_group = Filter::All;
+            }
             if self.scanned || self.scan.is_some() {
                 self.reload();
             }
@@ -537,11 +660,10 @@ impl Gallery {
         {
             return (clip.group != OUTPUT_GROUP).then(|| clip.group.clone());
         }
-        if let Some(folder) = path
-            .strip_prefix(&self.dir)
-            .ok()
-            .and_then(Path::parent)
-            .and_then(|relative| relative.iter().next())
+        if let Some(folder) = self
+            .dirs
+            .iter()
+            .find_map(|root| path.strip_prefix(root).ok()?.parent()?.iter().next())
         {
             return Some(game_icons::game_name(&folder.to_string_lossy()).to_owned());
         }
@@ -552,11 +674,13 @@ impl Gallery {
     pub fn export_finished(&mut self, path: PathBuf, game: Option<String>, lang: Lang) {
         // Keep the fresh export highlighted until the user opens it, and make
         // sure the current filter/search cannot hide it.
-        self.highlight = Some(path.clone());
-        self.highlight_y = None;
-        self.highlight_scroll = true;
-        self.filter = Filter::All;
-        self.search.clear();
+        if self.show_output {
+            self.highlight = Some(path.clone());
+            self.highlight_y = None;
+            self.highlight_scroll = true;
+            self.filter = Filter::All;
+            self.search.clear();
+        }
         if let Some(game) = game {
             let mut library = self.library.clone();
             library.export_games.insert(path, game);
@@ -565,6 +689,19 @@ impl Gallery {
             }
         }
         self.start_scan();
+    }
+
+    /// Test/screenshot helper: open the assignment dialog for the first clip
+    /// once the scan lands. Not shown in the UI.
+    pub fn set_assign_on_scan(&mut self) {
+        self.assign_on_scan = true;
+    }
+
+    fn assign_first(&mut self) {
+        let clip = self.all_clips().next().cloned();
+        if let Some(clip) = clip {
+            self.open_assign(&clip);
+        }
     }
 
     pub fn open_first(&mut self) {
@@ -591,8 +728,11 @@ impl Gallery {
         }
     }
 
-    pub fn take_edit(&mut self) -> Option<String> {
-        self.edit_request.take()
+    /// The path the user asked to edit, plus the preview position (seconds) it
+    /// was on, so the editor opens on the same frame.
+    pub fn take_edit(&mut self) -> Option<(String, f64)> {
+        let path = self.edit_request.take()?;
+        Some((path, std::mem::take(&mut self.edit_position)))
     }
 
     pub fn take_notice(&mut self) -> Option<String> {
@@ -724,7 +864,10 @@ impl Gallery {
     }
 
     pub fn has_modal(&self) -> bool {
-        self.selected.is_some() || self.rename.is_some() || self.delete.is_some()
+        self.selected.is_some()
+            || self.rename.is_some()
+            || self.delete.is_some()
+            || self.assign.is_some()
     }
 
     pub fn stop_all(&mut self) {
@@ -777,6 +920,9 @@ impl Gallery {
         self.rate_osd_held = false;
         self.probe = None;
         self.still.clear();
+        self.scrub.clear();
+        self.preview_cached = None;
+        self.last_frame_request = None;
         self.backdrop_rx = None;
         self.modal_opened_at = None;
         self.slide_at = None;
@@ -917,18 +1063,161 @@ impl Gallery {
         self.position
     }
 
+    /// Tracks (with gains) the preview should mix for the opened clip:
+    /// `None` for single-track files (the player's default pick),
+    /// otherwise the checked tracks at their slider gains — possibly
+    /// empty, which silences the preview.
+    fn preview_track_ordinals(&self) -> Option<TrackMix> {
+        let info = self.selected_info.as_ref()?;
+        if info.audio_streams.len() < 2 {
+            return None;
+        }
+        let selection = self.preview_tracks.as_ref()?;
+        let gains = self.preview_track_gains.as_ref();
+        Some(
+            info.audio_streams
+                .iter()
+                .zip(selection.iter())
+                .enumerate()
+                .filter(|(_, (_, on))| **on)
+                .map(|(index, (stream, _))| {
+                    (
+                        stream.ordinal,
+                        gains.and_then(|g| g.get(index)).copied().unwrap_or(100.0),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// The checked tracks with their gains, as a merge selection.
+    fn preview_merge_tracks(&self) -> Vec<cutgut::clipcap::MergeTrack> {
+        let Some(info) = self.selected_info.as_ref() else {
+            return Vec::new();
+        };
+        let Some(selection) = self.preview_tracks.as_ref() else {
+            return Vec::new();
+        };
+        let gains = self.preview_track_gains.as_ref();
+        info.audio_streams
+            .iter()
+            .zip(selection.iter())
+            .enumerate()
+            .filter(|(_, (_, on))| **on)
+            .map(|(index, (stream, _))| cutgut::clipcap::MergeTrack {
+                ordinal: stream.ordinal,
+                gain_percent: gains.and_then(|g| g.get(index)).copied().unwrap_or(100.0),
+            })
+            .collect()
+    }
+
+    /// Starts the quick merge on a side thread: the chosen tracks (at
+    /// their preview gains) are summed into a single AAC track inside a
+    /// copy of the clip, video untouched. The original is never modified;
+    /// `poll_audio_merge` opens the merged sibling when it lands.
+    fn start_audio_merge(&mut self) {
+        if self.audio_merging {
+            return;
+        }
+        let Some(clip) = self.selected.clone() else {
+            return;
+        };
+        let tracks = self.preview_merge_tracks();
+        let output = cutgut::clipcap::merged_output_path(&clip.path);
+        let Some(args) = cutgut::clipcap::merge_audio_args(&clip.path, &output, &tracks) else {
+            return;
+        };
+        self.audio_merging = true;
+        let (tx, rx) = mpsc::channel();
+        self.audio_merge_rx = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = match ffmpeg::command(&ffmpeg::ffmpeg_path()).args(&args).output() {
+                Ok(merge) if merge.status.success() => match std::fs::metadata(&output) {
+                    Ok(meta) if meta.len() > 0 => Ok(output.clone()),
+                    _ => Err("merged file was not created".to_string()),
+                },
+                Ok(merge) => {
+                    let stderr = String::from_utf8_lossy(&merge.stderr);
+                    let tail: Vec<&str> = stderr.lines().filter(|line| !line.trim().is_empty()).collect();
+                    Err(tail.last().copied().unwrap_or("ffmpeg failed").trim().to_string())
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_audio_merge(&mut self, lang: Lang) {
+        let Some(rx) = self.audio_merge_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                self.audio_merge_rx = None;
+                self.audio_merging = false;
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                self.notice = Some(format!("{}: {name}", t(lang, "preview_merged_saved")));
+                self.highlight = Some(path.clone());
+                self.highlight_scroll = true;
+                let (size, mtime) = std::fs::metadata(&path)
+                    .map(|meta| {
+                        (
+                            meta.len(),
+                            meta.modified()
+                                .ok()
+                                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|dur| dur.as_secs())
+                                .unwrap_or(0),
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                let merged = Clip {
+                    path,
+                    group: self
+                        .selected
+                        .as_ref()
+                        .map(|clip| clip.group.clone())
+                        .unwrap_or_default(),
+                    size,
+                    mtime,
+                };
+                // Hear the result at once; the scan below folds the new
+                // file into the grid behind the modal.
+                self.open_clip(&merged);
+                self.start_scan();
+            }
+            Ok(Err(error)) => {
+                self.audio_merge_rx = None;
+                self.audio_merging = false;
+                self.notice = Some(format!("{}: {error}", t(lang, "preview_merge_failed")));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.audio_merge_rx = None;
+                self.audio_merging = false;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
     fn start_playback(&mut self, from: f64) {
         let (Some(clip), Some(info)) = (&self.selected, &self.selected_info) else {
             return;
         };
         self.still.clear();
         self.player.set_volume(self.volume.percent());
+        let tracks = self.preview_track_ordinals();
         if media::is_gallery_audio(&clip.path) {
             self.player.start_audio(
                 &clip.path.to_string_lossy(),
                 from,
                 self.duration,
                 self.playback_rate,
+                tracks,
             );
         } else {
             self.player.start(
@@ -937,13 +1226,14 @@ impl Gallery {
                 from,
                 self.duration,
                 self.playback_rate,
+                tracks,
             );
         }
         self.position = from;
         self.playing = true;
     }
 
-    fn request_frame(&mut self) {
+    fn request_frame(&mut self, immediate: bool) {
         let (Some(clip), Some(info)) = (&self.selected, &self.selected_info) else {
             return;
         };
@@ -951,9 +1241,42 @@ impl Gallery {
             return;
         }
         let last_frame = (info.duration - 1.0 / info.fps.max(1.0)).max(0.0);
+        let time = self.position.min(last_frame).max(0.0);
+
+        // The cached frame is what makes a drag feel instant: it is already
+        // decoded, so the picture follows the seek bar at screen rate. Only the
+        // moment the user actually stops on is worth a fresh decoder, and even
+        // then the cached frame stays up until the sharp one arrives.
+        if let Some((index, image)) = self.scrub.frame_at(time) {
+            if self.preview_cached != Some(index) {
+                player::upload(
+                    &self.ctx,
+                    &mut self.preview_tex,
+                    "gallery_preview",
+                    (*image).clone(),
+                );
+                self.preview_cached = Some(index);
+            }
+            if !immediate {
+                return;
+            }
+        }
+
+        let debounce = if immediate {
+            std::time::Duration::ZERO
+        } else {
+            std::time::Duration::from_millis(120)
+        };
+        if let Some((when, previous)) = self.last_frame_request {
+            if (previous - time).abs() < 0.005 || when.elapsed() < debounce {
+                return;
+            }
+        }
+        self.last_frame_request = Some((Instant::now(), time));
+        self.preview_cached = None;
         self.still.request(
             &clip.path.to_string_lossy(),
-            self.position.min(last_frame),
+            time,
             PreviewSize::still(info),
         );
     }
@@ -964,11 +1287,20 @@ impl Gallery {
             Ok(Ok(info)) => {
                 self.probe = None;
                 self.duration = info.duration.max(0.01);
-                self.selected_info = Some(info);
+                self.selected_info = Some(info.clone());
+                // The clip is decoded once into the same scrub cache the editor
+                // uses, so dragging the seek bar follows the mouse frame by
+                // frame instead of waiting for a decoder per request.
+                if let Some(clip) = &self.selected {
+                    if !media::is_gallery_audio(&clip.path) {
+                        let path = clip.path.to_string_lossy().into_owned();
+                        self.scrub.open(&self.ctx, &path, &info);
+                    }
+                }
                 if std::mem::take(&mut self.play_on_probe) {
                     self.toggle_play();
                 } else {
-                    self.request_frame();
+                    self.request_frame(true);
                 }
             }
             Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
@@ -993,7 +1325,11 @@ impl Gallery {
         self.scan_cancel = Arc::new(AtomicBool::new(false));
         let cancel = Arc::clone(&self.scan_cancel);
         let roots: Vec<PathBuf> = self.dirs.iter().map(PathBuf::from).collect();
-        let output_dir = self.output_dir.clone();
+        let output_dir = if self.show_output {
+            self.output_dir.clone()
+        } else {
+            PathBuf::new()
+        };
         let export_games = self.library.export_games.clone();
         let cache_dir = self.thumb_cache_dir.clone();
         let ctx = self.ctx.clone();
@@ -1035,7 +1371,8 @@ impl Gallery {
             self.scan = None;
         }
         let (groups, output_paths) = update.result;
-        self.groups = groups;
+        self.groups = apply_game_overrides(groups, &self.library.game_overrides);
+        apply_category_order(&mut self.groups, &self.library.category_order);
         self.sort_dirty = true;
         self.output_paths = output_paths;
         self.game_icons.request_steam(
@@ -1063,7 +1400,15 @@ impl Gallery {
             .collect();
         self.imported
             .sort_by_key(|clip| std::cmp::Reverse(clip.mtime));
+        for clip in &mut self.imported {
+            if let Some(game) = self.library.game_overrides.get(&clip.path) {
+                clip.group = game.clone();
+            }
+        }
         self.scanned = true;
+        if update.finished && std::mem::take(&mut self.assign_on_scan) {
+            self.assign_first();
+        }
         if update.finished && std::mem::take(&mut self.open_on_scan) {
             // `open_first`/`open_clip` start playback on their own now.
             self.open_first();
@@ -1223,6 +1568,7 @@ impl Gallery {
         if self.playing {
             if let Some(frame) = self.player.poll() {
                 self.position = frame.time;
+                self.preview_cached = None;
                 player::upload(ctx, &mut self.preview_tex, "gallery_preview", frame.image);
             }
             if let Some(position) = self.player.position() {
@@ -1236,6 +1582,7 @@ impl Gallery {
             }
         }
         if let Some(image) = self.still.poll() {
+            self.preview_cached = None;
             player::upload(ctx, &mut self.preview_tex, "gallery_preview", image);
         }
         if let Some(rx) = &self.backdrop_rx {
@@ -1280,6 +1627,7 @@ impl Gallery {
         self.poll_durations(ctx);
         self.poll_probe(lang);
         self.poll_player(ctx);
+        self.poll_audio_merge(lang);
         let palette = Palette::get(ui);
         let total = self.all_clips().count();
         let favorites = self
@@ -1292,6 +1640,12 @@ impl Gallery {
             .inner_margin(egui::Margin::symmetric(4, 0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
+                    let in_recordings = self.filter != Filter::Output && !self.dirs.is_empty();
+                    let folder = if self.show_output && !in_recordings {
+                        Some(self.output_dir.to_string_lossy().into_owned())
+                    } else {
+                        self.dirs.first().cloned()
+                    };
                     // The search field grows with the query; the folder path gives
                     // up the space it needs instead of being pushed out.
                     let search_width =
@@ -1307,23 +1661,26 @@ impl Gallery {
                         |ui| {
                             // Secondary folders are folded into a "+N" badge so the
                             // primary path keeps the whole row.
+                            let path = folder.as_deref().unwrap_or(t(lang, "no_gallery_folders"));
                             let extra = self.dirs.len().saturating_sub(1);
-                            let shown = if extra > 0 {
-                                format!("{}  +{extra}", self.dir)
+                            let shown = if in_recordings && extra > 0 {
+                                format!("{path}  +{extra}")
                             } else {
-                                self.dir.clone()
+                                path.to_owned()
                             };
-                            let folders = self.dirs.join(
-                                "
-",
-                            );
-                            ui.add(
+                            let label = ui.add(
                                 egui::Label::new(
                                     RichText::new(shown).size(11.0).color(palette.muted),
                                 )
                                 .truncate(),
-                            )
-                            .on_hover_text(folders);
+                            );
+                            if folder.is_some() {
+                                label.on_hover_text(if in_recordings {
+                                    self.dirs.join("\n")
+                                } else {
+                                    path.to_owned()
+                                });
+                            }
                         },
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1337,19 +1694,17 @@ impl Gallery {
                         {
                             self.reload();
                         }
-                        if widgets::icon_square(
-                            ui,
-                            Icon::Folder,
-                            t(lang, "open_folder"),
-                            widgets::TOOLBAR_HEIGHT,
-                        )
-                        .clicked()
-                        {
-                            if self.filter == Filter::Output {
-                                open_folder(&self.output_dir.to_string_lossy());
-                            } else {
-                                open_folder(&self.dir);
-                            }
+                        let open = ui.add_enabled_ui(folder.is_some(), |ui| {
+                            widgets::icon_square(
+                                ui,
+                                Icon::Folder,
+                                t(lang, "open_folder"),
+                                widgets::TOOLBAR_HEIGHT,
+                            )
+                            .clicked()
+                        });
+                        if let Some(path) = folder.filter(|_| open.inner) {
+                            open_folder(&path);
                         }
                         widgets::icon_toggle(
                             ui,
@@ -1398,25 +1753,89 @@ impl Gallery {
             ..egui::style::ScrollStyle::solid()
         };
         let grid_rect = ui.available_rect_before_wrap();
-        // Middle-button drag pans the grid, exactly like dragging empty space.
+        // The middle button has three jobs, told apart by how it is used:
+        // - a single quick click (press + release, barely moved) latches
+        //   the browser-style autoscroll on at the click point — the
+        //   farther the pointer then strays, the faster the grid scrolls;
+        // - holding and dragging pans the grid 1:1, exactly like before
+        //   autoscroll existed, and letting go after a hold starts nothing;
+        // - any button press while autoscroll runs stops it in place.
+        // Everything reads raw pointer events, so it all works over
+        // thumbnails too, not just on empty space.
         let middle = ctx.input(|input| {
             (
-                input.pointer.middle_down(),
                 input.pointer.button_pressed(egui::PointerButton::Middle),
+                input.pointer.button_released(egui::PointerButton::Middle),
+                input.pointer.middle_down(),
+                input.pointer.primary_pressed()
+                    || input.pointer.secondary_pressed()
+                    || input.pointer.button_pressed(egui::PointerButton::Extra1)
+                    || input.pointer.button_pressed(egui::PointerButton::Extra2),
                 input.pointer.interact_pos(),
+                input.time,
+                input.raw_scroll_delta.y,
+                input.key_pressed(egui::Key::Escape),
             )
         });
-        if self.has_modal() || scroll_locked {
+        const CLICK_MAX_MOVE: f32 = 6.0;
+        const CLICK_MAX_TIME: f64 = 0.35;
+        if self.has_modal() || scroll_locked || self.reset_scroll {
+            self.autoscroll = None;
             self.pan = None;
-        } else if middle.1 {
-            if let Some(pos) = middle.2.filter(|pos| grid_rect.contains(*pos)) {
-                self.pan = Some((pos.y, self.grid_offset));
+            self.pan_glide = None;
+            self.middle_press = None;
+        } else {
+            if middle.3 {
+                self.autoscroll = None;
+                self.pan_glide = None;
             }
-        } else if !middle.0 {
-            self.pan = None;
+            if middle.0 {
+                if let Some(pos) = middle.4.filter(|pos| grid_rect.contains(*pos)) {
+                    let was_on = self.autoscroll.is_some();
+                    self.autoscroll = None;
+                    self.middle_press = Some((pos, middle.5, self.grid_offset, was_on));
+                    self.pan = Some((pos.y, self.grid_offset));
+                    self.pan_glide = None;
+                } else {
+                    self.middle_press = None;
+                }
+            }
+            if middle.1 {
+                let released_inside =
+                    middle.4.is_some_and(|pos| grid_rect.contains(pos));
+                if let Some((press_pos, pressed_at, _, was_on)) = self.middle_press.take() {
+                    let click = released_inside
+                        && !was_on
+                        && middle.5 - pressed_at <= CLICK_MAX_TIME
+                        && middle
+                            .4
+                            .is_some_and(|pos| (pos - press_pos).length() <= CLICK_MAX_MOVE);
+                    if click {
+                        self.autoscroll = Some((press_pos, self.grid_offset));
+                    }
+                }
+                // A flick release keeps gliding — over thumbnails too,
+                // where egui's own drag scrolling never engages.
+                if self.pan.is_some() && self.autoscroll.is_none() {
+                    let vel = ctx.input(|input| input.pointer.velocity().y);
+                    if vel.abs() > 20.0 {
+                        self.pan_glide = Some(vel);
+                    }
+                }
+                self.pan = None;
+            } else if !middle.2 {
+                self.pan = None;
+                self.middle_press = None;
+            }
+        }
+        if middle.6 != 0.0 || middle.7 {
+            self.autoscroll = None;
+            self.pan_glide = None;
         }
         if self.pan.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if self.autoscroll.is_some() {
+            ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("gallery_grid_scroll")
@@ -1425,13 +1844,80 @@ impl Gallery {
             } else {
                 egui::scroll_area::ScrollSource::ALL
             })
+            // egui's native drag-to-scroll only engages on the empty
+            // background (cards win the drag over thumbnails), which made
+            // panning feel different there; our own pan + glide below
+            // behaves the same everywhere.
+            .drag_to_scroll(false)
             .auto_shrink([false, false]);
         if self.reset_scroll {
             scroll = scroll.vertical_scroll_offset(0.0);
         }
-        if let (Some((start_y, start_offset)), Some(pos)) = (self.pan, middle.2) {
+        if let (Some((start_y, start_offset)), Some(pos)) = (self.pan, middle.4) {
+            // Holding the middle button drags the grid along, 1:1.
             scroll = scroll.vertical_scroll_offset((start_offset - (pos.y - start_y)).max(0.0));
             ctx.request_repaint();
+        } else if let (Some((anchor, offset)), Some(pos)) = (self.autoscroll, middle.4) {
+            // Speed grows with the distance from the anchor, like in
+            // browsers; right at the anchor the grid rests.
+            let dy = pos.y - anchor.y;
+            let dead_zone = 8.0;
+            let velocity = if dy.abs() <= dead_zone {
+                0.0
+            } else {
+                ((dy.abs() - dead_zone) * 11.0 * dy.signum()).clamp(-6000.0, 6000.0)
+            };
+            let dt = ctx.input(|input| input.stable_dt).clamp(0.0, 0.05);
+            let offset = (offset + velocity * dt).max(0.0);
+            self.autoscroll = Some((anchor, offset));
+            scroll = scroll.vertical_scroll_offset(offset);
+            ctx.request_repaint();
+            // Anchor indicator: a ring with direction triangles, browser-style.
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("autoscroll_anchor"),
+            ));
+            let accent = Palette::get(ui).accent;
+            painter.circle_stroke(anchor, 13.0, Stroke::new(1.5_f32, Color32::WHITE));
+            painter.circle_filled(anchor, 2.0, Color32::WHITE);
+            let triangle = |tip: Pos2, base_l: Pos2, base_r: Pos2, active: bool| {
+                let color = if active {
+                    accent
+                } else {
+                    Color32::from_white_alpha(120)
+                };
+                painter.add(egui::Shape::convex_polygon(
+                    vec![tip, base_l, base_r],
+                    color,
+                    Stroke::NONE,
+                ));
+            };
+            triangle(
+                Pos2::new(anchor.x, anchor.y - 9.0),
+                Pos2::new(anchor.x - 5.0, anchor.y - 3.0),
+                Pos2::new(anchor.x + 5.0, anchor.y - 3.0),
+                velocity < -40.0,
+            );
+            triangle(
+                Pos2::new(anchor.x, anchor.y + 9.0),
+                Pos2::new(anchor.x - 5.0, anchor.y + 3.0),
+                Pos2::new(anchor.x + 5.0, anchor.y + 3.0),
+                velocity > 40.0,
+            );
+        } else if let Some(mut vel) = self.pan_glide {
+            // Glide after a pan flick, decaying with friction like egui's
+            // kinetic scrolling — but the same over thumbnails and empty
+            // space alike.
+            let dt = ctx.input(|input| input.stable_dt).clamp(0.0, 0.05);
+            let friction = 1000.0 * dt;
+            if vel.abs() < 20.0 || friction > vel.abs() {
+                self.pan_glide = None;
+            } else {
+                vel -= friction * vel.signum();
+                self.pan_glide = Some(vel);
+                scroll = scroll.vertical_scroll_offset((self.grid_offset - vel * dt).max(0.0));
+                ctx.request_repaint();
+            }
         }
         // One-shot jump to the highlighted card, once its position was located
         // during a previous frame's layout (the scan may still be running).
@@ -1763,6 +2249,7 @@ impl Gallery {
             self.modal(ctx, lang, pause_overlay, scroll_locked, view);
         }
         self.rename_delete_modals(ctx, lang);
+        self.assign_modal(ctx, lang);
     }
 
     fn update_filter_visibility(&mut self, ctx: &egui::Context, offset: f32, wheel: f32) {
@@ -1809,14 +2296,10 @@ impl Gallery {
                 lang,
             );
 
-            // A pink heart marks favourites at a glance.
+            // A heart marks favourites at a glance.
             let heart = |p: &egui::Painter, rect| {
-                let pink = if palette.dark {
-                    theme::PINK
-                } else {
-                    theme::PINK_LIGHT
-                };
-                icons::heart(p, rect, pink, 1.0);
+                let accent = palette.accent;
+                icons::heart(p, rect, accent, 1.0);
             };
             let response = widgets::filter_tab(
                 ui,
@@ -1836,26 +2319,29 @@ impl Gallery {
                 lang,
             );
 
-            let output =
-                |p: &egui::Painter, rect| icons::paint(p, Icon::Folder, rect, palette.muted, 1.4);
-            let output_count = self.output_paths.len();
-            let response = widgets::filter_tab(
-                ui,
-                t(lang, "cutgut_output"),
-                output_count,
-                output_count.to_string().len(),
-                self.filter == Filter::Output,
-                Some(&output),
-            );
-            if response.clicked() {
-                filter = Some(Filter::Output);
+            if self.show_output {
+                let output = |p: &egui::Painter, rect| {
+                    icons::paint(p, Icon::Folder, rect, palette.muted, 1.4)
+                };
+                let output_count = self.output_paths.len();
+                let response = widgets::filter_tab(
+                    ui,
+                    t(lang, "cutgut_output"),
+                    output_count,
+                    output_count.to_string().len(),
+                    self.filter == Filter::Output,
+                    Some(&output),
+                );
+                if response.clicked() {
+                    filter = Some(Filter::Output);
+                }
+                usage_menu(
+                    &response,
+                    t(lang, "cutgut_output"),
+                    || (self.category_stats(&Filter::Output), self.total_bytes()),
+                    lang,
+                );
             }
-            usage_menu(
-                &response,
-                t(lang, "cutgut_output"),
-                || (self.category_stats(&Filter::Output), self.total_bytes()),
-                lang,
-            );
 
             if !self.imported.is_empty() || self.filter == Filter::Imported {
                 let upload = |p: &egui::Painter, rect| {
@@ -1880,6 +2366,8 @@ impl Gallery {
                     lang,
                 );
             }
+            let mut frame_rects: Vec<(String, Rect)> = Vec::new();
+            let mut drag_stopped = false;
             for (name, clips) in &self.groups {
                 if name == OUTPUT_GROUP {
                     continue;
@@ -1887,16 +2375,31 @@ impl Gallery {
                 let selected = matches!(&self.filter, Filter::Group(group) if group == name);
                 let icon = |p: &egui::Painter, rect| self.game_icons.paint(p, name, rect);
                 let count = clips.len();
-                let response = widgets::filter_tab(
+                let hidden = matches!(&self.chip_drag, Some((n, _, _)) if n == name);
+                let response = widgets::filter_tab_drag(
                     ui,
                     &truncate_middle(name, 24),
                     count,
                     count.to_string().len(),
                     selected,
                     Some(&icon),
+                    hidden,
                 );
+                frame_rects.push((name.clone(), response.rect));
                 if response.clicked() {
                     filter = Some(self.chip_filter(name, selected));
+                }
+                if response.dragged() && self.chip_drag.is_none() {
+                    if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                        self.chip_drag = Some((
+                            name.clone(),
+                            pos - response.rect.center(),
+                            response.rect.size(),
+                        ));
+                    }
+                }
+                if response.drag_stopped() {
+                    drag_stopped = true;
                 }
                 usage_menu(
                     &response,
@@ -1910,6 +2413,49 @@ impl Gallery {
                     lang,
                 );
             }
+            // While a chip is being dragged it follows the pointer as a
+            // ghost and the row shuffles live around it; letting go
+            // memorises the order in the library file.
+            if let Some((name, grab, size)) = self.chip_drag.clone() {
+                if let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                    let center = pos - grab;
+                    let insertion = chip_insertion_index(&self.chip_rects, center, &name);
+                    move_group(&mut self.groups, &name, insertion);
+                    ui.ctx().request_repaint();
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    let count = self
+                        .groups
+                        .iter()
+                        .find(|(n, _)| n == &name)
+                        .map(|(_, clips)| clips.len())
+                        .unwrap_or(0);
+                    let selected = matches!(&self.filter, Filter::Group(g) if g == &name);
+                    let icon = |p: &egui::Painter, rect: Rect| {
+                        self.game_icons.paint(p, &name, rect)
+                    };
+                    widgets::paint_filter_tab(
+                        ui,
+                        Rect::from_center_size(center, size),
+                        &truncate_middle(&name, 24),
+                        count,
+                        count.to_string().len(),
+                        selected,
+                        Some(&icon),
+                    );
+                }
+                let released = drag_stopped || !ui.ctx().input(|i| i.pointer.primary_down());
+                if released {
+                    self.library.category_order = self
+                        .groups
+                        .iter()
+                        .filter(|(n, _)| n != OUTPUT_GROUP)
+                        .map(|(n, _)| n.clone())
+                        .collect();
+                    let _ = self.library.save();
+                    self.chip_drag = None;
+                }
+            }
+            self.chip_rects = frame_rects;
         });
         if let Some(filter) = filter {
             if self.filter != filter {
@@ -1938,7 +2484,7 @@ impl Gallery {
                     .accent_tint
                     .gamma_multiply(if palette.dark { 0.5 } else { 0.75 }),
             )
-            .corner_radius(7)
+            .corner_radius(6)
             .inner_margin(egui::Margin::symmetric(8, 3))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2471,11 +3017,7 @@ impl Gallery {
 
         if highlight_anim > 0.01 {
             let glow = ui.painter();
-            let accent = if palette.dark {
-                Color32::from_rgb(255, 209, 97)
-            } else {
-                Color32::from_rgb(144, 77, 0)
-            };
+            let accent = palette.accent;
             glow.rect_stroke(
                 rect.expand(2.0),
                 8,
@@ -2490,11 +3032,7 @@ impl Gallery {
             );
         }
         if marked {
-            let accent = if palette.dark {
-                Color32::from_rgb(255, 209, 97)
-            } else {
-                Color32::from_rgb(168, 96, 0)
-            };
+            let accent = palette.accent;
             painter.rect_stroke(
                 rect,
                 6,
@@ -2550,7 +3088,12 @@ impl Gallery {
             self.highlight_scroll = false;
         }
         self.stop_playback();
+        self.preview_tracks = None;
+        self.preview_track_gains = None;
         self.still.clear();
+        self.scrub.clear();
+        self.preview_cached = None;
+        self.last_frame_request = None;
         self.preview_tex = None;
         self.backdrop = None;
         self.position = 0.0;
@@ -2596,6 +3139,7 @@ impl Gallery {
                         pix_fmt: String::new(),
                         color_transfer: String::new(),
                         audio_channels: 2,
+                        audio_streams: Vec::new(),
                     })
                     .ok_or_else(|| "Could not read audio duration".to_owned())
             } else {
@@ -2612,6 +3156,10 @@ impl Gallery {
             let _ = tx.send(blurred_backdrop(&cache));
             ctx.request_repaint();
         });
+    }
+
+    pub fn set_keybinds(&mut self, keybinds: Keybinds) {
+        self.keybinds = keybinds;
     }
 
     fn toggle_play(&mut self) {
@@ -2677,12 +3225,16 @@ impl Gallery {
         let mut navigate = None;
         let mut slide_dir = 0.0;
         if can_navigate && !ctx.wants_keyboard_input() && !egui::Popup::is_any_open(ctx) {
-            let (left, right) = ctx.input_mut(|input| {
+            let (left, right, play) = ctx.input_mut(|input| {
                 (
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft),
-                    input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight),
+                    self.keybinds.consume(input, Action::GalleryPrev),
+                    self.keybinds.consume(input, Action::GalleryNext),
+                    self.keybinds.consume(input, Action::PlayPause),
                 )
             });
+            if play {
+                self.toggle_play();
+            }
             if left {
                 navigate = previous.take();
                 slide_dir = -1.0;
@@ -2692,17 +3244,12 @@ impl Gallery {
             }
             // Frame stepping lives here too: a cut is easier to judge on the big
             // preview than by opening the editor for one frame.
-            let (back, forward, to_start, to_end) = ctx.input(|input| {
-                let shift = input.modifiers.shift;
+            let (back, forward, to_start, to_end) = ctx.input_mut(|input| {
                 (
-                    input.key_pressed(egui::Key::Comma)
-                        || input.key_pressed(egui::Key::OpenBracket)
-                        || (shift && input.key_pressed(egui::Key::ArrowLeft)),
-                    input.key_pressed(egui::Key::Period)
-                        || input.key_pressed(egui::Key::CloseBracket)
-                        || (shift && input.key_pressed(egui::Key::ArrowRight)),
-                    input.key_pressed(egui::Key::Home),
-                    input.key_pressed(egui::Key::End),
+                    self.keybinds.consume_with_extras(input, Action::FrameBack),
+                    self.keybinds.consume_with_extras(input, Action::FrameForward),
+                    self.keybinds.consume(input, Action::JumpStart),
+                    self.keybinds.consume(input, Action::JumpEnd),
                 )
             });
             if back {
@@ -2772,8 +3319,8 @@ impl Gallery {
         /// Width of the black bar the picture keeps free on each side for the
         /// previous/next arrows, so they never cover the video itself.
         const ARROW_RESERVE: f32 = 50.0;
-        const CONTROLS_ROW: f32 = 38.0;
-        const ACTION_ROW: f32 = 50.0;
+        // The control panel: scrubber, transport and actions in one card.
+        const CONTROL_PANEL: f32 = 92.0;
         const DIALOG_MARGIN: f32 = 5.0;
         let view = view.shrink(outer_gap);
         let dialog_margin = if fullscreen { 0.0 } else { DIALOG_MARGIN };
@@ -2825,7 +3372,7 @@ impl Gallery {
                         // transport and actions float on top of it instead.
                         inner_height
                     } else {
-                        (inner_height - HEADER_ROW - CONTROLS_ROW - ACTION_ROW - 42.0).max(150.0)
+                        (inner_height - HEADER_ROW - CONTROL_PANEL - 12.0).max(150.0)
                     };
                     let palette = Palette::get(ui);
                     if !fullscreen {
@@ -3079,80 +3626,7 @@ impl Gallery {
                     if fullscreen {
                         self.fullscreen_controls(ui, ctx, lang, preview_rect, is_image);
                     } else {
-                        if !is_image {
-                            self.controls_row(ui, lang, width);
-                        }
-                        ui.separator();
-                        ui.add_space(2.0);
-                        // One row of equal buttons that spans the whole panel, so
-                        // the actions line up with the transport above them.
-                        let gap = ui.spacing().item_spacing.x;
-                        let button = ((width - 3.0 * gap) / 4.0).max(88.0);
-                        // A still image has no "Edit" button, so the remaining
-                        // three stay centred instead of hugging the left edge.
-                        let count = if is_image || is_audio { 3.0 } else { 4.0 };
-                        let inset =
-                            ((width - (count * button + (count - 1.0) * gap)) * 0.5).max(0.0);
-                        ui.horizontal_wrapped(|ui| {
-                            ui.add_space(inset);
-                            if !is_image
-                                && !is_audio
-                                && widgets::icon_button(
-                                    ui,
-                                    Icon::Scissors,
-                                    t(lang, "edit"),
-                                    BtnKind::Primary,
-                                    button,
-                                )
-                                .clicked()
-                            {
-                                // Straight into the editor: the fly-back animation
-                                // would delay the switch for no reason here.
-                                self.edit_request = Some(key.clone());
-                                self.close_modal();
-                            }
-                            if widgets::icon_button(
-                                ui,
-                                Icon::Pencil,
-                                t(lang, "rename"),
-                                BtnKind::Secondary,
-                                button,
-                            )
-                            .clicked()
-                            {
-                                let stem = Path::new(&key)
-                                    .file_stem()
-                                    .unwrap_or_default()
-                                    .to_string_lossy()
-                                    .into_owned();
-                                // Renaming must not interrupt playback.
-                                self.rename = Some((key.clone(), stem));
-                            }
-                            if widgets::icon_button(
-                                ui,
-                                Icon::Folder,
-                                t(lang, "open_folder"),
-                                BtnKind::Secondary,
-                                button,
-                            )
-                            .clicked()
-                            {
-                                reveal_path(&key);
-                            }
-                            if widgets::icon_button(
-                                ui,
-                                Icon::Trash,
-                                t(lang, "delete"),
-                                BtnKind::Danger,
-                                button,
-                            )
-                            .clicked()
-                            {
-                                self.stop_playback();
-                                self.delete = Some(vec![key.clone()]);
-                            }
-                        });
-                        // Keep the action row off the panel edge.
+                        self.control_panel(ui, lang, &key, is_image, is_audio, width);
                         ui.add_space(8.0);
                     }
                 });
@@ -3440,7 +3914,7 @@ impl Gallery {
         let frame = (self.position / step).round() + f64::from(delta);
         self.position = frame.clamp(0.0, last.round()).max(0.0) * step;
         self.flash = None;
-        self.request_frame();
+        self.request_frame(true);
         self.ctx.request_repaint();
     }
 
@@ -3476,7 +3950,7 @@ impl Gallery {
         );
         let pill = Rect::from_center_size(center, size);
         if Rect::intersect(pill, area).height() > 1.0 {
-            painter.rect_filled(pill, 10, Color32::from_black_alpha((165.0 * alpha) as u8));
+            painter.rect_filled(pill, 6, Color32::from_black_alpha((165.0 * alpha) as u8));
             painter.rect_stroke(
                 pill,
                 10,
@@ -3487,42 +3961,283 @@ impl Gallery {
         }
         ui.ctx().request_repaint();
     }
-    fn controls_row(&mut self, ui: &mut egui::Ui, lang: Lang, width: f32) {
+    /// The bottom of the preview, as one card: the scrubber spans the top, and the
+    /// transport sits on the left with the clip actions on the right.
+    fn control_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: Lang,
+        key: &str,
+        is_image: bool,
+        is_audio: bool,
+        width: f32,
+    ) {
         let palette = Palette::get(ui);
+        // Narrow panels drop the action labels so both halves fit on one row.
+        let compact = width < 760.0;
+        egui::Frame::new()
+            .fill(palette.well)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if !is_image {
+                    let scrubber = ui.available_width();
+                    self.seek_bar(ui, scrubber);
+                    ui.add_space(6.0);
+                }
+                ui.horizontal(|ui| {
+                    widgets::borderless_controls(ui);
+                    ui.spacing_mut().item_spacing.x = 9.0;
+                    if !is_image {
+                        self.play_button(ui, lang);
+                        self.time_speed_volume(ui, lang);
+                    }
+                    // Right to left: the first button added sits furthest right.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if action_button(ui, Icon::Trash, t(lang, "delete"), BtnKind::Danger, compact) {
+                            self.stop_playback();
+                            self.delete = Some(vec![key.to_owned()]);
+                        }
+                        if action_button(ui, Icon::Folder, t(lang, "open_folder"), BtnKind::Secondary, compact) {
+                            reveal_path(key);
+                        }
+                        if action_button(ui, Icon::Pencil, t(lang, "rename"), BtnKind::Secondary, compact) {
+                            let stem = Path::new(key)
+                                .file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned();
+                            // Renaming must not interrupt playback.
+                            self.rename = Some((key.to_owned(), stem));
+                        }
+                        // A still image or audio clip has no "Edit" button.
+                        if !is_image
+                            && !is_audio
+                            && action_button(ui, Icon::Scissors, t(lang, "edit"), BtnKind::Primary, compact)
+                        {
+                            // Straight into the editor: the fly-back animation
+                            // would delay the switch for no reason here.
+                            // The editor opens on the frame the preview is on.
+                            self.edit_position = self.current_position();
+                            self.edit_request = Some(key.to_owned());
+                            self.close_modal();
+                        }
+                    });
+                });
+                if !is_image {
+                    self.preview_tracks_ui(ui, lang);
+                }
+            });
+    }
+
+    /// Per-track controls for multi-track clips (game / Discord / mic):
+    /// each checked track plays in the preview mix at its slider gain,
+    /// and "Merge tracks" bakes that exact balance into one audio track
+    /// in a sibling clip (video copied, size drops by the removed
+    /// tracks plus the re-encoded single track).
+    fn preview_tracks_ui(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let Some(streams) = self
+            .selected_info
+            .as_ref()
+            .map(|info| info.audio_streams.clone())
+        else {
+            return;
+        };
+        if streams.len() < 2 {
+            return;
+        }
+        if self
+            .preview_tracks
+            .as_ref()
+            .map(|selection| selection.len())
+            != Some(streams.len())
+        {
+            self.preview_tracks = Some(default_track_selection(&streams));
+        }
+        if self
+            .preview_track_gains
+            .as_ref()
+            .map(|gains| gains.len())
+            != Some(streams.len())
+        {
+            self.preview_track_gains = Some(vec![100.0; streams.len()]);
+        }
+        let palette = Palette::get(ui);
+        let merge_tracks = self.preview_merge_tracks();
+        let audible = merge_tracks
+            .iter()
+            .filter(|track| track.gain_percent > 0.01)
+            .count();
+        // Size the merged sibling would land at: every dropped track
+        // leaves entirely, the kept ones collapse into one 128 kb/s
+        // track (the runs are 160 kb/s each today).
+        let estimate = (|| {
+            if audible == 0 {
+                return None;
+            }
+            let current = self.selected.as_ref()?.size;
+            if current == 0 || self.duration <= 0.0 {
+                return None;
+            }
+            let saving_mbps =
+                (streams.len() - audible) as f64 * 0.160 + audible as f64 * 0.160 - 0.128;
+            let saving = (saving_mbps.max(0.0) * 1_000_000.0 * self.duration / 8.0) as u64;
+            let merged = current.saturating_sub(saving);
+            Some(
+                t(lang, "preview_merge_estimate")
+                    .replace("{new}", &format_bytes(merged))
+                    .replace("{old}", &format_bytes(current)),
+            )
+        })();
+        let gains_reset_needed = self
+            .preview_track_gains
+            .as_ref()
+            .is_some_and(|gains| gains.iter().any(|gain| (gain - 100.0).abs() > 0.01));
+        let mut merge_clicked = false;
+        let mut reset_clicked = false;
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+            icons::paint(ui.painter(), Icon::Audio, rect, palette.control_accent, 1.6);
+            ui.label(
+                RichText::new(t(lang, "preview_audio_tracks"))
+                    .size(12.0)
+                    .strong()
+                    .color(palette.text),
+            );
+            ui.label(
+                RichText::new(t(lang, "preview_tracks_hint"))
+                    .size(11.0)
+                    .color(palette.muted),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let merge_label = if self.audio_merging {
+                    t(lang, "preview_merging")
+                } else {
+                    t(lang, "preview_merge_tracks")
+                };
+                if ui.add_enabled(
+                    !self.audio_merging && audible > 0,
+                    egui::Button::new(merge_label),
+                ).clicked() {
+                    merge_clicked = true;
+                }
+                if gains_reset_needed
+                    && ui.add(egui::Button::new(t(lang, "preview_reset_levels"))).clicked()
+                {
+                    reset_clicked = true;
+                }
+            });
+        });
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            for (index, stream) in streams.iter().enumerate() {
+                let label = if stream.title.trim().is_empty() {
+                    format!("{} · {}ch", stream.codec.to_uppercase(), stream.channels)
+                } else {
+                    stream.title.clone()
+                };
+                let mut checked = self.preview_tracks.as_ref().unwrap()[index];
+                let mut gain = self.preview_track_gains.as_ref().unwrap()[index];
+                let mut toggled = false;
+                let mut released = false;
+                egui::Frame::new()
+                    .fill(if checked {
+                        icons::lerp_color(palette.raised, palette.control_accent, 0.20)
+                    } else {
+                        palette.panel
+                    })
+                    .corner_radius(6)
+                    .inner_margin(egui::Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut checked, label).changed() {
+                                toggled = true;
+                            }
+                            ui.add_enabled_ui(checked, |ui| {
+                                let slider =
+                                    widgets::rail_slider(ui, &mut gain, 0.0, 200.0, 104.0, false);
+                                if slider.drag_stopped() {
+                                    released = true;
+                                }
+                            });
+                            ui.label(
+                                theme::mono(format!("{gain:.0}%"))
+                                    .size(11.5)
+                                    .color(if checked { palette.text } else { palette.muted }),
+                            );
+                        });
+                    });
+                self.preview_tracks.as_mut().unwrap()[index] = checked;
+                self.preview_track_gains.as_mut().unwrap()[index] = gain;
+                if toggled || released {
+                    changed = true;
+                }
+            }
+        });
+        if let Some(text) = estimate {
+            ui.label(RichText::new(text).size(11.0).color(palette.muted));
+        }
+        if selection_doubles_system(&streams, self.preview_tracks.as_ref().unwrap()) {
+            ui.label(
+                RichText::new(t(lang, "tracks_system_double"))
+                    .size(11.0)
+                    .color(palette.muted),
+            );
+        }
+        if reset_clicked {
+            if let Some(gains) = self.preview_track_gains.as_mut() {
+                gains.iter_mut().for_each(|gain| *gain = 100.0);
+            }
+            changed = true;
+        }
+        if changed {
+            let tracks = self.preview_track_ordinals();
+            self.player.set_audio_tracks(tracks);
+        }
+        if merge_clicked {
+            self.start_audio_merge();
+        }
+    }
+
+    /// Play/pause, shared by the modal panel and the fullscreen bar.
+    fn play_button(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let play_label = t(lang, if self.playing { "pause" } else { "play" });
+        let icon = if self.playing { Icon::Pause } else { Icon::Play };
+        if widgets::icon_square(ui, icon, play_label, 32.0).clicked() {
+            self.toggle_play();
+        }
+    }
+
+    /// Elapsed/total time, speed and volume, shared by both transport layouts.
+    fn time_speed_volume(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let palette = Palette::get(ui);
+        widgets::playback_time(
+            ui,
+            format_time(self.position),
+            format_time(self.duration),
+            palette.muted,
+        );
+        let mut rate = self.playback_rate;
+        if widgets::playback_speed(ui, &mut rate, lang) {
+            self.change_preview_rate(rate);
+        }
+        if let Some(volume) = self.volume.show(ui, lang, 78.0) {
+            self.player.set_volume(volume);
+            self.volume_change = Some(volume);
+        }
+    }
+
+    fn controls_row(&mut self, ui: &mut egui::Ui, lang: Lang, width: f32) {
         ui.add_space(3.0);
         ui.horizontal(|ui| {
             widgets::borderless_controls(ui);
             ui.spacing_mut().item_spacing.x = 9.0;
-            let play_label = t(lang, if self.playing { "pause" } else { "play" });
-            if widgets::icon_square(
-                ui,
-                if self.playing {
-                    Icon::Pause
-                } else {
-                    Icon::Play
-                },
-                play_label,
-                32.0,
-            )
-            .clicked()
-            {
-                self.toggle_play();
-            }
+            self.play_button(ui, lang);
             self.seek_bar(ui, (width - 400.0).max(90.0));
-            widgets::playback_time(
-                ui,
-                format_time(self.position),
-                format_time(self.duration),
-                palette.muted,
-            );
-            let mut rate = self.playback_rate;
-            if widgets::playback_speed(ui, &mut rate, lang) {
-                self.change_preview_rate(rate);
-            }
-            if let Some(volume) = self.volume.show(ui, lang, 78.0) {
-                self.player.set_volume(volume);
-                self.volume_change = Some(volume);
-            }
+            self.time_speed_volume(ui, lang);
         });
         ui.add_space(3.0);
     }
@@ -3539,23 +4254,26 @@ impl Gallery {
 
         let duration = self.duration.max(0.1);
         let fraction = (self.position / duration).clamp(0.0, 1.0) as f32;
-        let track =
-            Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 5.0 + 1.5 * hover));
-        painter.rect_filled(track, CornerRadius::same(4), palette.line);
+        let track_h = 6.0 + 2.0 * hover;
+        let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), track_h));
+        let radius = CornerRadius::same((track_h / 2.0) as u8);
+        let groove = if palette.dark {
+            Color32::from_gray(96)
+        } else {
+            Color32::from_gray(168)
+        };
+        painter.rect_filled(track, radius, groove);
         let filled = Rect::from_min_size(
             track.min,
             Vec2::new(track.width() * fraction, track.height()),
         );
         if fraction > 0.0 {
-            painter.rect_filled(filled, CornerRadius::same(4), palette.accent);
+            painter.rect_filled(filled, radius, palette.control_accent);
         }
         let knob = Pos2::new(track.left() + track.width() * fraction, track.center().y);
-        let knob_size = 9.0 + 3.0 * hover;
-        painter.rect_filled(
-            Rect::from_center_size(knob, Vec2::splat(knob_size)),
-            CornerRadius::same(2),
-            palette.accent,
-        );
+        let knob_radius = 6.5 + 1.5 * hover;
+        painter.circle_filled(knob, knob_radius, palette.accent);
+        painter.circle_stroke(knob, knob_radius, Stroke::new(1.0_f32, palette.panel));
 
         let time_at = |x: f32| -> f64 {
             ((x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64 * duration
@@ -3572,18 +4290,16 @@ impl Gallery {
                 }
                 self.position = time_at(pointer.x);
                 // Show the frame under the cursor while the user is still dragging.
-                self.request_frame();
+                self.request_frame(true);
             }
         }
         if response.dragged() {
             if let Some(pointer) = response.interact_pointer_pos() {
-                let target = time_at(pointer.x);
-                // Only ask for a new still when the position actually moved a
-                // frame's worth; the decoder coalesces the rest on its own.
-                if (target - self.position).abs() >= 1.0 / 60.0 {
-                    self.position = target;
-                    self.request_frame();
-                }
+                // Every drag movement shows the frame at the pointer: with the
+                // scrub cache the picture is already in memory, so following the
+                // cursor costs nothing (the editor behaves the same way).
+                self.position = time_at(pointer.x);
+                self.request_frame(false);
             }
         }
         if (response.drag_stopped() || response.clicked()) && self.seeking {
@@ -3592,7 +4308,7 @@ impl Gallery {
             if self.seek_resume && target < self.duration - 0.015 {
                 self.start_playback(target);
             } else {
-                self.request_frame();
+                self.request_frame(true);
             }
             self.seek_resume = false;
         }
@@ -3600,6 +4316,212 @@ impl Gallery {
         if response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
+    }
+
+    /// Opens the game/category picker for one clip, or for the marked set when
+    /// the clicked card belongs to it.
+    fn open_assign(&mut self, clip: &Clip) {
+        let paths = if self.marked.len() > 1 && self.marked.iter().any(|path| path == &clip.path) {
+            self.marked.clone()
+        } else {
+            vec![clip.path.clone()]
+        };
+        let game = clip.group.trim();
+        let name = if game.is_empty() || game == "Desktop" || game == OUTPUT_GROUP {
+            String::new()
+        } else {
+            game.to_owned()
+        };
+        self.assign = Some(AssignGame {
+            paths,
+            name,
+            icon: None,
+            clear_icon: false,
+        });
+    }
+
+    fn assign_modal(&mut self, ctx: &egui::Context, lang: Lang) {
+        let Some(mut assign) = self.assign.clone() else {
+            return;
+        };
+        let existing_icon = self.library.game_icons.get(assign.name.trim()).cloned();
+        let mut confirm = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::new("assign_game"))
+            .frame(theme::dialog(&ctx.style()))
+            .show(ctx, |ui| {
+                ui.set_width(430.0);
+                widgets::heading(ui, Icon::Gallery, t(lang, "assign_game"));
+                ui.add_space(3.0);
+                let count = assign.paths.len();
+                ui.label(
+                    RichText::new(format!(
+                        "{} {}",
+                        count,
+                        t(
+                            lang,
+                            if count == 1 {
+                                "clip_one"
+                            } else {
+                                "clips_short"
+                            }
+                        )
+                    ))
+                    .size(12.0)
+                    .color(Palette::get(ui).muted),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new(t(lang, "game_name")).color(Palette::get(ui).muted));
+                ui.add(
+                    egui::TextEdit::singleline(&mut assign.name)
+                        .margin(egui::Margin::symmetric(9, 7))
+                        .desired_width(ui.available_width())
+                        .hint_text(t(lang, "game_name_hint")),
+                );
+                ui.add_space(7.0);
+                let icon_name = if let Some(path) = assign.icon.as_ref() {
+                    file_name(path)
+                } else if assign.clear_icon {
+                    t(lang, "icon_automatic").to_owned()
+                } else {
+                    existing_icon
+                        .as_ref()
+                        .map(|path| file_name(path))
+                        .unwrap_or_else(|| t(lang, "icon_automatic").to_owned())
+                };
+                ui.horizontal(|ui| {
+                    ui.label(t(lang, "game_icon"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(icon_name).size(11.5)).truncate());
+                    });
+                });
+                ui.horizontal(|ui| {
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Image,
+                        t(lang, "choose_image"),
+                        BtnKind::Secondary,
+                        150.0,
+                    )
+                    .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Images", &["png", "jpg", "jpeg"])
+                            .pick_file()
+                        {
+                            assign.icon = Some(path);
+                            assign.clear_icon = false;
+                        }
+                    }
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Refresh,
+                        t(lang, "use_automatic"),
+                        BtnKind::Secondary,
+                        150.0,
+                    )
+                    .clicked()
+                    {
+                        assign.icon = None;
+                        assign.clear_icon = true;
+                    }
+                });
+                ui.add_space(5.0);
+                ui.label(
+                    RichText::new(t(lang, "auto_icon_note"))
+                        .size(11.5)
+                        .color(Palette::get(ui).muted),
+                );
+                ui.add_space(10.0);
+                let gap = ui.spacing().item_spacing.x;
+                let button = (ui.available_width() - gap) * 0.5;
+                ui.horizontal(|ui| {
+                    let empty = assign.name.trim().is_empty();
+                    ui.add_enabled_ui(!empty, |ui| {
+                        confirm = widgets::icon_button(
+                            ui,
+                            Icon::Check,
+                            t(lang, "save"),
+                            BtnKind::Primary,
+                            button,
+                        )
+                        .clicked();
+                    });
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Close,
+                        t(lang, "cancel"),
+                        BtnKind::Secondary,
+                        button,
+                    )
+                    .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+        if confirm && !assign.name.trim().is_empty() {
+            self.assign = None;
+            self.apply_assign(assign, lang);
+        } else if cancel || modal.should_close() {
+            self.assign = None;
+        }
+    }
+
+    fn apply_assign(&mut self, assign: AssignGame, lang: Lang) {
+        let name = assign.name.trim().to_owned();
+        if name.is_empty() {
+            return;
+        }
+        let mut library = self.library.clone();
+        if let Some(source) = assign.icon.as_ref() {
+            match store_custom_icon(&name, source) {
+                Ok(path) => {
+                    library.game_icons.insert(name.clone(), path);
+                }
+                Err(error) => {
+                    self.notice = Some(format!("{}: {error}", t(lang, "icon_failed")));
+                    return;
+                }
+            }
+        } else if assign.clear_icon {
+            library.game_icons.remove(&name);
+        }
+        for path in &assign.paths {
+            library.game_overrides.insert(path.clone(), name.clone());
+        }
+        let icon = library.game_icons.get(&name).cloned();
+        if !self.store_library(library, lang) {
+            return;
+        }
+
+        let paths: HashSet<PathBuf> = assign.paths.iter().cloned().collect();
+        for (_, clips) in &mut self.groups {
+            for clip in clips {
+                if paths.contains(&clip.path) {
+                    clip.group = name.clone();
+                }
+            }
+        }
+        self.groups = group_games(self.groups.clone());
+        apply_category_order(&mut self.groups, &self.library.category_order);
+        for clip in &mut self.imported {
+            if paths.contains(&clip.path) {
+                clip.group = name.clone();
+            }
+        }
+        if let Some(selected) = &mut self.selected {
+            if paths.contains(&selected.path) {
+                selected.group = name.clone();
+            }
+        }
+        self.sort_dirty = true;
+        self.game_icons
+            .set_custom(&self.ctx, &name, icon.as_deref());
+        if icon.is_none() {
+            self.game_icons.request_steam([name.as_str()]);
+        }
+        self.notice = Some(format!("{} → {name}", t(lang, "assigned")));
     }
 
     fn rename_delete_modals(&mut self, ctx: &egui::Context, lang: Lang) {
@@ -3679,7 +4601,7 @@ impl Gallery {
                         .collect();
                     egui::Frame::new()
                         .fill(palette.well)
-                        .corner_radius(8)
+                        .corner_radius(6)
                         .inner_margin(egui::Margin::symmetric(11, 9))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -3865,6 +4787,25 @@ impl Gallery {
         (clips.len(), total, largest)
     }
 
+    /// How many clips a watched folder holds and how much space they take,
+    /// for the folder list in the settings dialog.
+    pub fn folder_stats(&self, dir: &str) -> (usize, u64) {
+        let needle = dir.trim_end_matches(['/', '\\']).to_lowercase();
+        if needle.is_empty() {
+            return (0, 0);
+        }
+        let mut count = 0;
+        let mut size = 0;
+        for clip in self.all_clips() {
+            let path = clip.path.to_string_lossy().to_lowercase();
+            if path.starts_with(&needle) {
+                count += 1;
+                size += clip.size;
+            }
+        }
+        (count, size)
+    }
+
     fn total_bytes(&self) -> u64 {
         self.all_clips().map(|clip| clip.size).sum()
     }
@@ -3917,8 +4858,10 @@ impl Gallery {
         }
     }
 
-    pub fn poll_usage(&mut self, dirs: Vec<String>, ctx: &egui::Context) {
-        self.set_dirs(dirs);
+    pub fn poll_usage(&mut self, ctx: &egui::Context) {
+        if !self.scanned && self.scan.is_none() {
+            self.reload();
+        }
         self.poll_scan();
         self.game_icons.poll(ctx);
     }
@@ -4003,7 +4946,7 @@ impl Gallery {
         if was_playing {
             self.start_playback(resume_at);
         } else {
-            self.request_frame();
+            self.request_frame(true);
         }
         Ok(())
     }
@@ -4190,11 +5133,47 @@ fn usage_menu(
 enum ClipCommand {
     Preview,
     Edit,
+    AssignGame,
     ShowInFolder,
     CopyPath,
     CopyFile,
     ToggleFavorite,
     Delete,
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Copies the chosen image into the config directory and downsizes it to the
+/// size of the embedded game art, so the gallery does not keep a 4K poster in
+/// memory just to draw a 64 px chip.
+fn store_custom_icon(name: &str, source: &Path) -> Result<PathBuf, String> {
+    let directory = crate::settings::config_dir().join("game-icons");
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let image = image::open(source).map_err(|error| error.to_string())?;
+    let image = image
+        .resize(128, 128, image::imageops::FilterType::Lanczos3)
+        .to_rgba8();
+    let mut hasher = DefaultHasher::new();
+    name.hash(&mut hasher);
+    let slug: String = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let slug = slug.trim_matches('-');
+    let slug = if slug.is_empty() { "game" } else { slug };
+    let path = directory.join(format!("{slug}-{:08x}.png", hasher.finish() as u32));
+    image.save(&path).map_err(|error| error.to_string())?;
+    Ok(path)
 }
 
 fn clip_menu(
@@ -4302,11 +5281,7 @@ fn clip_menu_body(
     ui.separator();
     ui.add_space(1.0);
     let favorite = gallery.library.favorites.contains(&clip.path);
-    let pink = if palette.dark {
-        crate::theme::PINK
-    } else {
-        crate::theme::PINK_LIGHT
-    };
+    let accent = palette.accent;
     let never = None;
     for (command, icon, label, tint) in [
         (
@@ -4319,7 +5294,13 @@ fn clip_menu_body(
             ClipCommand::Edit,
             Icon::Scissors,
             t(lang, "edit_clip"),
-            Some(crate::theme::GOLD),
+            Some(palette.accent),
+        ),
+        (
+            ClipCommand::AssignGame,
+            Icon::Gallery,
+            t(lang, "assign_game"),
+            None,
         ),
         (
             ClipCommand::ShowInFolder,
@@ -4355,7 +5336,7 @@ fn clip_menu_body(
                     "add_favorite"
                 },
             ),
-            Some(pink),
+            Some(accent),
         ),
         (
             ClipCommand::Delete,
@@ -4382,9 +5363,23 @@ impl Gallery {
             }
             ClipCommand::Edit => {
                 self.stop_playback();
+                // When the menu is for the clip that is open in the preview,
+                // the editor starts on the frame the user was looking at.
+                self.edit_position = if self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|open| open.path == clip.path)
+                {
+                    self.current_position()
+                } else {
+                    0.0
+                };
                 self.edit_request = Some(clip.path.to_string_lossy().into_owned());
             }
-            ClipCommand::ShowInFolder => open_folder(&clip.path.to_string_lossy()),
+            ClipCommand::AssignGame => self.open_assign(clip),
+            ClipCommand::ShowInFolder => {
+                open_folder(&clip.path.to_string_lossy());
+            }
             ClipCommand::CopyPath => {
                 self.ctx.copy_text(clip.path.to_string_lossy().into_owned());
                 self.notice = Some(t(lang, "path_copied").to_owned());
@@ -4497,8 +5492,13 @@ fn scan_gallery(
     // Several folders merge into one library; categories are keyed by game name,
     // so clips from different roots simply land in the same group.
     let mut groups: Vec<(String, Vec<Clip>)> = Vec::new();
+    let mut seen = HashSet::new();
     for root in roots {
-        for (name, clips) in media::scan_gallery_media(root) {
+        for (name, mut clips) in media::scan_gallery_media(root) {
+            clips.retain(|clip| seen.insert(clip.path.clone()));
+            if clips.is_empty() {
+                continue;
+            }
             match groups.iter_mut().find(|(known, _)| *known == name) {
                 Some((_, existing)) => existing.extend(clips),
                 None => groups.push((name, clips)),
@@ -4640,6 +5640,131 @@ fn scan_with_output(
     (group_games(groups), paths)
 }
 
+fn apply_game_overrides(groups: Groups, overrides: &BTreeMap<PathBuf, String>) -> Groups {
+    if overrides.is_empty() {
+        return groups;
+    }
+    let mut buckets: BTreeMap<String, Vec<Clip>> = BTreeMap::new();
+    for (_, clips) in groups {
+        for mut clip in clips {
+            if let Some(game) = overrides.get(&clip.path) {
+                clip.group = game.clone();
+            }
+            buckets.entry(clip.group.clone()).or_default().push(clip);
+        }
+    }
+    group_games(buckets.into_iter().collect())
+}
+
+/// Splits the groups into the output pseudo-group (with its slots) and the
+/// real game categories, so ordering helpers can shuffle the games without
+/// disturbing where the output group sits.
+fn split_groups(
+    groups: &mut Groups,
+) -> (Vec<(usize, (String, Vec<Clip>))>, Vec<(String, Vec<Clip>)>) {
+    let mut outputs = Vec::new();
+    let mut games = Vec::new();
+    for (index, entry) in groups.drain(..).enumerate() {
+        if entry.0 == OUTPUT_GROUP {
+            outputs.push((index, entry));
+        } else {
+            games.push(entry);
+        }
+    }
+    (outputs, games)
+}
+
+fn merge_groups(
+    mut games: Vec<(String, Vec<Clip>)>,
+    outputs: Vec<(usize, (String, Vec<Clip>))>,
+) -> Groups {
+    for (index, entry) in outputs {
+        games.insert(index.min(games.len()), entry);
+    }
+    games
+}
+
+/// Sorts the game categories into the user's saved chip order. Categories
+/// the user never placed keep their scan order at the end (stable sort).
+fn apply_category_order(groups: &mut Groups, order: &[String]) {
+    if order.is_empty() {
+        return;
+    }
+    let rank = |name: &str| order.iter().position(|n| n == name).unwrap_or(usize::MAX);
+    let (outputs, mut games) = split_groups(groups);
+    games.sort_by_key(|(name, _)| rank(name));
+    *groups = merge_groups(games, outputs);
+}
+
+/// Moves one game category to `insertion` (counted among the other games),
+/// which is how the category row reorders itself while a chip is dragged.
+fn move_group(groups: &mut Groups, name: &str, insertion: usize) {
+    let (outputs, mut games) = split_groups(groups);
+    if let Some(at) = games.iter().position(|(n, _)| n == name) {
+        let entry = games.remove(at);
+        let at = insertion.min(games.len());
+        games.insert(at, entry);
+    }
+    *groups = merge_groups(games, outputs);
+}
+
+/// Where a dragged chip belongs, given the previous frame's chip rects:
+/// the index among the other games at which the dragged one should sit.
+fn chip_insertion_index(rects: &[(String, Rect)], center: Pos2, dragged: &str) -> usize {
+    let others: Vec<&Rect> = rects
+        .iter()
+        .filter(|(name, _)| name.as_str() != dragged)
+        .map(|(_, rect)| rect)
+        .collect();
+    for (index, rect) in others.iter().enumerate() {
+        if center.y < rect.top() {
+            return index;
+        }
+        if center.y <= rect.bottom() {
+            if center.x < rect.center().x {
+                return index;
+            }
+            // Past this chip: keep scanning while the row continues,
+            // otherwise the drop lands right after it.
+            let next_in_row = others
+                .get(index + 1)
+                .is_some_and(|next| (next.center().y - rect.center().y).abs() < 1.0);
+            if !next_in_row {
+                return index + 1;
+            }
+        }
+    }
+    others.len()
+}
+
+#[cfg(test)]
+mod category_order_tests {
+    use super::chip_insertion_index;
+    use eframe::egui::{vec2, Pos2, Rect};
+
+    #[test]
+    fn insertion_index_follows_rows_and_midpoints() {
+        let rects: Vec<(String, Rect)> = vec![
+            ("A".into(), Rect::from_min_size(Pos2::new(0.0, 0.0), vec2(40.0, 20.0))),
+            ("B".into(), Rect::from_min_size(Pos2::new(50.0, 0.0), vec2(40.0, 20.0))),
+            ("C".into(), Rect::from_min_size(Pos2::new(0.0, 30.0), vec2(40.0, 20.0))),
+        ];
+        // Right half of B → after B.
+        assert_eq!(chip_insertion_index(&rects, Pos2::new(80.0, 10.0), "X"), 2);
+        // Left half of B → before B.
+        assert_eq!(chip_insertion_index(&rects, Pos2::new(55.0, 10.0), "X"), 1);
+        // Between the rows → end of the first row.
+        assert_eq!(chip_insertion_index(&rects, Pos2::new(10.0, 25.0), "X"), 2);
+        // Above everything → front.
+        assert_eq!(chip_insertion_index(&rects, Pos2::new(10.0, -5.0), "X"), 0);
+        // Below everything → back.
+        assert_eq!(chip_insertion_index(&rects, Pos2::new(10.0, 90.0), "X"), 3);
+        // The dragged chip itself is skipped: among [A, C] the spot after
+        // A is index 1.
+        assert_eq!(chip_insertion_index(&rects, Pos2::new(80.0, 10.0), "B"), 1);
+    }
+}
+
 fn group_games(folders: Vec<(String, Vec<Clip>)>) -> Vec<(String, Vec<Clip>)> {
     let mut groups: BTreeMap<String, Vec<Clip>> = BTreeMap::new();
     for (folder, clips) in folders {
@@ -4669,11 +5794,7 @@ impl Gallery {
         if clip.group == OUTPUT_GROUP {
             return t(lang, "cutgut_output").to_owned();
         }
-        let mut roots: Vec<&str> = self.dirs.iter().map(String::as_str).collect();
-        if roots.is_empty() {
-            roots.push(self.dir.as_str());
-        }
-        for root in roots {
+        for root in &self.dirs {
             if let Ok(relative) = clip.path.strip_prefix(root) {
                 let mut parts = relative.components();
                 if let (Some(first), Some(_)) = (parts.next(), parts.next()) {
@@ -4682,7 +5803,7 @@ impl Gallery {
                 return Path::new(root)
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| root.to_owned());
+                    .unwrap_or_else(|| root.clone());
             }
         }
         clip.path
@@ -4897,9 +6018,27 @@ fn thumb_cache_path(cache_dir: &Path, clip: &Clip) -> PathBuf {
     cache_dir.join(format!("{key}.jpg"))
 }
 
-fn open_folder(path: &str) {
-    if Path::new(path).is_dir() {
-        let _ = std::process::Command::new("explorer").arg(path).spawn();
+pub(crate) fn open_folder(path: &str) -> bool {
+    Path::new(path).is_dir()
+        && std::process::Command::new("explorer")
+            .arg(path)
+            .spawn()
+            .is_ok()
+}
+
+/// One clip action: a labelled button, or a plain square icon when the panel is
+/// too narrow for labels. Returns whether it was clicked.
+fn action_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: &str,
+    kind: BtnKind,
+    compact: bool,
+) -> bool {
+    if compact {
+        widgets::icon_square(ui, icon, label, 34.0).clicked()
+    } else {
+        widgets::icon_button(ui, icon, label, kind, 0.0).clicked()
     }
 }
 
@@ -4914,9 +6053,108 @@ fn reveal_path(path: &str) {
 mod tests {
     use super::*;
 
+    fn stream(ordinal: u32, title: &str) -> AudioStreamInfo {
+        AudioStreamInfo {
+            ordinal,
+            codec: "aac".into(),
+            channels: 2,
+            title: title.into(),
+        }
+    }
+
+    #[test]
+    fn system_mix_defaults_off_when_app_tracks_exist() {
+        // The full mix plus per-app tracks: the mix would double them.
+        let streams = vec![
+            stream(0, "System output"),
+            stream(1, "Mic (MCHOSE V9 PRO)"),
+            stream(2, "Discord"),
+            stream(3, "chrome"),
+        ];
+        assert_eq!(
+            default_track_selection(&streams),
+            vec![false, true, true, true]
+        );
+        // System-only clip (system + microphone): the mix is the only
+        // app sound, so it stays ticked.
+        let system_only = vec![stream(0, "System output"), stream(1, "Microphone")];
+        assert_eq!(default_track_selection(&system_only), vec![true, true]);
+        // No system track at all: plain all-on.
+        let apps_only = vec![stream(0, "chrome"), stream(1, "Microphone")];
+        assert_eq!(default_track_selection(&apps_only), vec![true, true]);
+    }
+
+    #[test]
+    fn doubling_selection_is_detected() {
+        let streams = vec![
+            stream(0, "System output"),
+            stream(1, "Mic (MCHOSE V9 PRO)"),
+            stream(2, "chrome"),
+        ];
+        // System mix + an app track = doubled app sound.
+        assert!(selection_doubles_system(&streams, &[true, true, true]));
+        assert!(selection_doubles_system(&streams, &[true, false, true]));
+        // The defaults, and system+mic without apps, do not double.
+        assert!(!selection_doubles_system(
+            &streams,
+            &default_track_selection(&streams)
+        ));
+        assert!(!selection_doubles_system(&streams, &[true, true, false]));
+        assert!(!selection_doubles_system(&streams, &[false, true, true]));
+        // Length mismatch never claims doubling.
+        assert!(!selection_doubles_system(&streams, &[true]));
+    }
+
+    #[test]
+    fn overlapping_recording_folders_list_each_clip_once() {
+        let root = tempfile::tempdir().unwrap();
+        let child = root.path().join("Match");
+        std::fs::create_dir(&child).unwrap();
+        let session = child.join("Session");
+        std::fs::create_dir(&session).unwrap();
+        let clip = session.join("recording.mp4");
+        std::fs::write(&clip, []).unwrap();
+
+        scan_gallery(
+            &[root.path().to_path_buf(), child],
+            Path::new(""),
+            &BTreeMap::new(),
+            root.path(),
+            &AtomicBool::new(false),
+            |(groups, _), finished| {
+                assert!(finished);
+                assert_eq!(groups.len(), 1);
+                assert_eq!(groups[0].0, "Match");
+                assert_eq!(groups[0].1.len(), 1);
+                assert_eq!(groups[0].1[0].path, clip);
+                true
+            },
+        );
+    }
+
+    #[test]
+    fn a_custom_game_override_moves_a_desktop_clip() {
+        let path = PathBuf::from("C:/clips/desktop.mp4");
+        let groups = vec![(
+            "Desktop".to_owned(),
+            vec![Clip {
+                path: path.clone(),
+                group: "Desktop".to_owned(),
+                size: 1,
+                mtime: 1,
+            }],
+        )];
+        let mut overrides = BTreeMap::new();
+        overrides.insert(path, "Necesse".to_owned());
+        let groups = apply_game_overrides(groups, &overrides);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "Necesse");
+        assert_eq!(groups[0].1[0].group, "Necesse");
+    }
+
     #[test]
     fn clip_navigation_follows_the_filtered_gallery_order() {
-        let mut gallery = Gallery::new(String::new(), egui::Context::default());
+        let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
         let clip = |path: &str| Clip {
             path: PathBuf::from(path),
             group: "Game".into(),
@@ -4956,7 +6194,7 @@ mod tests {
 
     #[test]
     fn exported_clip_is_highlighted_until_opened() {
-        let mut gallery = Gallery::new(String::new(), egui::Context::default());
+        let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
         gallery.filter = Filter::Favorites;
         gallery.search = "nothing".into();
         let path = PathBuf::from("export.mp4");
@@ -5031,6 +6269,7 @@ mod tests {
                 Some(false),
                 (extension == "mkv").then_some(&crop),
                 Some("Valorant"),
+                None,
                 &mut |_| {},
                 &ffmpeg::CancellationToken::new(),
             )
@@ -5064,7 +6303,7 @@ mod tests {
     fn clicking_the_active_game_chip_returns_to_the_previous_filter() {
         let root = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        let mut gallery = Gallery::new(root.path().to_string_lossy().into_owned(), ctx);
+        let mut gallery = Gallery::new(vec![root.path().to_string_lossy().into_owned()], ctx);
         gallery.filter_before_group = Filter::Favorites;
         gallery.filter = Filter::Group("Valorant".to_owned());
 
@@ -5079,7 +6318,10 @@ mod tests {
     fn texture_budget_evicts_unused_thumbnails_but_keeps_visible_ones() {
         let root = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        let mut gallery = Gallery::new(root.path().to_string_lossy().into_owned(), ctx.clone());
+        let mut gallery = Gallery::new(
+            vec![root.path().to_string_lossy().into_owned()],
+            ctx.clone(),
+        );
         let mut keys = Vec::new();
         for index in 0..TEXTURE_BUDGET + 40 {
             let key = format!("clip-{index}.mp4");
@@ -5145,7 +6387,10 @@ mod tests {
         let clip = Clip::from_video_path(&path, "Test").unwrap();
         let key = path.to_string_lossy().into_owned();
         let ctx = egui::Context::default();
-        let mut gallery = Gallery::new(root.path().to_string_lossy().into_owned(), ctx.clone());
+        let mut gallery = Gallery::new(
+            vec![root.path().to_string_lossy().into_owned()],
+            ctx.clone(),
+        );
         gallery.textures.insert(
             key.clone(),
             ctx.load_texture(
@@ -5257,7 +6502,7 @@ mod tests {
     #[test]
     fn scrolling_gallery_grid_hides_and_restores_filters() {
         let ctx = egui::Context::default();
-        let mut gallery = Gallery::new(String::new(), ctx.clone());
+        let mut gallery = Gallery::new(Vec::new(), ctx.clone());
         gallery.scanned = true;
         gallery.groups.push((
             "Minecraft".into(),
@@ -5314,7 +6559,7 @@ mod usage_tests {
 
     #[test]
     fn category_stats_and_usage_agree() {
-        let mut gallery = Gallery::new(String::new(), egui::Context::default());
+        let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
         gallery.groups = vec![
             (
                 "Game A".to_owned(),

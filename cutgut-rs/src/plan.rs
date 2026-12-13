@@ -69,6 +69,20 @@ pub struct VideoInfo {
     pub color_transfer: String,
     /// Channels of the first audio stream (0 when the clip has no sound).
     pub audio_channels: u32,
+    /// Every audio stream in the file, in order. Recorder clips carry one
+    /// track per application (game, Discord, ...) plus the microphone.
+    pub audio_streams: Vec<AudioStreamInfo>,
+}
+
+/// One audio stream of the source file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioStreamInfo {
+    /// Index among the file's audio streams (`0:a:N`).
+    pub ordinal: u32,
+    pub codec: String,
+    pub channels: u32,
+    /// Stream title metadata, e.g. `ffplay` or `Microphone` on recorder clips.
+    pub title: String,
 }
 
 impl VideoInfo {
@@ -246,6 +260,10 @@ pub struct Plan {
     pub audio_channels: u32,
     /// Set when the size limit asked for more bitrate than the clip can use.
     pub bitrate_capped: bool,
+    /// Audio stream ordinals (`0:a:N`) to include in the export.
+    /// `None` keeps the historical behaviour (first track on re-encode,
+    /// everything copied on a remux); `Some(vec![])` exports silently.
+    pub include_audio: Option<Vec<u32>>,
 }
 
 pub fn get_hard_limit_bytes(target_mb: f64) -> i64 {
@@ -312,7 +330,6 @@ pub fn assess_quality(
     fps: f64,
     is_remux: bool,
     dur_s: f64,
-    target_mb: f64,
     codec: VideoCodec,
     lang: &str,
 ) -> QualityAssessment {
@@ -338,7 +355,6 @@ pub fn assess_quality(
     let eff_h = height.max(240) as f64;
     let eff_fps = fps.max(1.0);
     let bppf = (video_kbps as f64 * 1000.0) / (eff_w * eff_h * eff_fps);
-    let _ = target_mb;
 
     let mut q = if bppf >= 0.075 {
         QualityAssessment {
@@ -565,7 +581,6 @@ pub fn calculate_plan(
         out_fps,
         is_remux,
         dur_s,
-        target_mb,
         actual_codec,
         lang,
     );
@@ -596,6 +611,7 @@ pub fn calculate_plan(
         hdr_untouched,
         audio_channels: if has_audio { 2 } else { 0 },
         bitrate_capped,
+        include_audio: None,
     })
 }
 
@@ -611,6 +627,8 @@ pub struct AudioPlan {
     pub hard_limit_bytes: Option<i64>,
     pub audio_bytes: i64,
     pub overhead_bytes: i64,
+    /// Audio stream ordinals to extract; `None` = the first track.
+    pub include_audio: Option<Vec<u32>>,
 }
 
 pub fn normalize_export_format(fmt: &str) -> String {
@@ -653,7 +671,7 @@ pub fn calculate_audio_plan(
     target_mb: Option<f64>,
     audio_format: &str,
     bitrate_kbps: Option<i32>,
-) -> AudioPlan {
+) -> Result<AudioPlan, String> {
     let fmt = normalize_export_format(audio_format);
     let (codec, extension, default_kbps, max_kbps) = audio_spec(&fmt);
     let dur_s = (end_s - start_s).max(0.1);
@@ -662,6 +680,21 @@ pub fn calculate_audio_plan(
     let overhead_bytes = 4096 + (dur_s * 64.0) as i64;
     let hard_limit_bytes = target_mb.map(get_hard_limit_bytes);
 
+    if has_audio {
+        // The plan must be able to hold the audio overhead plus the smallest
+        // allowed bitrate; otherwise the hard limit cannot be kept.
+        if let Some(limit) = hard_limit_bytes {
+            let min_audio_bytes = (16.0 * 1000.0 * dur_s / 8.0) as i64;
+            if overhead_bytes + min_audio_bytes > limit {
+                return Err(format!(
+                    "audio ({} bytes) does not fit the hard limit of {} bytes",
+                    overhead_bytes + min_audio_bytes,
+                    limit
+                ));
+            }
+        }
+    }
+
     let mut kbps = bitrate_kbps.unwrap_or(default_kbps);
     if let Some(limit) = hard_limit_bytes {
         let budget = ((limit - overhead_bytes) as f64 * 8.0 / dur_s / 1000.0) as i32;
@@ -669,7 +702,7 @@ pub fn calculate_audio_plan(
     }
     kbps = kbps.clamp(16, max_kbps);
 
-    AudioPlan {
+    Ok(AudioPlan {
         format: fmt,
         extension: extension.into(),
         codec: codec.into(),
@@ -680,7 +713,8 @@ pub fn calculate_audio_plan(
         hard_limit_bytes,
         audio_bytes: (kbps as f64 * 1000.0 * dur_s / 8.0) as i64,
         overhead_bytes,
-    }
+        include_audio: None,
+    })
 }
 
 #[cfg(test)]
@@ -700,6 +734,7 @@ mod tests {
             pix_fmt: "yuv420p".into(),
             color_transfer: "bt709".into(),
             audio_channels: if audio { 2 } else { 0 },
+            audio_streams: Vec::new(),
         }
     }
 
@@ -712,9 +747,26 @@ mod tests {
             Some(20.0),
             "m4a",
             None,
-        );
+        )
+        .expect("audio plan");
         assert!(plan.audio_bytes <= plan.hard_limit_bytes.unwrap());
         assert!(plan.audio_kbps >= 16);
+    }
+
+    #[test]
+    fn audio_plan_rejects_a_limit_too_small_for_the_minimum_bitrate() {
+        // 60 s at the 16 kb/s floor needs 120_000 bytes of audio alone, so a
+        // 10_000-byte hard limit can never hold this plan.
+        let err = calculate_audio_plan(
+            &info(1920, 1080, 60.0, 60.0, true),
+            0.0,
+            60.0,
+            Some(0.01),
+            "m4a",
+            None,
+        )
+        .expect_err("plan below the minimum bitrate must be rejected");
+        assert!(err.contains("does not fit"), "{err}");
     }
 
     #[test]
@@ -784,6 +836,7 @@ mod tests {
             pix_fmt: "yuv420p".into(),
             color_transfer: "bt709".into(),
             audio_channels: 2,
+            audio_streams: Vec::new(),
         }
     }
 
@@ -909,7 +962,6 @@ mod tests {
             60.0,
             false,
             40.0,
-            20.0,
             VideoCodec::Av1,
             "pl",
         );
@@ -920,7 +972,6 @@ mod tests {
             60.0,
             false,
             40.0,
-            20.0,
             VideoCodec::Av1,
             "en",
         );

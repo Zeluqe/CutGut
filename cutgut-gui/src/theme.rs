@@ -9,11 +9,85 @@ use std::{
     time::Instant,
 };
 
-pub const GOLD: Color32 = Color32::from_rgb(240, 194, 109);
-/// Favourite pink, used wherever a clip is starred.
-pub const PINK: Color32 = Color32::from_rgb(255, 122, 163);
-/// Softer pink that keeps the same hue readable on light themes.
-pub const PINK_LIGHT: Color32 = Color32::from_rgb(214, 69, 125);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Accent {
+    #[default]
+    Blue,
+    Orange,
+    Green,
+    Purple,
+    Red,
+    Neutral,
+    Custom(u16),
+}
+
+impl Accent {
+    pub const ALL: [Self; 6] = [
+        Self::Blue,
+        Self::Orange,
+        Self::Green,
+        Self::Purple,
+        Self::Red,
+        Self::Neutral,
+    ];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Blue => "accent_blue",
+            Self::Orange => "accent_orange",
+            Self::Green => "accent_green",
+            Self::Purple => "accent_purple",
+            Self::Red => "accent_red",
+            Self::Neutral => "accent_neutral",
+            Self::Custom(_) => "accent_custom",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Self {
+        if let Some(hue) = code.strip_prefix("accent_custom:") {
+            return hue
+                .parse::<u16>()
+                .ok()
+                .filter(|&hue| hue < 360)
+                .map_or(Self::default(), Self::Custom);
+        }
+        Self::ALL
+            .into_iter()
+            .find(|accent| accent.code() == code)
+            .unwrap_or_default()
+    }
+
+    pub fn swatch(self) -> Color32 {
+        if self == Self::Neutral {
+            Color32::from_rgb(214, 218, 225)
+        } else {
+            self.colors().0
+        }
+    }
+
+    /// Filled control, foreground on dark surfaces, foreground on light surfaces.
+    fn colors(self) -> (Color32, Color32, Color32) {
+        let rgb = Color32::from_rgb;
+        match self {
+            Self::Blue => (rgb(55, 92, 189), rgb(140, 172, 255), rgb(50, 86, 173)),
+            Self::Orange => (rgb(145, 78, 44), rgb(221, 161, 119), rgb(133, 68, 38)),
+            Self::Green => (rgb(48, 106, 85), rgb(133, 193, 166), rgb(39, 97, 77)),
+            Self::Purple => (rgb(102, 76, 150), rgb(180, 155, 228), rgb(93, 67, 135)),
+            Self::Red => (rgb(151, 65, 78), rgb(224, 144, 154), rgb(141, 58, 71)),
+            Self::Neutral => (rgb(88, 95, 106), rgb(209, 214, 224), rgb(75, 82, 95)),
+            Self::Custom(hue) => {
+                let h = f32::from(hue) / 360.0;
+                let color = |s, v| egui::ecolor::HsvaGamma { h, s, v, a: 1.0 }.into();
+                (color(0.57, 0.56), color(0.36, 0.96), color(0.63, 0.46))
+            }
+        }
+    }
+
+    fn current(ctx: &egui::Context) -> Self {
+        ctx.data(|data| data.get_temp::<Self>(egui::Id::new("preference_accent")))
+            .unwrap_or_default()
+    }
+}
 
 pub struct Reveal {
     previous: egui::TextureHandle,
@@ -103,22 +177,38 @@ pub struct Palette {
     pub muted: Color32,
     pub accent: Color32,
     pub accent_tint: Color32,
+    pub control_accent: Color32,
     pub good: Color32,
     pub danger: Color32,
 }
 
 impl Palette {
     pub fn get(ui: &Ui) -> Self {
-        Self::for_context(ui.ctx(), ui.visuals().dark_mode)
+        Self::with_glass(
+            ui.visuals().dark_mode,
+            !ui.visuals().window_fill.is_opaque(),
+            Accent::current(ui.ctx()),
+        )
     }
 
     pub fn for_context(ctx: &egui::Context, dark: bool) -> Self {
         let glass = ctx.data(|data| data.get_temp::<bool>(egui::Id::new("glass_surfaces")));
-        Self::with_glass(dark, glass.unwrap_or_default())
+        Self::with_glass(dark, glass.unwrap_or_default(), Accent::current(ctx))
     }
 
-    fn with_glass(dark: bool, glass: bool) -> Self {
+    fn with_glass(dark: bool, glass: bool, accent: Accent) -> Self {
         let mut palette = Self::new(dark);
+        let (control, dark_foreground, light_foreground) = accent.colors();
+        palette.control_accent = control;
+        palette.accent = if dark {
+            dark_foreground
+        } else {
+            light_foreground
+        };
+        if accent != Accent::Blue {
+            palette.accent_tint =
+                crate::icons::lerp_color(palette.panel, control, if dark { 0.27 } else { 0.12 });
+        }
         if glass {
             palette.glass = true;
             palette.canvas = palette.canvas.gamma_multiply(0.27);
@@ -137,15 +227,16 @@ impl Palette {
             Self {
                 dark,
                 glass: false,
-                canvas: rgb(17, 19, 21),
-                panel: rgb(25, 28, 31),
-                raised: rgb(35, 39, 43),
-                well: rgb(13, 15, 17),
-                line: rgb(53, 58, 62),
-                text: rgb(243, 241, 236),
-                muted: rgb(167, 173, 179),
-                accent: GOLD,
-                accent_tint: rgb(57, 46, 31),
+                canvas: rgb(17, 17, 19),
+                panel: rgb(20, 20, 22),
+                raised: rgb(40, 40, 45),
+                well: rgb(25, 25, 28),
+                line: rgb(57, 57, 63),
+                text: rgb(244, 244, 246),
+                muted: rgb(164, 167, 176),
+                accent: rgb(140, 172, 255),
+                accent_tint: rgb(36, 48, 77),
+                control_accent: rgb(55, 92, 189),
                 good: rgb(130, 208, 173),
                 danger: rgb(255, 149, 145),
             }
@@ -153,15 +244,16 @@ impl Palette {
             Self {
                 dark,
                 glass: false,
-                canvas: rgb(238, 236, 230),
-                panel: rgb(251, 249, 244),
-                raised: rgb(240, 237, 229),
-                well: rgb(255, 253, 249),
-                line: rgb(210, 206, 195),
+                canvas: rgb(239, 240, 243),
+                panel: rgb(251, 251, 252),
+                raised: rgb(233, 235, 239),
+                well: rgb(245, 246, 248),
+                line: rgb(211, 214, 220),
                 text: rgb(33, 35, 38),
                 muted: rgb(89, 92, 97),
-                accent: rgb(129, 76, 13),
-                accent_tint: rgb(248, 226, 185),
+                accent: rgb(50, 86, 173),
+                accent_tint: rgb(226, 235, 254),
+                control_accent: rgb(55, 92, 189),
                 good: rgb(36, 108, 78),
                 danger: rgb(159, 49, 46),
             }
@@ -171,45 +263,29 @@ impl Palette {
 
 pub fn load_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::empty();
-    for (name, bytes) in [
-        (
-            "Manrope",
-            include_bytes!("../assets/Manrope.ttf").as_slice(),
-        ),
-        (
-            "Redaction",
-            include_bytes!("../assets/Redaction-Regular.ttf").as_slice(),
-        ),
-        (
-            "Instrument Serif",
-            include_bytes!("../assets/InstrumentSerif-Regular.ttf").as_slice(),
-        ),
-    ] {
-        fonts
-            .font_data
-            .insert(name.into(), egui::FontData::from_static(bytes).into());
+    fonts.font_data.insert(
+        "Geist".into(),
+        egui::FontData::from_static(include_bytes!("../assets/Geist.ttf")).into(),
+    );
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        fonts.families.insert(family, vec!["Geist".into()]);
     }
-    for (family, name) in [
-        (FontFamily::Proportional, "Manrope"),
-        (FontFamily::Monospace, "Manrope"),
-        (FontFamily::Name("Redaction".into()), "Redaction"),
-        (
-            FontFamily::Name("Instrument Serif".into()),
-            "Instrument Serif",
-        ),
-    ] {
-        let mut names = vec![name.to_owned()];
-        if name != "Manrope" {
-            names.push("Manrope".into());
-        }
-        fonts.families.insert(family, names);
-    }
+    fonts.font_data.insert(
+        "Geist Mono".into(),
+        egui::FontData::from_static(include_bytes!("../assets/GeistMono.ttf")).into(),
+    );
+    fonts.families.insert(
+        FontFamily::Name("Geist Mono".into()),
+        vec!["Geist Mono".into(), "Geist".into()],
+    );
     ctx.set_fonts(fonts);
 }
 
-pub fn configure(ctx: &egui::Context, dark: bool, glass: bool) {
-    ctx.data_mut(|data| data.insert_temp(egui::Id::new("glass_surfaces"), glass));
-    let palette = Palette::with_glass(dark, glass);
+pub fn configure(ctx: &egui::Context, dark: bool, glass: bool, accent: Accent) {
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::new("glass_surfaces"), glass);
+        data.insert_temp(egui::Id::new("preference_accent"), accent);
+    });
     let theme = if dark {
         egui::Theme::Dark
     } else {
@@ -223,53 +299,7 @@ pub fn configure(ctx: &egui::Context, dark: bool, glass: bool) {
     };
     ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(title_theme));
     let mut style = (*ctx.style_of(theme)).clone();
-    let mut visuals = if dark {
-        Visuals::dark()
-    } else {
-        Visuals::light()
-    };
-    visuals.panel_fill = palette.canvas;
-    visuals.window_fill = palette.panel;
-    visuals.extreme_bg_color = palette.well;
-    visuals.text_edit_bg_color = Some(palette.well);
-    visuals.faint_bg_color = palette.raised;
-    visuals.override_text_color = Some(palette.text);
-    visuals.weak_text_color = Some(palette.muted);
-    visuals.hyperlink_color = palette.accent;
-    visuals.warn_fg_color = palette.accent;
-    visuals.error_fg_color = palette.danger;
-    visuals.selection.bg_fill = palette.accent_tint;
-    visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
-    visuals.window_corner_radius = CornerRadius::same(16);
-    visuals.menu_corner_radius = CornerRadius::same(10);
-    visuals.window_stroke = Stroke::new(1.0_f32, palette.line);
-    visuals.window_shadow = shadow(palette);
-    visuals.popup_shadow = shadow(palette);
-    if glass {
-        // A deeper tint keeps text legible when a menu overlaps other controls.
-        visuals.window_fill = Palette::new(dark).panel.gamma_multiply(0.86);
-    }
-
-    for widget in [
-        &mut visuals.widgets.noninteractive,
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        widget.bg_fill = palette.raised;
-        widget.weak_bg_fill = palette.raised;
-        widget.bg_stroke = Stroke::new(1.0_f32, palette.line);
-        widget.fg_stroke.color = palette.text;
-        widget.corner_radius = CornerRadius::same(7);
-        widget.expansion = 0.0;
-    }
-    visuals.widgets.hovered.bg_stroke.color = palette.muted;
-    visuals.widgets.active.bg_stroke.color = palette.accent;
-    visuals.widgets.open.bg_stroke.color = palette.accent;
-    visuals.widgets.active.weak_bg_fill = palette.accent_tint;
-    visuals.widgets.open.weak_bg_fill = palette.accent_tint;
-    style.visuals = visuals;
+    configure_visuals(&mut style, Palette::with_glass(dark, glass, accent), 6);
     style.animation_time = 0.16;
     style.spacing.item_spacing = vec2(5.0, 4.0);
     style.spacing.button_padding = vec2(5.0, 4.0);
@@ -287,12 +317,100 @@ pub fn configure(ctx: &egui::Context, dark: bool, glass: bool) {
     ctx.set_style_of(theme, style);
 }
 
+pub fn settings_style(style: &egui::Style, accent: Accent) -> egui::Style {
+    let mut style = style.clone();
+    let palette = Palette::with_glass(style.visuals.dark_mode, false, accent);
+    configure_visuals(&mut style, palette, 4);
+    style.visuals.menu_corner_radius = CornerRadius::same(4);
+    style.spacing.interact_size.y = 24.0;
+    // The settings page is drawn on glass: no control wears a border and every
+    // control surface is a translucent wash over whatever sits behind it.
+    let wash = |alpha: u8| {
+        if palette.dark {
+            Color32::from_white_alpha(alpha)
+        } else {
+            Color32::from_black_alpha(alpha)
+        }
+    };
+    let widgets = &mut style.visuals.widgets;
+    for widget in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        widget.bg_stroke = Stroke::NONE;
+    }
+    widgets.inactive.bg_fill = wash(14);
+    widgets.inactive.weak_bg_fill = wash(14);
+    widgets.hovered.bg_fill = wash(30);
+    widgets.hovered.weak_bg_fill = wash(30);
+    widgets.active.bg_fill = wash(36);
+    widgets.active.weak_bg_fill = palette.accent.gamma_multiply(0.22);
+    widgets.open.bg_fill = wash(36);
+    widgets.open.weak_bg_fill = palette.accent.gamma_multiply(0.22);
+    style.visuals.text_edit_bg_color = Some(wash(12));
+    style
+}
+
+fn configure_visuals(style: &mut egui::Style, palette: Palette, control_radius: u8) {
+    let dark = palette.dark;
+
+    let mut visuals = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
+    visuals.panel_fill = palette.canvas;
+    visuals.window_fill = palette.panel;
+    visuals.extreme_bg_color = palette.well;
+    visuals.text_edit_bg_color = Some(palette.well);
+    visuals.faint_bg_color = palette.raised;
+    visuals.override_text_color = Some(palette.text);
+    visuals.weak_text_color = Some(palette.muted);
+    visuals.hyperlink_color = palette.accent;
+    visuals.warn_fg_color = palette.accent;
+    visuals.error_fg_color = palette.danger;
+    visuals.selection.bg_fill = palette.accent_tint;
+    visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
+    visuals.window_corner_radius = CornerRadius::same(6);
+    visuals.menu_corner_radius = CornerRadius::same(6);
+    visuals.window_stroke = Stroke::new(1.0_f32, palette.line);
+    visuals.window_shadow = shadow(palette);
+    visuals.popup_shadow = shadow(palette);
+    if palette.glass {
+        // A deeper tint keeps text legible when a menu overlaps other controls.
+        visuals.window_fill = Palette::new(dark).panel.gamma_multiply(0.86);
+    }
+
+    for widget in [
+        &mut visuals.widgets.noninteractive,
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.bg_fill = palette.raised;
+        widget.weak_bg_fill = palette.raised;
+        widget.bg_stroke = Stroke::new(1.0_f32, palette.line);
+        widget.fg_stroke.color = palette.text;
+        widget.corner_radius = CornerRadius::same(control_radius);
+        widget.expansion = 0.0;
+    }
+    visuals.widgets.hovered.bg_stroke.color = palette.muted;
+    visuals.widgets.active.bg_stroke.color = palette.accent;
+    visuals.widgets.open.bg_stroke.color = palette.accent;
+    visuals.widgets.active.weak_bg_fill = palette.accent_tint;
+    visuals.widgets.open.weak_bg_fill = palette.accent_tint;
+    style.visuals = visuals;
+}
+
 pub fn surface(ui: &Ui) -> Frame {
     let palette = Palette::get(ui);
     Frame::new()
-        .fill(palette.panel)
+        .fill(palette.well)
         .stroke(Stroke::new(1.0_f32, palette.line))
-        .corner_radius(14)
+        .corner_radius(6)
         .inner_margin(5)
 }
 
@@ -306,7 +424,169 @@ pub fn opaque_window_fill(style: &egui::Style) -> Color32 {
 }
 
 pub fn dialog(style: &egui::Style) -> Frame {
-    Frame::window(style).inner_margin(5).corner_radius(16)
+    Frame::window(style).inner_margin(5).corner_radius(6)
+}
+
+/// Settings glass: the dialog is a translucent sheet over the blurred gallery,
+/// each layer is only a wash over the one below it.
+pub fn glass_panel(palette: Palette) -> Color32 {
+    // Nearly opaque: the gallery behind the sheet should read as a colour wash,
+    // not as legible text sitting right next to the dialog's own labels.
+    if palette.dark {
+        Color32::from_rgba_unmultiplied(18, 21, 28, 226)
+    } else {
+        Color32::from_rgba_unmultiplied(252, 252, 254, 233)
+    }
+}
+
+/// The navigation column stays darker than the content, so the split reads
+/// without a hard border.
+pub fn glass_sidebar(palette: Palette) -> Color32 {
+    if palette.dark {
+        Color32::from_rgba_unmultiplied(8, 10, 14, 238)
+    } else {
+        Color32::from_rgba_unmultiplied(236, 238, 244, 242)
+    }
+}
+
+pub fn glass_card(palette: Palette) -> Color32 {
+    if palette.dark {
+        Color32::from_rgba_unmultiplied(23, 27, 36, 176)
+    } else {
+        // Without an outline the light card needs its own tone: a touch of
+        // cool grey against the near-white pane.
+        Color32::from_rgba_unmultiplied(243, 245, 250, 236)
+    }
+}
+
+/// A recessed track: the segmented control needs a groove darker than the
+/// pane it sits on, so the selection reads as a raised chip.
+pub fn glass_track(palette: Palette) -> Color32 {
+    if palette.dark {
+        Color32::from_black_alpha(70)
+    } else {
+        Color32::from_black_alpha(16)
+    }
+}
+
+/// Fades scrolled content into the bottom of a pane, so a clipped card reads as
+/// "more below" instead of a cut.
+pub fn paint_scroll_fade(painter: &egui::Painter, rect: Rect, palette: Palette) {
+    let solid = if palette.dark {
+        Color32::from_rgba_unmultiplied(12, 14, 19, 236)
+    } else {
+        Color32::from_rgba_unmultiplied(246, 247, 250, 238)
+    };
+    let clear = Color32::TRANSPARENT;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), clear);
+    mesh.colored_vertex(rect.right_top(), clear);
+    mesh.colored_vertex(rect.right_bottom(), solid);
+    mesh.colored_vertex(rect.left_bottom(), solid);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Hairline of a glass surface. The top rim uses a stronger alpha, the bottom
+/// one almost none, which is what makes a flat rectangle read as a pane.
+pub fn glass_edge(palette: Palette, alpha: u8) -> Color32 {
+    if palette.dark {
+        Color32::from_white_alpha(alpha)
+    } else {
+        Color32::from_black_alpha(alpha)
+    }
+}
+
+/// Paints the rim of a glass surface: a faint outline, a bright reflection on
+/// the top edge and an almost invisible bottom edge.
+pub fn paint_glass_rim(painter: &egui::Painter, rect: Rect, radius: u8, palette: Palette) {
+    let inset = f32::from(radius) * 0.5;
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, glass_edge(palette, if palette.dark { 34 } else { 26 })),
+        egui::StrokeKind::Inside,
+    );
+    let top = Rect::from_min_max(
+        pos2(rect.left() + inset, rect.top() + 0.5),
+        pos2(rect.right() - inset, rect.top() + 1.5),
+    );
+    painter.rect_filled(top, 0, glass_edge(palette, if palette.dark { 58 } else { 40 }));
+    let bottom = Rect::from_min_max(
+        pos2(rect.left() + inset, rect.bottom() - 1.5),
+        pos2(rect.right() - inset, rect.bottom() - 0.5),
+    );
+    painter.rect_filled(bottom, 0, glass_edge(palette, if palette.dark { 8 } else { 6 }));
+}
+
+/// A single faint wash of the accent across the top edge of the sheet.
+///
+/// Glass catches light from above; it does not grow coloured blobs in its
+/// middle. One linear falloff is enough to make the pane read as a material.
+pub fn glass_sheen(rect: Rect, palette: Palette) -> egui::Shape {
+    let tint = palette
+        .accent
+        .gamma_multiply(if palette.dark { 0.045 } else { 0.015 });
+    let reach = (rect.height() * 0.30).clamp(96.0, 210.0);
+    let strip = Rect::from_min_size(rect.min, vec2(rect.width(), reach));
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(strip.left_top(), tint);
+    mesh.colored_vertex(strip.right_top(), tint);
+    mesh.colored_vertex(strip.right_bottom(), Color32::TRANSPARENT);
+    mesh.colored_vertex(strip.left_bottom(), Color32::TRANSPARENT);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    egui::Shape::mesh(mesh)
+}
+
+/// Grain for the sheet: a 128 px monochrome tile, repeated without stretching.
+///
+/// Kept around 2% so it reads as a surface under the pointer, never as noise on
+/// top of the text; it is painted under the content, not over it.
+pub fn glass_grain(ctx: &egui::Context, rect: Rect, palette: Palette) -> egui::Shape {
+    const TILE: f32 = 128.0;
+    let id = egui::Id::new("settings_glass_grain");
+    let texture = ctx
+        .data(|data| data.get_temp::<egui::TextureHandle>(id))
+        .unwrap_or_else(|| {
+            let mut seed = 0x2545_f491_u32;
+            let mut pixels = Vec::with_capacity(128 * 128);
+            for _ in 0..128 * 128 {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let value = (seed >> 24) as u8;
+                pixels.push(Color32::from_rgba_premultiplied(value, value, value, value));
+            }
+            let handle = ctx.load_texture(
+                "settings_glass_grain",
+                egui::ColorImage::new([128, 128], pixels),
+                egui::TextureOptions::NEAREST_REPEAT,
+            );
+            ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
+            handle
+        });
+    let tint = if palette.dark {
+        Color32::from_white_alpha(5)
+    } else {
+        Color32::from_black_alpha(3)
+    };
+    let uv_max = vec2(rect.width() / TILE, rect.height() / TILE);
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    for (pos, uv) in [
+        (rect.left_top(), pos2(0.0, 0.0)),
+        (rect.right_top(), pos2(uv_max.x, 0.0)),
+        (rect.right_bottom(), pos2(uv_max.x, uv_max.y)),
+        (rect.left_bottom(), pos2(0.0, uv_max.y)),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv,
+            color: tint,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    egui::Shape::mesh(mesh)
 }
 
 fn shadow(palette: Palette) -> egui::epaint::Shadow {

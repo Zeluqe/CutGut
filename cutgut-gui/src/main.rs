@@ -6,20 +6,29 @@ mod audio;
 mod background_loops;
 mod background_motion;
 mod drag_out;
+mod ffmpeg_setup;
 mod gallery;
 mod game_icons;
 mod i18n;
 mod icons;
+mod keybinds;
 mod library;
 mod log;
 mod player;
 mod process;
+#[cfg(windows)]
+mod recorder_engine;
+mod recorder_service;
+mod tray;
 mod scrub;
 mod settings;
+#[cfg(windows)]
+mod single_instance;
 mod steam_icons;
 mod still_preview;
 mod swirl;
 mod theme;
+mod update;
 mod widgets;
 
 use app::CutGutApp;
@@ -30,6 +39,40 @@ pub(crate) fn app_icon() -> eframe::egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    // Recorder mode: same binary, hidden capture process (see
+    // `recorder_engine`). The GUI owns it through `recorder_service` and
+    // talks over stdin/stdout JSON lines; there is no window to show.
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(position) = args.iter().position(|arg| arg == "--recorder") {
+            let code = match args.get(position + 1) {
+                Some(path) => recorder_engine::run(std::path::Path::new(path)),
+                None => 2,
+            };
+            std::process::exit(code);
+        }
+    }
+    // Portable self-update hand-off: the replacement build was spawned by
+    // the old instance with `--wait-for-pid <old pid>` (see
+    // `update::install_in_place`). Wait for that process to exit before
+    // touching the single-instance guard below, or this copy would signal
+    // the dying instance to show itself and exit instead of taking over.
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(pid) = crate::single_instance::wait_pid_from_args(&args) {
+            crate::single_instance::wait_for_pid(pid);
+        }
+    }
+    // One GUI instance per session: a second launch signals the running
+    // one to show itself (window or tray) and exits immediately, so its
+    // recorder is never duplicated. The guard lives until process exit.
+    #[cfg(windows)]
+    let _instance_guard = match crate::single_instance::acquire() {
+        crate::single_instance::Acquire::First(guard) => Some(guard),
+        crate::single_instance::Acquire::AlreadyRunning => return Ok(()),
+    };
     // Frame pacing and `waveOut` both round their waits to the system timer
     // tick; at the Windows default (15.6 ms) that is a whole frame of judder.
     let _timer = player::TimerResolution::raise();
@@ -38,6 +81,7 @@ fn main() -> eframe::Result<()> {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([1240.0, 860.0])
             .with_min_inner_size([900.0, 620.0])
+            .with_decorations(false)
             .with_icon(app_icon())
             .with_title("CutGut"),
         ..Default::default()

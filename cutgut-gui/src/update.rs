@@ -1,0 +1,1044 @@
+//! Update check against the GitHub release feed.
+//!
+//! The check is read-only: it tells the user a newer build exists and renders
+//! the release notes. Installing is a second, explicit step — an installer is
+//! started in silent mode, while a portable `CutGut.exe` replaces the running
+//! file in place, so the Start-menu shortcut keeps opening the newest build.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
+use std::time::Duration;
+
+use eframe::egui::{self, FontId, RichText};
+use egui::text::{LayoutJob, TextFormat};
+use serde_json::Value;
+
+use crate::theme::Palette;
+
+pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+pub const BUILD_DATE: &str = "2026-11-22";
+
+/// Optional developer override sitting next to the executable (see
+/// `local_version`). Shipped builds carry no such file.
+pub const LOCAL_VERSION_FILE: &str = "local-version.txt";
+pub const RELEASES: &str = "https://github.com/Zeluqe/CutGut/releases";
+const API: &str = "https://api.github.com/repos/Zeluqe/CutGut/releases/latest";
+const FEED: &str = "https://api.github.com/repos/Zeluqe/CutGut/releases?per_page=12";
+
+#[derive(Clone, Debug)]
+pub struct Release {
+    pub version: String,
+    pub tag: String,
+    pub date: String,
+    pub url: String,
+    pub notes: String,
+    pub asset_url: Option<String>,
+    pub asset_name: Option<String>,
+    /// Size of the file the button downloads, in bytes.
+    pub asset_size: Option<u64>,
+    /// Size of the unpacked `CutGut.exe`, so the dialog can show how much the
+    /// installed app grows compared with the running build.
+    pub app_size: Option<u64>,
+    /// Pre-release build, offered only on the beta channel.
+    pub prerelease: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Status {
+    Idle,
+    Checking,
+    UpToDate,
+    /// The local override version is ahead of the latest GitHub release:
+    /// a development build, never a downgrade target.
+    LocalAhead,
+    Available(Release),
+    Failed(String),
+}
+
+pub fn current_label() -> String {
+    match local_version() {
+        Some(version) => format!("{version} (local)"),
+        None => format!("{CURRENT} ({BUILD_DATE})"),
+    }
+}
+
+/// The version from a `local-version.txt` file next to the running
+/// executable, when one is present and its first non-comment line looks
+/// like a version. This is the developer's escape hatch while a newer
+/// build exists only locally: set the file above the GitHub latest
+/// (e.g. `0.2.2-local`) and the updater reports the local build as
+/// ahead instead of offering the older published release. Deleting the
+/// file (or shipping a build without one) restores the embedded version.
+pub fn local_version() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let path = exe.parent()?.join(LOCAL_VERSION_FILE);
+    let text = std::fs::read_to_string(path).ok()?;
+    parse_local_version(&text)
+}
+
+fn parse_local_version(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let version = line.trim_start_matches('v');
+        let valid = version
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_digit())
+            && version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'));
+        return valid.then(|| version.to_owned());
+    }
+    None
+}
+
+/// Effective current version: the local override when present, else the
+/// version embedded at compile time.
+pub fn effective_current() -> String {
+    local_version().unwrap_or_else(|| CURRENT.to_owned())
+}
+
+pub fn check(ctx: egui::Context, beta: bool) -> Receiver<Status> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let status = if let Ok(fake) = std::env::var("CUTGUT_FAKE_UPDATE") {
+            fake_release(&fake)
+        } else {
+            fetch_latest(beta).map(|release| {
+                let local = local_version();
+                let current = local.as_deref().unwrap_or(CURRENT);
+                if is_newer(current, &release.tag) {
+                    Status::Available(release)
+                } else if local.is_some() && is_ahead(current, &release.tag) {
+                    Status::LocalAhead
+                } else {
+                    Status::UpToDate
+                }
+            })
+        };
+        let _ = tx.send(status.unwrap_or_else(Status::Failed));
+        ctx.request_repaint();
+    });
+    rx
+}
+
+fn fake_release(version: &str) -> Result<Status, String> {
+    let version = version.trim().trim_start_matches('v').to_owned();
+    // Optional test hook: point the fake release at a local setup or a test
+    // asset, e.g. CUTGUT_FAKE_UPDATE_ASSET=file:///D:/build/CutGut-Setup.exe.
+    let asset_url = std::env::var("CUTGUT_FAKE_UPDATE_ASSET")
+        .ok()
+        .filter(|url| !url.trim().is_empty());
+    let asset_name = asset_url.as_deref().and_then(|url| {
+        url.rsplit(['/', '\\'])
+            .next()
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+    });
+    let notes = std::env::var_os("CUTGUT_FAKE_UPDATE_NOTES")
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .unwrap_or_else(default_fake_notes);
+    Ok(Status::Available(Release {
+        tag: format!("v{version}"),
+        version: version.clone(),
+        date: "test build".to_owned(),
+        url: RELEASES.to_owned(),
+        notes,
+        asset_url,
+        asset_name,
+        // Plausible numbers so the update dialog can be screenshotted locally.
+        asset_size: Some(31_500_000),
+        app_size: Some(62_000_000),
+        prerelease: false,
+    }))
+}
+
+fn default_fake_notes() -> String {
+    r#"This is a local test of the update window for **CutGut**.
+
+### Fixes
+
+- The notes are rendered as headings, **bold** text and `inline code`.
+- The card scrolls on its own; the gallery behind it stays still.
+
+### Files
+
+- `CutGut.exe` — the editor and gallery.
+- `cutgut-cli.zip` — the command-line build (`cutgut.exe`).
+"#
+    .to_owned()
+}
+
+fn fetch_json(url: &str) -> Result<Value, String> {
+    let output = cutgut::ffmpeg::command("curl.exe")
+        .args([
+            "-sL",
+            "--fail",
+            "--max-time",
+            "12",
+            "-H",
+            "User-Agent: CutGut",
+        ])
+        .arg(url)
+        .output()
+        .map_err(|error| format!("Could not run curl: {error}"))?;
+    if !output.status.success() {
+        return Err("The GitHub release feed could not be reached.".to_owned());
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("The release feed was not valid JSON: {error}"))
+}
+
+fn fetch_latest(beta: bool) -> Result<Release, String> {
+    if beta {
+        let value = fetch_json(FEED)?;
+        let release = value
+            .as_array()
+            .and_then(|items| {
+                items
+                    .iter()
+                    .find(|item| !item["draft"].as_bool().unwrap_or(false))
+            })
+            .and_then(release_from_json);
+        return release.ok_or_else(|| "The release feed had no usable release.".to_owned());
+    }
+    let value = fetch_json(API)?;
+    release_from_json(&value).ok_or_else(|| "The release feed had no usable release.".to_owned())
+}
+
+/// The release history for the timeline: newest first, drafts skipped.
+pub fn history(ctx: egui::Context) -> Receiver<Vec<Release>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let releases = fetch_json(FEED)
+            .ok()
+            .and_then(|value| value.as_array().cloned())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter(|item| !item["draft"].as_bool().unwrap_or(false))
+                    .filter_map(release_from_json)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let _ = tx.send(releases);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// Bullets for the compact changelog. File lists from the release body are
+/// dropped (the app already picks the right asset), and long sentences end on
+/// a word boundary with an ellipsis instead of being cut mid-word.
+pub fn summary_bullets(notes: &str, max: usize, limit: usize) -> Vec<String> {
+    // A markdown bullet may wrap over several source lines; they are glued
+    // back together so the card never shows a sentence that stops half-way.
+    let mut bullets: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut skipping = false;
+    fn flush(bullets: &mut Vec<String>, current: &mut String, limit: usize) {
+        let text = current.trim();
+        if !text.is_empty() && !is_asset_line(text) {
+            bullets.push(shorten(text, limit));
+        }
+        current.clear();
+    }
+    for line in notes.lines() {
+        let text = line.trim();
+        if text.is_empty() {
+            flush(&mut bullets, &mut current, limit);
+            continue;
+        }
+        if let Some((_, title)) = heading(text) {
+            flush(&mut bullets, &mut current, limit);
+            skipping = is_asset_title(title);
+            continue;
+        }
+        if skipping {
+            continue;
+        }
+        let cleaned = text.replace("**", "").replace('`', "");
+        let cleaned = cleaned.trim();
+        if let Some(item) = bullet(cleaned) {
+            flush(&mut bullets, &mut current, limit);
+            if bullets.len() >= max {
+                break;
+            }
+            current.push_str(item.trim());
+        } else if !current.is_empty() && !cleaned.starts_with('|') {
+            current.push(' ');
+            current.push_str(cleaned);
+        }
+    }
+    flush(&mut bullets, &mut current, limit);
+    bullets.truncate(max);
+    bullets
+}
+
+/// Sections of a release body that only list the packaged files.
+fn is_asset_title(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    ["download", "asset", "file", "pacz", "plik"]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
+fn is_asset_line(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [".exe", ".zip", ".7z", ".sha256", "sha256", "cutgut-cli"]
+        .iter()
+        .any(|word| lower.contains(word))
+}
+
+fn shorten(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut short = String::new();
+    let mut width = 0;
+    for word in text.split_whitespace() {
+        let next = width + word.chars().count() + usize::from(!short.is_empty());
+        if next > limit {
+            break;
+        }
+        if !short.is_empty() {
+            short.push(' ');
+        }
+        short.push_str(word);
+        width = next;
+    }
+    short.push('…');
+    short
+}
+
+fn release_from_json(value: &Value) -> Option<Release> {
+    let tag = value["tag_name"].as_str()?.to_owned();
+    let version = tag
+        .trim_start_matches('v')
+        .split(['-', '+'])
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    if version.is_empty() {
+        return None;
+    }
+    let date = tag
+        .split_once('-')
+        .map(|(_, date)| date.to_owned())
+        .or_else(|| {
+            value["published_at"]
+                .as_str()
+                .and_then(|date| date.get(..10))
+                .map(str::to_owned)
+        })
+        .unwrap_or_default()
+        // Tags write the date as 2026.11.22; the UI shows one format only.
+        .replace('.', "-");
+    let assets = release_assets(value);
+    let chosen = pick_asset(&assets);
+    Some(Release {
+        version,
+        tag: tag.clone(),
+        date,
+        url: value["html_url"].as_str().unwrap_or(RELEASES).to_owned(),
+        notes: value["body"].as_str().unwrap_or_default().to_owned(),
+        asset_name: chosen.map(|asset| asset.name.clone()),
+        asset_url: chosen.map(|asset| asset.url.clone()),
+        asset_size: chosen.map(|asset| asset.size).filter(|size| *size > 0),
+        app_size: assets
+            .iter()
+            .find(|asset| asset.name.eq_ignore_ascii_case("CutGut.exe"))
+            .map(|asset| asset.size)
+            .filter(|size| *size > 0),
+        prerelease: value["prerelease"].as_bool().unwrap_or(false),
+    })
+}
+
+struct Asset {
+    name: String,
+    url: String,
+    size: u64,
+}
+
+fn release_assets(value: &Value) -> Vec<Asset> {
+    value["assets"]
+        .as_array()
+        .map(|assets| {
+            assets
+                .iter()
+                .filter_map(|asset| {
+                    Some(Asset {
+                        name: asset["name"].as_str()?.to_owned(),
+                        url: asset["browser_download_url"].as_str()?.to_owned(),
+                        size: asset["size"].as_u64().unwrap_or_default(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn pick_asset(assets: &[Asset]) -> Option<&Asset> {
+    let lower = |name: &str| name.to_ascii_lowercase();
+    assets
+        .iter()
+        .find(|asset| lower(&asset.name).contains("setup") && lower(&asset.name).ends_with(".exe"))
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|asset| asset.name.eq_ignore_ascii_case("CutGut.exe"))
+        })
+        .or_else(|| {
+            assets.iter().find(|asset| {
+                let name = lower(&asset.name);
+                name.ends_with(".exe") && !name.contains("cli")
+            })
+        })
+}
+
+/// Size of the running executable, so the dialog can show how much the
+/// installed app grows compared with this build.
+pub fn installed_size() -> Option<u64> {
+    std::env::current_exe()
+        .ok()?
+        .metadata()
+        .ok()
+        .map(|metadata| metadata.len())
+        .filter(|size| *size > 0)
+}
+
+/// A background download: the receiver reports where it saved the file, and
+/// `bytes` is updated while curl writes so the button can show progress.
+pub struct Download {
+    pub rx: Receiver<Result<PathBuf, String>>,
+    pub bytes: Arc<AtomicU64>,
+}
+
+/// Downloads the release asset into the user's Downloads folder.
+pub fn download(release: &Release, ctx: egui::Context) -> Download {
+    let release = release.clone();
+    let (tx, rx) = mpsc::channel();
+    let bytes = Arc::new(AtomicU64::new(0));
+    let counter = bytes.clone();
+    std::thread::spawn(move || {
+        let result = download_asset(&release, &counter, &ctx);
+        if let Ok(path) = &result {
+            if let Ok(meta) = std::fs::metadata(path) {
+                counter.store(meta.len(), Ordering::Relaxed);
+            }
+        }
+        let _ = tx.send(result);
+        ctx.request_repaint();
+    });
+    Download { rx, bytes }
+}
+
+fn download_asset(
+    release: &Release,
+    bytes: &Arc<AtomicU64>,
+    ctx: &egui::Context,
+) -> Result<PathBuf, String> {
+    let url = release
+        .asset_url
+        .as_deref()
+        .ok_or_else(|| "This release has no downloadable executable.".to_owned())?;
+    let directory = downloads_dir();
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let asset = release
+        .asset_name
+        .clone()
+        .unwrap_or_else(|| format!("CutGut-{}.exe", release.version));
+    let asset = if asset.eq_ignore_ascii_case("CutGut.exe") {
+        format!("CutGut-{}.exe", release.version)
+    } else {
+        asset
+    };
+    let path = match unique_path(directory.join(asset)) {
+        Some(path) => path,
+        None => return Err("Could not find a free file name in the downloads folder.".to_owned()),
+    };
+    // Keep the partial file out of the way until curl finishes: a broken
+    // download must never leave a runnable-looking .exe behind.
+    let partial = path.with_extension("part");
+    // Watch the partial file so the button fills up while curl writes it.
+    let watch = partial.clone();
+    let counter = bytes.clone();
+    let repaint = ctx.clone();
+    let finished = Arc::new(AtomicBool::new(false));
+    let stop = finished.clone();
+    let watcher = std::thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            if let Ok(meta) = std::fs::metadata(&watch) {
+                counter.store(meta.len(), Ordering::Relaxed);
+                repaint.request_repaint();
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+    });
+    let status = cutgut::ffmpeg::command("curl.exe")
+        .args([
+            "-L",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--max-time",
+            "300",
+            "--output",
+        ])
+        .arg(&partial)
+        .arg(url)
+        .status()
+        .map_err(|error| format!("Could not run curl: {error}"))?;
+    finished.store(true, Ordering::Relaxed);
+    let _ = watcher.join();
+    if !status.success() || !partial.is_file() {
+        let _ = std::fs::remove_file(&partial);
+        return Err("Check the connection and try again.".to_owned());
+    }
+    std::fs::rename(&partial, &path).map_err(|error| {
+        let _ = std::fs::remove_file(&partial);
+        format!("Could not save the update: {error}")
+    })?;
+    Ok(path)
+}
+
+fn unique_path(path: PathBuf) -> Option<PathBuf> {
+    if !path.exists() {
+        return Some(path);
+    }
+    let stem = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "CutGut".to_owned());
+    let extension = path
+        .extension()
+        .map(|extension| extension.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "exe".to_owned());
+    for index in 2.. {
+        let candidate = path.with_file_name(format!("{stem}-{index}.{extension}"));
+        if !candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn downloads_dir() -> PathBuf {
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let directory = PathBuf::from(profile).join("Downloads");
+        if std::fs::create_dir_all(&directory).is_ok() && directory.is_dir() {
+            return directory;
+        }
+    }
+    std::env::temp_dir()
+}
+
+pub fn show_in_folder(path: &Path) {
+    let _ = cutgut::ffmpeg::command("explorer")
+        .arg(format!("/select,{}", path.display()))
+        .spawn();
+}
+
+/// The in-app update prefers the Inno Setup asset, which also refreshes the
+/// Start-menu shortcut; a portable build is installed by `install_in_place`.
+pub fn is_installer(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map(|name| {
+            let name = name.to_ascii_lowercase();
+            name.contains("setup") && name.ends_with(".exe")
+        })
+        .unwrap_or(false)
+}
+
+/// Starts the downloaded installer and lets it close this copy. The setup uses
+/// the same AppId and install directory, so it replaces the old build and its
+/// Start-menu shortcut instead of adding a second entry.
+pub fn run_installer(path: &Path) -> Result<(), String> {
+    if !is_installer(path) {
+        return Err("The downloaded file is not an installer.".to_owned());
+    }
+    let mut command = std::process::Command::new(path);
+    command.args([
+        "/SILENT",
+        "/CLOSEAPPLICATIONS",
+        "/FORCECLOSEAPPLICATIONS",
+        "/NORESTART",
+    ]);
+    if let Some(parent) = path.parent() {
+        command.current_dir(parent);
+    }
+    command
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| format!("Could not start the installer: {error}"))
+}
+
+/// Smallest file that can plausibly be a CutGut build; guards against an
+/// error page saved as `.exe`.
+const MIN_BUILD_BYTES: u64 = 1_000_000;
+
+/// A portable build: a bare `CutGut.exe` that can replace this one.
+pub fn is_build(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        && !is_installer(path)
+}
+
+/// Flag handed to the restarted copy so it waits for this process to exit
+/// before taking the single-instance mutex (see
+/// `single_instance::wait_for_pid`). Duplicated there because the
+/// single-instance module is Windows-only and this one is not; keep the
+/// two spellings in sync.
+const WAIT_FOR_PID_FLAG: &str = "--wait-for-pid";
+
+/// Replaces the running executable with the downloaded build and restarts
+/// into it. Windows lets a process rename its own image, and the path does
+/// not change, so the Start-menu shortcut that opened this copy keeps
+/// pointing at CutGut; the previous file stays next to it as `<name>.old`.
+///
+/// The new copy is spawned with `--wait-for-pid <this pid>`: it blocks in
+/// `wait_for_pid` *before* acquiring the single-instance guard, and the
+/// caller then exits, which releases the mutex and lets the waiting copy
+/// take over. Without the wait the new copy would signal this process to
+/// show its window and bow out, and the user would be left hunting for the
+/// shortcut after clicking "Download & restart".
+pub fn install_in_place(downloaded: &Path) -> Result<(), String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("Could not locate the running CutGut: {error}"))?;
+    replace_exe(&exe, downloaded)?;
+    restart_self(&exe)
+}
+
+/// Spawns the build now sitting at `exe` (the replacement just moved into
+/// place) and tells it to wait for this process to exit first. Dropping
+/// the `Child` handle does not terminate the detached copy.
+fn restart_self(exe: &Path) -> Result<(), String> {
+    let own_args: Vec<String> = std::env::args().collect();
+    let mut args = vec![WAIT_FOR_PID_FLAG.to_string(), std::process::id().to_string()];
+    args.extend(forwarded_args(&own_args));
+    let mut command = std::process::Command::new(exe);
+    command.args(&args);
+    if let Some(parent) = exe.parent() {
+        command.current_dir(parent);
+    }
+    command.spawn().map(|_| ()).map_err(|error| {
+        format!("The new build is in place, but CutGut could not be restarted: {error}")
+    })
+}
+
+/// The arguments to forward to the restarted copy: everything this
+/// instance was launched with, except any `--wait-for-pid` hand-off
+/// (ours names a pid that is about to be gone, and forwarding it would
+/// make the copy wait on a stranger) and the program name.
+fn forwarded_args(args: &[String]) -> Vec<String> {
+    let joined_prefix = format!("{WAIT_FOR_PID_FLAG}=");
+    let mut forwarded = Vec::new();
+    let mut index = 1;
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == WAIT_FOR_PID_FLAG {
+            index += 2;
+        } else if arg.starts_with(&joined_prefix) {
+            index += 1;
+        } else {
+            forwarded.push(arg.clone());
+            index += 1;
+        }
+    }
+    forwarded
+}
+
+/// Drops the downloaded copy once it is in place. Antivirus scanners can hold
+/// a fresh `.exe` for a moment, so retry briefly before giving up.
+pub fn remove_downloaded(path: &Path) {
+    for _ in 0..8 {
+        if std::fs::remove_file(path).is_ok() || !path.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn replace_exe(exe: &Path, downloaded: &Path) -> Result<(), String> {
+    let meta = std::fs::metadata(downloaded)
+        .map_err(|error| format!("Could not read the update: {error}"))?;
+    if meta.len() < MIN_BUILD_BYTES {
+        return Err("The downloaded file looks incomplete.".to_owned());
+    }
+    let mut magic = [0_u8; 2];
+    if let Ok(mut file) = std::fs::File::open(downloaded) {
+        use std::io::Read;
+        if file.read_exact(&mut magic).is_err() || &magic != b"MZ" {
+            return Err("The downloaded file is not a CutGut build.".to_owned());
+        }
+    }
+    let name = exe
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("CutGut.exe")
+        .to_owned();
+    let fresh = exe.with_file_name(format!("{name}.new"));
+    let old = exe.with_file_name(format!("{name}.old"));
+    std::fs::copy(downloaded, &fresh)
+        .map_err(|error| format!("Could not stage the update: {error}"))?;
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(exe, &old).map_err(|error| {
+        let _ = std::fs::remove_file(&fresh);
+        format!("Could not close the old build: {error}")
+    })?;
+    std::fs::rename(&fresh, exe).map_err(|error| {
+        // Never leave the folder without a runnable CutGut.
+        let _ = std::fs::rename(&old, exe);
+        format!("Could not place the new build: {error}")
+    })?;
+    Ok(())
+}
+
+/// A deliberately small Markdown renderer for release notes: headings, bullet
+/// lists, **bold** and `inline code`. It is enough for the GitHub release body
+/// and avoids pulling a full Markdown/HTML stack into the binary.
+pub fn release_notes_ui(ui: &mut egui::Ui, notes: &str) {
+    let palette = Palette::get(ui);
+    let mut lines = notes.lines().peekable();
+    while let Some(line) = lines.next() {
+        let text = line.trim();
+        if text.is_empty() {
+            ui.add_space(5.0);
+            continue;
+        }
+        if let Some((level, heading)) = heading(text) {
+            let size = match level {
+                1 => 23.0,
+                2 => 18.5,
+                _ => 15.5,
+            };
+            ui.add_space(if level <= 2 { 6.0 } else { 5.0 });
+            ui.label(
+                RichText::new(heading)
+                    .size(size)
+                    .strong()
+                    .color(palette.accent),
+            );
+            ui.add_space(2.0);
+            continue;
+        }
+        if let Some(item) = bullet(text) {
+            // GitHub wraps long bullets across source lines; keep the
+            // continuation with the bullet instead of turning it into a
+            // separate paragraph at the left edge.
+            let mut item = item.to_owned();
+            while let Some(next) = lines.peek() {
+                let next = next.trim();
+                if next.is_empty() || heading(next).is_some() || bullet(next).is_some() {
+                    break;
+                }
+                item.push(' ');
+                item.push_str(next);
+                lines.next();
+            }
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new("•").size(14.5).color(palette.accent));
+                ui.add(egui::Label::new(inline_job(&item, 13.5, &palette)).wrap());
+            });
+            ui.add_space(2.0);
+            continue;
+        }
+        // Join soft-wrapped Markdown paragraphs until the next block.
+        let mut paragraph = text.to_owned();
+        while let Some(next) = lines.peek() {
+            let next = next.trim();
+            if next.is_empty() || heading(next).is_some() || bullet(next).is_some() {
+                break;
+            }
+            paragraph.push(' ');
+            paragraph.push_str(next);
+            lines.next();
+        }
+        ui.add(egui::Label::new(inline_job(&paragraph, 13.5, &palette)).wrap());
+        ui.add_space(3.0);
+    }
+}
+
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let level = line
+        .chars()
+        .take_while(|character| *character == '#')
+        .count();
+    if level == 0 || level > 6 {
+        return None;
+    }
+    let rest = line[level..].strip_prefix(' ')?.trim();
+    if rest.is_empty() {
+        None
+    } else {
+        Some((level, rest))
+    }
+}
+
+fn bullet(line: &str) -> Option<&str> {
+    line.strip_prefix("- ")
+        .or_else(|| line.strip_prefix("* "))
+        .or_else(|| line.strip_prefix("• "))
+        .map(str::trim)
+}
+
+fn inline_job(text: &str, size: f32, palette: &Palette) -> LayoutJob {
+    let normal = TextFormat {
+        font_id: FontId::proportional(size),
+        color: palette.text,
+        ..Default::default()
+    };
+    let bold = TextFormat {
+        font_id: FontId::proportional(size),
+        color: palette.accent,
+        ..Default::default()
+    };
+    let code = TextFormat {
+        font_id: FontId::monospace(size - 0.5),
+        color: palette.text,
+        background: palette.raised,
+        ..Default::default()
+    };
+    let mut job = LayoutJob::default();
+    let mut index = 0;
+    while index < text.len() {
+        let rest = &text[index..];
+        if let Some(code_text) = rest.strip_prefix('`') {
+            if let Some(end) = code_text.find('`') {
+                job.append(&code_text[..end], 0.0, code.clone());
+                index += end + 2;
+                continue;
+            }
+        }
+        if let Some(bold_text) = rest.strip_prefix("**") {
+            if let Some(end) = bold_text.find("**") {
+                job.append(&bold_text[..end], 0.0, bold.clone());
+                index += end + 4;
+                continue;
+            }
+        }
+        let next = rest
+            .find(['`', '*'])
+            .filter(|next| *next > 0)
+            .unwrap_or(rest.len());
+        job.append(&rest[..next], 0.0, normal.clone());
+        index += next;
+    }
+    job
+}
+
+/// Numeric compare of the `MAJOR.MINOR.PATCH` part. When the version is equal,
+/// a later build date still counts as an update, because the release scheme puts
+/// the date in the tag.
+pub fn is_newer(current: &str, latest_tag: &str) -> bool {
+    let latest = latest_tag.trim_start_matches('v');
+    let (latest_core, latest_date) = latest.split_once('-').unwrap_or((latest, ""));
+    if core(latest_core) > core(current) {
+        return true;
+    }
+    if core(latest_core) < core(current) {
+        return false;
+    }
+    !latest_date.is_empty() && latest_date > BUILD_DATE
+}
+
+/// True when `current`'s core version is strictly above the release
+/// tag's - the local build is ahead of anything GitHub has published,
+/// so updating would be a downgrade. Equal cores fall through to the
+/// build-date rule in `is_newer`, which is how a later published build
+/// of the same version becomes an update again.
+fn is_ahead(current: &str, latest_tag: &str) -> bool {
+    let latest = latest_tag.trim_start_matches('v');
+    let (latest_core, _) = latest.split_once('-').unwrap_or((latest, ""));
+    core(current) > core(latest_core)
+}
+
+fn core(version: &str) -> (u64, u64, u64) {
+    let mut parts = version.split('.').map(|part| {
+        part.chars()
+            .take_while(char::is_ascii_digit)
+            .collect::<String>()
+            .parse()
+            .unwrap_or(0)
+    });
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+pub fn open(url: &str) {
+    let _ = cutgut::ffmpeg::command("cmd")
+        .args(["/C", "start", "", url])
+        .spawn();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_newer_version_is_an_update() {
+        assert!(is_newer("0.2.1", "v0.3.0-2026-12-01"));
+        assert!(is_newer("0.9.9", "v1.0.0"));
+        assert!(!is_newer("0.2.1", "v0.2.1-2026-11-22"));
+        assert!(!is_newer("0.2.1", "v0.2.0-2026-11-22"));
+    }
+
+    #[test]
+    fn a_local_version_ahead_of_github_is_not_an_update() {
+        assert!(is_ahead("0.2.2-local", "v0.2.1-2026-11-22"));
+        assert!(!is_newer("0.2.2-local", "v0.2.1-2026-11-22"));
+        assert!(!is_ahead("0.2.1", "v0.2.1-2026-11-22"));
+        assert!(!is_ahead("0.2.0", "v0.2.1-2026-11-22"));
+        // Once the same core is published with a later date, it updates again.
+        assert!(is_newer("0.2.2-local", "v0.2.2-2027-01-01"));
+    }
+
+    #[test]
+    fn the_local_version_file_parses_its_first_version_line() {
+        let text = "# CutGut local version\n# bump above GitHub latest\n\n0.2.2-local\n";
+        assert_eq!(parse_local_version(text).as_deref(), Some("0.2.2-local"));
+        assert_eq!(parse_local_version(" v0.3.0 \n").as_deref(), Some("0.3.0"));
+        assert_eq!(parse_local_version("# only comments\n\n"), None);
+        assert_eq!(parse_local_version("not a version\n0.2.2\n"), None);
+    }
+
+    #[test]
+    fn a_later_build_of_the_same_version_is_an_update() {
+        assert!(is_newer("0.2.1", "v0.2.1-2026-11-23"));
+        assert!(!is_newer("0.2.1", "v0.2.1"));
+    }
+
+    #[test]
+    fn tag_date_is_used_for_the_release_label() {
+        let value: Value = serde_json::from_str(
+            r#"{"tag_name":"v0.3.0-2026-12-01","html_url":"https://example.test","body":"notes"}"#,
+        )
+        .unwrap();
+        let release = release_from_json(&value).unwrap();
+        assert_eq!(release.version, "0.3.0");
+        assert_eq!(release.date, "2026-12-01");
+    }
+
+    #[test]
+    fn dotted_tag_dates_are_shown_with_dashes() {
+        let value: Value = serde_json::from_str(
+            r#"{"tag_name":"v0.2.1-2026.11.22","html_url":"https://example.test","body":"notes"}"#,
+        )
+        .unwrap();
+        let release = release_from_json(&value).unwrap();
+        assert_eq!(release.date, "2026-11-22");
+    }
+
+    #[test]
+    fn the_changelog_drops_file_lists_and_ends_on_a_word() {
+        let notes = concat!(
+            "### Changes\n",
+            "- **Performance:** Re-encoded the 26 motion loops to 960x540 for faster decoding.\n",
+            "- **Backgrounds:** One pipeline for built-in and custom images.\n\n",
+            "### Downloads\n",
+            "- `CutGut.exe` - the editor and gallery.\n",
+            "- `cutgut-cli.zip` - the command-line build.\n",
+        );
+        let bullets = summary_bullets(notes, 3, 44);
+        assert_eq!(bullets.len(), 2, "asset bullets must be dropped");
+        assert!(bullets[0].starts_with("Performance:"));
+        assert!(bullets[0].ends_with('…'), "long lines are cut with a word");
+        assert!(!bullets[0].contains("  "), "the cut lands between words");
+        assert_eq!(bullets[1], "Backgrounds: One pipeline for built-in and…");
+    }
+
+    #[test]
+    fn the_update_asset_prefers_the_installer_and_ignores_the_cli_zip() {
+        let value: Value = serde_json::from_str(
+            r#"{
+                "tag_name": "v0.3.0-2026-12-01",
+                "assets": [
+                    {"name":"cutgut-cli.zip","browser_download_url":"https://example.test/cli.zip","size":900},
+                    {"name":"CutGut.exe","browser_download_url":"https://example.test/CutGut.exe","size":62000000},
+                    {"name":"CutGut-Setup-0.3.0.exe","browser_download_url":"https://example.test/setup.exe","size":31500000}
+                ]
+            }"#,
+        )
+        .unwrap();
+        let assets = release_assets(&value);
+        let chosen = pick_asset(&assets).expect("an installer should be picked");
+        assert_eq!(chosen.name, "CutGut-Setup-0.3.0.exe");
+        assert_eq!(chosen.url, "https://example.test/setup.exe");
+        assert_eq!(chosen.size, 31_500_000);
+        // The dialog compares this with the running executable.
+        let release = release_from_json(&value).unwrap();
+        assert_eq!(release.asset_size, Some(31_500_000));
+        assert_eq!(release.app_size, Some(62_000_000));
+    }
+
+    #[test]
+    fn setup_assets_are_recognized_as_installers() {
+        assert!(is_installer(Path::new(
+            "C:/Downloads/CutGut-Setup-0.3.0.exe"
+        )));
+        assert!(is_installer(Path::new("C:/Downloads/CutGutSetup.exe")));
+        assert!(!is_installer(Path::new("C:/Downloads/CutGut-0.3.0.exe")));
+    }
+
+    #[test]
+    fn portable_builds_replace_the_running_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("CutGut.exe");
+        let fresh = dir.path().join("CutGut-9.9.9.exe");
+        std::fs::write(&exe, b"MZ old build").unwrap();
+        let mut bytes = vec![0_u8; MIN_BUILD_BYTES as usize];
+        bytes[..2].copy_from_slice(b"MZ");
+        std::fs::write(&fresh, &bytes).unwrap();
+        replace_exe(&exe, &fresh).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap().len(), bytes.len());
+        assert_eq!(
+            std::fs::read(dir.path().join("CutGut.exe.old")).unwrap(),
+            b"MZ old build"
+        );
+        assert!(!dir.path().join("CutGut.exe.new").exists());
+        // The guard keeps an error page from becoming the new build.
+        let junk = dir.path().join("CutGut-9.9.9.exe");
+        std::fs::write(&junk, vec![b'<'; MIN_BUILD_BYTES as usize]).unwrap();
+        assert!(replace_exe(&exe, &junk).is_err());
+        assert_eq!(std::fs::read(&exe).unwrap().len(), bytes.len());
+    }
+
+    #[test]
+    fn restart_args_drop_the_wait_for_pid_handoff() {
+        let separate = vec![
+            "CutGut.exe".to_string(),
+            WAIT_FOR_PID_FLAG.to_string(),
+            "4242".to_string(),
+            "--some-flag".to_string(),
+            "value".to_string(),
+        ];
+        assert_eq!(
+            forwarded_args(&separate),
+            vec!["--some-flag".to_string(), "value".to_string()]
+        );
+        let joined = vec![
+            "CutGut.exe".to_string(),
+            format!("{WAIT_FOR_PID_FLAG}=4242"),
+        ];
+        assert!(forwarded_args(&joined).is_empty());
+    }
+
+    #[test]
+    fn markdown_headings_and_bullets_are_recognized() {
+        assert_eq!(heading("### Files"), Some((3, "Files")));
+        assert_eq!(heading("####### no"), None);
+        assert_eq!(
+            bullet("- `CutGut.exe` — editor"),
+            Some("`CutGut.exe` — editor")
+        );
+    }
+}

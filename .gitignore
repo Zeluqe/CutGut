@@ -8,6 +8,7 @@ stats_*
 ffmpeg2pass*
 
 # Local builds and archives (releases are published from CI)
+dist/
 *.exe
 *.dll
 *.pdb
@@ -19,7 +20,12 @@ cutgut-rs/target/
 cutgut-gui/target/
 cutgut-gui/shot*.png
 
+# Local Pi/MCP agent configuration - kept out of the repo on purpose
+.pi/
+
 # Local configuration and anything private used while testing the UI
+local-version.txt
+*.exe.old
 .env
 .env.*
 *.pem

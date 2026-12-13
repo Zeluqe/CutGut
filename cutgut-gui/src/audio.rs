@@ -114,6 +114,7 @@ pub fn run(
     start_s: f64,
     end_s: f64,
     rate: PlaybackRate,
+    tracks: Option<Vec<(u32, f32)>>,
     volume: Arc<AtomicU32>,
     clock: Arc<OnceLock<Instant>>,
     cursor: Arc<Mutex<Option<Cursor>>>,
@@ -121,7 +122,7 @@ pub fn run(
     stop: Arc<AtomicBool>,
     decoder: Process,
 ) {
-    if spawn_decoder(&path, start_s, end_s, rate, &decoder).is_err() {
+    if spawn_decoder(&path, start_s, end_s, rate, &tracks, &decoder).is_err() {
         return;
     }
     let Some(mut pcm) = decoder.stdout() else {
@@ -315,10 +316,11 @@ fn spawn_decoder(
     start_s: f64,
     end_s: f64,
     rate: PlaybackRate,
+    tracks: &Option<Vec<(u32, f32)>>,
     decoder: &Process,
 ) -> std::io::Result<()> {
     let duration = (end_s - start_s).max(0.05);
-    let args: Vec<String> = vec![
+    let mut args: Vec<String> = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
         "error".into(),
@@ -329,8 +331,48 @@ fn spawn_decoder(
         format!("{duration:.3}"),
         "-i".into(),
         path.to_string(),
-        "-af".into(),
-        rate.audio_filter(duration),
+    ];
+    // `tracks` names the audio streams to hear (ordinals among the file's
+    // audio streams). None keeps ffmpeg's default single-stream pick;
+    // several tracks are summed with amix so their levels add without
+    // the automatic down-scaling changing the balance.
+    match tracks {
+        Some(list) if list.is_empty() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "no audio tracks selected",
+            ));
+        }
+        Some(list) if list.len() == 1 => {
+            args.extend(["-map".into(), format!("0:a:{}", list[0].0)]);
+            let gain = (list[0].1.clamp(0.0, 200.0) / 100.0) as f64;
+            args.extend([
+                "-af".into(),
+                format!("volume={gain:.3},{}", rate.audio_filter(duration)),
+            ]);
+        }
+        Some(many) => {
+            let mut graph = String::new();
+            for (index, (ordinal, gain_percent)) in many.iter().enumerate() {
+                let gain = (gain_percent.clamp(0.0, 200.0) / 100.0) as f64;
+                graph.push_str(&format!(
+                    "[0:a:{ordinal}]atrim=duration={duration:.3},aresample=48000,volume={gain:.3}[a{index}];"
+                ));
+            }
+            let labels: String = (0..many.len()).map(|index| format!("[a{index}]")).collect();
+            let total: f32 = many.iter().map(|(_, gain)| gain.clamp(0.0, 200.0) / 100.0).sum();
+            let limiter = if total > 1.0 { ",alimiter=limit=0.95" } else { "" };
+            graph.push_str(&format!(
+                "{labels}amix=inputs={}:normalize=0{limiter},{}",
+                many.len(),
+                rate.audio_filter(duration)
+            ));
+            graph.push_str("[mix]");
+            args.extend(["-filter_complex".into(), graph, "-map".into(), "[mix]".into()]);
+        }
+        None => args.extend(["-af".into(), rate.audio_filter(duration)]),
+    }
+    args.extend([
         "-vn".into(),
         "-ac".into(),
         CHANNELS.to_string(),
@@ -341,7 +383,7 @@ fn spawn_decoder(
         "-f".into(),
         "s16le".into(),
         "pipe:1".into(),
-    ];
+    ]);
     let mut command = cutgut::ffmpeg::command(&cutgut::ffmpeg::ffmpeg_path());
     command
         .args(&args)
