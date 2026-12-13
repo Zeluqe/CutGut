@@ -106,33 +106,41 @@ pub fn effective_current() -> String {
 pub fn check(ctx: egui::Context, beta: bool) -> Receiver<Status> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let status = if let Ok(fake) = std::env::var("CUTGUT_FAKE_UPDATE") {
-            fake_release(&fake)
-        } else {
-            fetch_latest(beta).map(|release| {
-                let local = local_version();
-                let current = local.as_deref().unwrap_or(CURRENT);
-                if is_newer(current, &release.tag) {
-                    Status::Available(release)
-                } else if local.is_some() && is_ahead(current, &release.tag) {
-                    Status::LocalAhead
-                } else {
-                    Status::UpToDate
-                }
-            })
+        // The fake-release hook exists only in debug/QA builds (see
+        // `crate::app::qa_env`); a shipped binary always hits the real feed.
+        #[cfg(any(debug_assertions, feature = "qa"))]
+        let status = match crate::app::qa_env("CUTGUT_FAKE_UPDATE") {
+            Some(fake) => fake_release(&fake),
+            None => real_status(beta),
         };
+        #[cfg(not(any(debug_assertions, feature = "qa")))]
+        let status = real_status(beta);
         let _ = tx.send(status.unwrap_or_else(Status::Failed));
         ctx.request_repaint();
     });
     rx
 }
 
+fn real_status(beta: bool) -> Result<Status, String> {
+    fetch_latest(beta).map(|release| {
+        let local = local_version();
+        let current = local.as_deref().unwrap_or(CURRENT);
+        if is_newer(current, &release.tag) {
+            Status::Available(release)
+        } else if local.is_some() && is_ahead(current, &release.tag) {
+            Status::LocalAhead
+        } else {
+            Status::UpToDate
+        }
+    })
+}
+
+#[cfg(any(debug_assertions, feature = "qa"))]
 fn fake_release(version: &str) -> Result<Status, String> {
     let version = version.trim().trim_start_matches('v').to_owned();
     // Optional test hook: point the fake release at a local setup or a test
     // asset, e.g. CUTGUT_FAKE_UPDATE_ASSET=file:///D:/build/CutGut-Setup.exe.
-    let asset_url = std::env::var("CUTGUT_FAKE_UPDATE_ASSET")
-        .ok()
+    let asset_url = crate::app::qa_env("CUTGUT_FAKE_UPDATE_ASSET")
         .filter(|url| !url.trim().is_empty());
     let asset_name = asset_url.as_deref().and_then(|url| {
         url.rsplit(['/', '\\'])
@@ -140,7 +148,7 @@ fn fake_release(version: &str) -> Result<Status, String> {
             .filter(|name| !name.is_empty())
             .map(str::to_owned)
     });
-    let notes = std::env::var_os("CUTGUT_FAKE_UPDATE_NOTES")
+    let notes = crate::app::qa_env("CUTGUT_FAKE_UPDATE_NOTES")
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_else(default_fake_notes);
     Ok(Status::Available(Release {
@@ -158,6 +166,7 @@ fn fake_release(version: &str) -> Result<Status, String> {
     }))
 }
 
+#[cfg(any(debug_assertions, feature = "qa"))]
 fn default_fake_notes() -> String {
     r#"This is a local test of the update window for **CutGut**.
 
@@ -175,12 +184,23 @@ fn default_fake_notes() -> String {
 }
 
 fn fetch_json(url: &str) -> Result<Value, String> {
-    let output = cutgut::ffmpeg::command("curl.exe")
+    // System32 curl, https-only (initial request and redirects) and capped
+    // at 8 MiB so a hostile or broken endpoint cannot grow `output` without
+    // bound before the JSON parse.
+    let output = cutgut::ffmpeg::curl_command()
         .args([
             "-sL",
             "--fail",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "3",
             "--max-time",
             "12",
+            "--max-filesize",
+            "8388608",
             "-H",
             "User-Agent: CutGut",
         ])
@@ -438,6 +458,19 @@ pub fn download(release: &Release, ctx: egui::Context) -> Download {
     Download { rx, bytes }
 }
 
+/// Hard ceiling for an update download, whatever the feed claims.
+const MAX_UPDATE_BYTES: u64 = 250 * 1024 * 1024;
+
+/// Curl `--max-filesize` for the update asset: the size advertised in the
+/// feed plus 1 MiB of slack, clamped to `MAX_UPDATE_BYTES`.
+fn download_max_filesize(asset_size: Option<u64>) -> u64 {
+    asset_size
+        .filter(|size| *size > 0)
+        .map(|size| size.saturating_add(1024 * 1024))
+        .unwrap_or(MAX_UPDATE_BYTES)
+        .min(MAX_UPDATE_BYTES)
+}
+
 fn download_asset(
     release: &Release,
     bytes: &Arc<AtomicU64>,
@@ -480,16 +513,23 @@ fn download_asset(
             std::thread::sleep(Duration::from_millis(120));
         }
     });
-    let status = cutgut::ffmpeg::command("curl.exe")
+    let max_filesize = download_max_filesize(release.asset_size).to_string();
+    let status = cutgut::ffmpeg::curl_command()
         .args([
             "-L",
             "--fail",
             "--silent",
             "--show-error",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "10",
             "--max-time",
             "300",
-            "--output",
         ])
+        .args(["--max-filesize", &max_filesize, "--output"])
         .arg(&partial)
         .arg(url)
         .status()
@@ -874,7 +914,25 @@ fn core(version: &str) -> (u64, u64, u64) {
     )
 }
 
+/// Only this project's own release pages may be handed to `cmd /C start`:
+/// the URL otherwise comes from a feed response, and a value such as
+/// `.../releases/x&calc` would be interpreted by the shell. The character
+/// ban also rejects whitespace/control characters and `%`, which cmd would
+/// expand before `start` ever sees the URL.
+fn is_allowed_release_url(url: &str) -> bool {
+    const RELEASE_URL_PREFIX: &str = "https://github.com/Zeluqe/CutGut/releases/";
+    (url == RELEASES || url.starts_with(RELEASE_URL_PREFIX))
+        && !url.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || matches!(ch, '"' | '\'' | '&' | '|' | '<' | '>' | '^' | '%' | ';')
+        })
+}
+
 pub fn open(url: &str) {
+    if !is_allowed_release_url(url) {
+        return;
+    }
     let _ = cutgut::ffmpeg::command("cmd")
         .args(["/C", "start", "", url])
         .spawn();
@@ -890,6 +948,32 @@ mod tests {
         assert!(is_newer("0.9.9", "v1.0.0"));
         assert!(!is_newer("0.2.1", "v0.2.1-2026-11-22"));
         assert!(!is_newer("0.2.1", "v0.2.0-2026-11-22"));
+    }
+
+    #[test]
+    fn the_download_cap_tracks_the_feed_size_with_a_hard_ceiling() {
+        assert_eq!(download_max_filesize(Some(31_500_000)), 31_500_000 + 1024 * 1024);
+        assert_eq!(download_max_filesize(None), 250 * 1024 * 1024);
+        assert_eq!(download_max_filesize(Some(0)), 250 * 1024 * 1024);
+        assert_eq!(download_max_filesize(Some(300 * 1024 * 1024)), 250 * 1024 * 1024);
+    }
+
+    #[test]
+    fn only_own_release_urls_reach_the_shell() {
+        assert!(is_allowed_release_url(RELEASES));
+        assert!(is_allowed_release_url(
+            "https://github.com/Zeluqe/CutGut/releases/tag/v0.3.0"
+        ));
+        assert!(!is_allowed_release_url("https://evil.test/releases/tag/v0.3.0"));
+        assert!(!is_allowed_release_url(
+            "http://github.com/Zeluqe/CutGut/releases/tag/v0.3.0"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://github.com/Zeluqe/CutGut/releases/tag/v0.3.0&calc"
+        ));
+        assert!(!is_allowed_release_url(
+            "https://github.com/Zeluqe/CutGut/releases/tag/%PATH%"
+        ));
     }
 
     #[test]

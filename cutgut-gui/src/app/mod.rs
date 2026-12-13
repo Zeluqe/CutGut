@@ -51,6 +51,22 @@ const LIMIT_VALUES: [f64; 5] = [10.0, 20.0, 50.0, 500.0, 0.0];
 const SETTINGS_SAVE_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
 const FORMATS: [&str; 5] = ["mp4", "mkv", "m4a", "opus", "mp3"];
 
+/// Reads a QA-only environment variable (screenshot hooks such as
+/// `CUTGUT_SETTINGS_QUERY`, `CUTGUT_FAKE_UPDATE*`). In release builds without
+/// the `qa` feature they always return `None`, so a shipped binary cannot be
+/// steered into QA states by its environment.
+pub(crate) fn qa_env(name: &str) -> Option<String> {
+    #[cfg(any(debug_assertions, feature = "qa"))]
+    {
+        return std::env::var(name).ok();
+    }
+    #[cfg(not(any(debug_assertions, feature = "qa")))]
+    {
+        let _ = name;
+        None
+    }
+}
+
 // Update dialog metrics. Everything vertical lives here, so nudging the
 // spacing does not mean hunting through the layout code below.
 const UPDATE_TOP_GAP: f32 = 16.0;
@@ -427,7 +443,7 @@ impl CutGutApp {
             app.screenshot_path = Some(PathBuf::from(&args[2]));
             app.screenshot_at = Instant::now();
             // Lets UI QA land on a filtered settings view without typing.
-            if let Ok(query) = std::env::var("CUTGUT_SETTINGS_QUERY") {
+            if let Some(query) = qa_env("CUTGUT_SETTINGS_QUERY") {
                 app.settings_search = query;
             }
             app.show_settings = args.iter().any(|arg| {
@@ -442,12 +458,10 @@ impl CutGutApp {
             if args.iter().any(|arg| arg == "--keyboard") {
                 app.settings_page = SettingsPage::Keybinds;
                 // Screenshot hook: opens the sheet on a given action.
-                let action = std::env::var("CUTGUT_KEYBIND_ARMED")
-                    .ok()
+                let action = qa_env("CUTGUT_KEYBIND_ARMED")
                     .and_then(|id| crate::keybinds::Action::from_id(&id));
                 app.keyboard.open(action, &app.settings.keybinds);
-                if let Some(action) = std::env::var("CUTGUT_KEYBIND_LISTEN")
-                    .ok()
+                if let Some(action) = qa_env("CUTGUT_KEYBIND_LISTEN")
                     .and_then(|id| crate::keybinds::Action::from_id(&id))
                 {
                     app.keyboard.arm_capture(action);
@@ -462,19 +476,19 @@ impl CutGutApp {
             if args.iter().any(|arg| arg == "--clips") {
                 app.settings_page = SettingsPage::Clips;
                 // Screenshot hook: open the encoder explainer dialog.
-                if std::env::var("CUTGUT_ENCODER_INFO").is_ok() {
+                if qa_env("CUTGUT_ENCODER_INFO").is_some() {
                     app.encoder_info_open = true;
                 }
                 // Screenshot hook: open both audio app pickers and
                 // scroll the include editor into view.
-                if std::env::var("CUTGUT_AUDIO_PICKERS").is_ok() {
+                if qa_env("CUTGUT_AUDIO_PICKERS").is_some() {
                     app.audio_include_picker_open = true;
                     app.audio_exclude_picker_open = true;
                     app.audio_apps_cache =
                         crate::recorder_engine::list_audio_session_apps();
                     app.audio_lists_qa_scroll = true;
                 }
-                if std::env::var("CUTGUT_AUDIO_INFO").is_ok() {
+                if qa_env("CUTGUT_AUDIO_INFO").is_some() {
                     app.audio_list_info =
                         Some(("recorder_audio_include", "recorder_audio_include_hint"));
                 }
@@ -518,7 +532,7 @@ impl CutGutApp {
         if args.iter().any(|arg| arg == "--assign-first") {
             app.gallery.set_assign_on_scan();
         }
-        let fake_update = std::env::var_os("CUTGUT_FAKE_UPDATE").is_some();
+        let fake_update = qa_env("CUTGUT_FAKE_UPDATE").is_some();
         if app.settings.update_check
             && (fake_update || !args.iter().any(|arg| arg == "--screenshot"))
         {
