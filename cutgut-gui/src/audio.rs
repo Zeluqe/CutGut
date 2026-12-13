@@ -51,6 +51,12 @@ struct WaveFormatEx {
     cb_size: u16,
 }
 
+// SAFETY: repr(C) layout must match the winmm WAVEHDR exactly. While a
+// buffer is queued the driver reads `data`/`buffer_length` and writes
+// `flags` (WHDR_DONE) and `bytes_recorded`; `next`/`reserved` stay zeroed.
+// SAFETY: repr(C) layout must match the winmm WAVEHDR exactly. While a
+// buffer is queued the driver reads `data`/`buffer_length` and writes
+// `flags` (WHDR_DONE) and `bytes_recorded`; `next`/`reserved` stay zeroed.
 #[repr(C)]
 struct WaveHdr {
     data: *mut u8,
@@ -88,6 +94,14 @@ struct Buffer {
 impl Buffer {
     fn new() -> Self {
         let mut data = vec![0u8; BUFFER_BYTES].into_boxed_slice();
+        // SAFETY: `data` is a heap allocation owned by this Buffer; taking
+        // its pointer before the struct moves into `Self` is sound because
+        // moving the struct does not relocate the allocation, and the
+        // header is handed to waveOut only while this Buffer is alive.
+        // SAFETY: `data` is a heap allocation owned by this Buffer; taking
+        // its pointer before the struct moves into `Self` is sound because
+        // moving the struct does not relocate the allocation, and the
+        // header is handed to waveOut only while this Buffer is alive.
         let header = Box::new(WaveHdr {
             data: data.as_mut_ptr(),
             buffer_length: 0,
@@ -140,8 +154,15 @@ pub fn run(
         cb_size: 0,
     };
     let mut device: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `format` is a valid WAVEFORMATEX for the call and `device` is
+    // a valid out-param (pre-initialized to null, so a failure cannot leak a
+    // garbage handle); the MMRESULT is checked immediately below.
+    // SAFETY: `format` is a valid WAVEFORMATEX for the call and `device` is
+    // a valid out-param (pre-initialized to null, so a failure cannot leak a
+    // garbage handle); the MMRESULT is checked immediately below.
     let result = unsafe { waveOutOpen(&mut device, WAVE_MAPPER, &format, 0, 0, 0) };
     if result != 0 || device.is_null() {
+        crate::log::write("audio", format!("waveOutOpen failed ({result})"));
         decoder.finish();
         return;
     }
@@ -149,6 +170,12 @@ pub fn run(
     let header_size = std::mem::size_of::<WaveHdr>() as u32;
     let mut buffers: Vec<Buffer> = (0..BUFFER_COUNT).map(|_| Buffer::new()).collect();
     let mut prepared = 0;
+    // SAFETY: each header is prepared at most once and `header_size` is
+    // exactly size_of::<WaveHdr>(); `prepared` counts the successes so the
+    // failure path below can unwind precisely those.
+    // SAFETY: each header is prepared at most once and `header_size` is
+    // exactly size_of::<WaveHdr>(); `prepared` counts the successes so the
+    // failure path below can unwind precisely those.
     for buffer in &mut buffers {
         if unsafe { waveOutPrepareHeader(device, buffer.header.as_mut(), header_size) } != 0 {
             break;
@@ -157,13 +184,15 @@ pub fn run(
     }
     if prepared < BUFFER_COUNT {
         // The device disappeared while buffers were being prepared. Nothing has
-        // been queued yet, so unwind and let the clip play without sound.
-        unsafe {
-            for buffer in buffers.iter_mut().take(prepared) {
-                waveOutUnprepareHeader(device, buffer.header.as_mut(), header_size);
-            }
-            waveOutClose(device);
-        }
+        // been queued yet, so unwind (Reset -> UnprepareHeader -> Close, as on
+        // every other path) and let the clip play without sound.
+        crate::log::write(
+            "audio",
+            format!("waveOutPrepareHeader failed after {prepared} buffer(s)"),
+        );
+        // SAFETY: release's contract (Reset -> UnprepareHeader -> Close,
+        // exactly once); this path returns right after, so it cannot run twice.
+        unsafe { release(device, &mut buffers, header_size) };
         decoder.finish();
         return;
     }
@@ -196,6 +225,10 @@ pub fn run(
         start_s,
         &stop,
     ) else {
+        // SAFETY: release's contract (Reset -> UnprepareHeader -> Close,
+        // exactly once); this path returns right after.
+        // SAFETY: release's contract (Reset -> UnprepareHeader -> Close,
+        // exactly once); this path returns right after.
         unsafe { release(device, &mut buffers, header_size) };
         decoder.finish();
         return;
@@ -229,6 +262,16 @@ pub fn run(
                 ready[index] = true;
             }
             apply_gain(&mut buffers[index].data[..lengths[index]], gain);
+            // SAFETY: this buffer is not queued (never written, or its
+            // WHDR_DONE was just consumed above), so the driver is not
+            // reading it; updating flags/lengths here is race-free, and the
+            // volatile flag read above is the synchronization point. The
+            // waveOutWrite below hands the prepared header to the device.
+            // SAFETY: this buffer is not queued (never written, or its
+            // WHDR_DONE was just consumed above), so the driver is not
+            // reading it; updating flags/lengths here is race-free, and the
+            // volatile flag read above is the synchronization point. The
+            // waveOutWrite below hands the prepared header to the device.
             let header = buffers[index].header.as_mut();
             header.flags &= !WHDR_DONE;
             header.buffer_length = lengths[index] as u32;
@@ -251,19 +294,40 @@ pub fn run(
         std::thread::sleep(Duration::from_millis(4));
     }
 
+    // SAFETY: release's contract (Reset -> UnprepareHeader -> Close); runs
+    // exactly once, after the playback loop has exited.
+    // SAFETY: release's contract (Reset -> UnprepareHeader -> Close); runs
+    // exactly once, after the playback loop has exited.
     unsafe { release(device, &mut buffers, header_size) };
     decoder.finish();
 }
 
 /// Stops the device and gives every buffer back to the system.
+///
+/// # Safety (caller contract)
+/// `device` must be a live handle from a successful `waveOutOpen`;
+/// `buffers` must be the set prepared for it; this must be called exactly
+/// once per open (every exit path of `run` does).
 unsafe fn release(device: *mut c_void, buffers: &mut [Buffer], header_size: u32) {
-    waveOutReset(device);
+    // SAFETY: ordering is the API contract — Reset stops playback first,
+    // then every prepared header is unprepared, and only then is the
+    // device closed, so the driver can never touch a freed buffer. The
+    // WHDR_PREPARED guard skips headers whose Prepare failed (unpreparing
+    // those is itself WAVERR_UNPREPARED). Failures are logged; Close still
+    // runs so one bad step cannot strand the device handle.
+    if waveOutReset(device) != 0 {
+        crate::log::write("audio", "waveOutReset failed during release");
+    }
     for buffer in buffers {
-        if header_flags(&buffer.header) & WHDR_PREPARED != 0 {
-            waveOutUnprepareHeader(device, buffer.header.as_mut(), header_size);
+        if header_flags(&buffer.header) & WHDR_PREPARED != 0
+            && waveOutUnprepareHeader(device, buffer.header.as_mut(), header_size) != 0
+        {
+            crate::log::write("audio", "waveOutUnprepareHeader failed during release");
         }
     }
-    waveOutClose(device);
+    if waveOutClose(device) != 0 {
+        crate::log::write("audio", "waveOutClose failed during release");
+    }
 }
 
 /// Clip time the sound has to start at, or `None` when playback stopped first.
@@ -395,6 +459,14 @@ fn spawn_decoder(
 
 /// `flags` is written by the waveOut device thread, so it is read through a
 /// volatile load: a cached or hoisted read could miss `WHDR_DONE` forever.
+///
+/// SAFETY: `header` is always a `Buffer`-owned header; only `flags` is read
+/// here, and the volatile load is the synchronization point with the device
+/// thread's write while the buffer is queued.
+///
+/// SAFETY: `header` is always a `Buffer`-owned header; only `flags` is read
+/// here, and the volatile load is the synchronization point with the device
+/// thread's write while the buffer is queued.
 fn header_flags(header: &WaveHdr) -> u32 {
     unsafe { std::ptr::read_volatile(&header.flags) }
 }
