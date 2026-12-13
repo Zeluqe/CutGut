@@ -192,7 +192,13 @@ impl GameIcons {
 }
 
 fn custom_art(ctx: &egui::Context, name: &str, path: &Path) -> Option<GameArt> {
-    let image = image::open(path).ok()?.to_rgba8();
+    let image = crate::image_loader::load_image_bounded(
+        path,
+        crate::image_loader::ICON_MAX_SIDE,
+        crate::image_loader::ICON_MAX_ALLOC,
+    )
+    .ok()?
+    .to_rgba8();
     let size = [image.width() as usize, image.height() as usize];
     let pixels = egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw());
     Some(GameArt::new(ctx, name, pixels))

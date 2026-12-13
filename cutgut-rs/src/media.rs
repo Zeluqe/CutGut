@@ -1,6 +1,6 @@
 //! Media probing, thumbnails, filmstrips, output naming and gallery scanning.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::ffmpeg;
@@ -995,11 +995,24 @@ fn scan_gallery_entries(root: &Path, include_media: bool) -> Vec<(String, Vec<Cl
     groups
 }
 
+/// Hard depth limit for the recursive gallery scan.
+const MAX_SCAN_DEPTH: usize = 16;
+
 fn collect_clips(folder: &Path, group: &str, include_media: bool) -> Vec<Clip> {
     let mut clips = Vec::new();
-    let mut stack = vec![folder.to_path_buf()];
+    // Canonical directories already scanned. A junction/symlink cycle (or two
+    // links to the same folder) must not re-enter a directory forever, and a
+    // link that no longer resolves is skipped instead of erroring the scan.
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut stack = vec![(folder.to_path_buf(), 0_usize)];
 
-    while let Some(dir) = stack.pop() {
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(canonical) = std::fs::canonicalize(&dir) else {
+            continue;
+        };
+        if !visited.insert(canonical) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -1010,7 +1023,9 @@ fn collect_clips(folder: &Path, group: &str, include_media: bool) -> Vec<Clip> {
                 continue;
             }
             if path.is_dir() {
-                stack.push(path);
+                if depth < MAX_SCAN_DEPTH {
+                    stack.push((path, depth + 1));
+                }
             } else if path.is_file()
                 && (is_video_file(&name)
                     || (include_media && (is_gallery_image(&path) || is_gallery_audio(&path))))
@@ -1043,6 +1058,42 @@ fn make_clip(path: &Path, group: &str) -> Clip {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scan_stops_at_the_depth_limit_and_survives_link_cycles() {
+        let base = std::env::temp_dir().join(format!("cutgut-scan-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let group = base.join("group");
+        let mut deep16 = group.clone();
+        for index in 1..=16 {
+            deep16 = deep16.join(format!("d{index}"));
+        }
+        let mut deep18 = group.clone();
+        for index in 1..=18 {
+            deep18 = deep18.join(format!("d{index}"));
+        }
+        std::fs::create_dir_all(&deep18).unwrap();
+        std::fs::write(deep16.join("deep16.mp4"), b"").unwrap();
+        std::fs::write(deep18.join("deep18.mp4"), b"").unwrap();
+        std::fs::write(group.join("top.mp4"), b"").unwrap();
+        // A link cycle back to the group folder, where the platform allows it.
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_dir(&group, group.join("loop"));
+        #[cfg(unix)]
+        let _ = std::os::unix::fs::symlink(&group, group.join("loop"));
+
+        let clips = collect_clips(&group, "group", false);
+        let _ = std::fs::remove_dir_all(&base);
+
+        assert!(clips.iter().any(|clip| clip.path.ends_with("top.mp4")));
+        assert!(clips.iter().any(|clip| clip.path.ends_with("deep16.mp4")));
+        assert!(!clips.iter().any(|clip| clip.path.ends_with("deep18.mp4")));
+        assert_eq!(
+            clips.iter().filter(|clip| clip.path.ends_with("top.mp4")).count(),
+            1,
+            "a linked directory must be scanned only once"
+        );
+    }
 
     #[test]
     fn fps_parsing() {

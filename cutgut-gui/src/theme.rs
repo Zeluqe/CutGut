@@ -997,6 +997,38 @@ fn write_background(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+fn process_custom_image(
+    preset: &'static BackgroundPreset,
+    source: &Path,
+    effect: ImageEffect,
+) -> Result<PathBuf, String> {
+    let motion = source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
+        || cutgut::media::is_video_file(&source.to_string_lossy());
+    let bytes = if motion {
+        crate::background_motion::poster(source).map_err(|error| error.to_string())?
+    } else {
+        let image = crate::image_loader::load_image_bounded_oriented(
+            source,
+            crate::image_loader::LARGE_MAX_SIDE,
+            crate::image_loader::LARGE_MAX_ALLOC,
+        )
+        .map_err(|error| error.to_string())?;
+        let image = render_custom_image(&image.into_rgb8(), effect);
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95)
+            .encode_image(&image)
+            .map_err(|error| error.to_string())?;
+        bytes
+    };
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    preset.keep_legacy_image().map_err(|error| error.to_string())?;
+    preset
+        .save_recent(&name, &bytes, motion.then_some(source))
+        .map_err(|error| error.to_string())
+}
+
 fn render_custom_image(source: &image::RgbImage, effect: ImageEffect) -> image::RgbImage {
     let uv = cover_uv(
         vec2(source.width() as f32, source.height() as f32),
@@ -1047,6 +1079,8 @@ pub struct Background {
     built_in_loop: Option<tempfile::NamedTempFile>,
     next_motion_texture: Option<egui::TextureHandle>,
     motion_started: bool,
+    custom_job: Option<(&'static str, std::sync::mpsc::Receiver<Result<PathBuf, String>>)>,
+    custom_error: Option<String>,
 }
 
 pub struct RecentBackground {
@@ -1077,7 +1111,14 @@ impl Background {
                 .recent_images()?
                 .into_iter()
                 .filter_map(|(name, path)| {
-                    let image = image::open(&path).ok()?.thumbnail(80, 60).into_rgba8();
+                    let image = crate::image_loader::load_image_bounded(
+                        &path,
+                        crate::image_loader::LARGE_MAX_SIDE,
+                        crate::image_loader::LARGE_MAX_ALLOC,
+                    )
+                    .ok()?
+                    .thumbnail(80, 60)
+                    .into_rgba8();
                     let image = egui::ColorImage::from_rgba_unmultiplied(
                         [image.width() as usize, image.height() as usize],
                         image.as_raw(),
@@ -1100,35 +1141,51 @@ impl Background {
             .1)
     }
 
-    pub fn set_custom_image(&mut self, preset: &BackgroundPreset, source: &Path) -> io::Result<()> {
-        use image::ImageDecoder;
-
+    pub fn set_custom_image(
+        &mut self,
+        ctx: &egui::Context,
+        preset: &'static BackgroundPreset,
+        source: &Path,
+    ) -> io::Result<()> {
         let effect = preset.image_effect().ok_or(io::ErrorKind::InvalidInput)?;
-        let motion = source
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
-            || cutgut::media::is_video_file(&source.to_string_lossy());
-        let bytes = if motion {
-            crate::background_motion::poster(source)?
-        } else {
-            let mut decoder = image::ImageReader::open(source)?
-                .with_guessed_format()?
-                .into_decoder()
-                .map_err(io::Error::other)?;
-            let orientation = decoder.orientation().map_err(io::Error::other)?;
-            let mut image = image::DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
-            image.apply_orientation(orientation);
-            let image = render_custom_image(&image.into_rgb8(), effect);
-            let mut bytes = Vec::new();
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 95)
-                .encode_image(&image)
-                .map_err(io::Error::other)?;
-            bytes
+        // Decoding, effect rendering and JPEG re-encoding a large photo can
+        // take hundreds of milliseconds; run them on a worker (like the
+        // gallery thumbnails) so picking a background never freezes the UI.
+        // `paint` polls the job and applies the result on the UI thread.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let source = source.to_path_buf();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(process_custom_image(preset, &source, effect));
+            ctx.request_repaint();
+        });
+        self.custom_job = Some((preset.id, rx));
+        Ok(())
+    }
+
+    pub fn take_custom_error(&mut self) -> Option<String> {
+        self.custom_error.take()
+    }
+
+    fn poll_custom_job(&mut self, ctx: &egui::Context) {
+        let Some((id, rx)) = self.custom_job.take() else {
+            return;
         };
-        let name = source.file_name().unwrap_or_default().to_string_lossy();
-        preset.keep_legacy_image()?;
-        let entry = preset.save_recent(&name, &bytes, motion.then_some(source))?;
-        self.use_recent_image(preset, &entry)
+        match rx.try_recv() {
+            Ok(Ok(entry)) => {
+                if let Some(preset) = background_preset(id) {
+                    if let Err(error) = self.use_recent_image(preset, &entry) {
+                        self.custom_error = Some(error.to_string());
+                    }
+                }
+            }
+            Ok(Err(error)) => self.custom_error = Some(error),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                self.custom_job = Some((id, rx));
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+        }
     }
 
     pub fn use_recent_image(&mut self, preset: &BackgroundPreset, path: &Path) -> io::Result<()> {
@@ -1177,6 +1234,7 @@ impl Background {
     }
 
     pub fn paint(&mut self, ctx: &egui::Context, selected: &str, dark: bool) {
+        self.poll_custom_job(ctx);
         let preset = background_preset(selected);
         let opacity =
             ctx.animate_bool_with_time(egui::Id::new("background_preset"), preset.is_some(), 0.24);
@@ -1201,7 +1259,14 @@ impl Background {
                 });
                 let custom = preset
                     .supports_custom_image()
-                    .then(|| image::open(active.unwrap_or_else(|| preset.custom_image_path())).ok())
+                    .then(|| {
+                        crate::image_loader::load_image_bounded(
+                            &active.unwrap_or_else(|| preset.custom_image_path()),
+                            crate::image_loader::LARGE_MAX_SIDE,
+                            crate::image_loader::LARGE_MAX_ALLOC,
+                        )
+                        .ok()
+                    })
                     .flatten();
                 if custom.is_none()
                     && self.motion_file.is_none()

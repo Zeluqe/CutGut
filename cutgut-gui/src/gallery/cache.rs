@@ -81,7 +81,14 @@ pub(super) fn duration_workers(ctx: &egui::Context) -> (mpsc::Sender<Clip>, Rece
 }
 
 pub(super) fn load_gallery_image(path: &Path, max_side: u32) -> Option<egui::ColorImage> {
-    let mut image = image::open(path).ok()?;
+    // A gallery photo is user-controlled and can be tens of megapixels; bound
+    // the decode before downscaling to the thumbnail size.
+    let mut image = crate::image_loader::load_image_bounded(
+        path,
+        crate::image_loader::LARGE_MAX_SIDE,
+        crate::image_loader::LARGE_MAX_ALLOC,
+    )
+    .ok()?;
     if image.width().max(image.height()) > max_side {
         image = image.thumbnail(max_side, max_side);
     }
@@ -93,7 +100,13 @@ pub(super) fn load_gallery_image(path: &Path, max_side: u32) -> Option<egui::Col
 }
 
 fn read_thumbnail(path: &Path) -> Option<egui::ColorImage> {
-    let image = image::open(path).ok()?.to_rgba8();
+    let image = crate::image_loader::load_image_bounded(
+        path,
+        crate::image_loader::SMALL_MAX_SIDE,
+        crate::image_loader::SMALL_MAX_ALLOC,
+    )
+    .ok()?
+    .to_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
         image.as_raw(),
