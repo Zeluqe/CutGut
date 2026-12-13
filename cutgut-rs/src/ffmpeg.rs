@@ -194,6 +194,17 @@ pub fn run_process(program: &str, args: &[String]) -> Result<std::process::Outpu
         .map_err(|e| format!("{} {program}: {e}", i18n::t("err_run_program")))
 }
 
+/// Per-stream output cap for ordinary probes: ffprobe metadata for a real
+/// clip is kilobytes, so anything past this is a malfunctioning process
+/// trying to fill RAM through a pipe nobody is parsing.
+const DEFAULT_OUTPUT_CAP_BYTES: usize = 16 * 1024 * 1024;
+/// Encoder/filter support probes only need the first lines of `-h` output.
+const SUPPORT_OUTPUT_CAP_BYTES: usize = 1024 * 1024;
+/// How long to wait for a drained pipe after the process already exited. A
+/// grandchild inheriting the pipe can hold it open forever; the deadline
+/// keeps that from hanging the worker that only wanted the exit status.
+const OUTPUT_DRAIN_DEADLINE: Duration = Duration::from_millis(500);
+
 /// Runs `program` and gives up after `timeout`, killing it first.
 ///
 /// Plain [`run_process`] waits forever: a hung FFmpeg on a network share, a
@@ -205,6 +216,19 @@ pub fn run_process_timeout(
     args: &[String],
     timeout: Duration,
 ) -> Result<Output, String> {
+    run_process_timeout_capped(program, args, timeout, DEFAULT_OUTPUT_CAP_BYTES)
+}
+
+/// [`run_process_timeout`] with an explicit per-stream output cap. Readers
+/// stop at `max_output_bytes` and the call fails instead of buffering an
+/// unbounded stream; after the process exits they are collected with a short
+/// deadline rather than joined unconditionally.
+pub fn run_process_timeout_capped(
+    program: &str,
+    args: &[String],
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> Result<Output, String> {
     let mut cmd = command(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -215,12 +239,12 @@ pub fn run_process_timeout(
         .map_err(|e| format!("{} {program}: {e}", i18n::t("err_run_program")))?;
 
     let reader = |pipe: Option<Box<dyn Read + Send>>| {
-        pipe.map(|mut pipe| {
+        pipe.map(|pipe| {
+            let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                let mut buffer = Vec::new();
-                let _ = pipe.read_to_end(&mut buffer);
-                buffer
-            })
+                let _ = tx.send(read_capped(pipe, max_output_bytes));
+            });
+            rx
         })
     };
     let stdout = reader(
@@ -265,17 +289,48 @@ pub fn run_process_timeout(
         }
     };
 
-    let stdout = stdout
-        .map(|handle| handle.join().unwrap_or_default())
-        .unwrap_or_default();
-    let stderr = stderr
-        .map(|handle| handle.join().unwrap_or_default())
-        .unwrap_or_default();
+    let stdout = collect_output(stdout)?;
+    let stderr = collect_output(stderr)?;
     Ok(Output {
         status,
         stdout,
         stderr,
     })
+}
+
+/// Reads a pipe to EOF, failing as soon as more than `limit` bytes arrive
+/// instead of buffering the whole stream in RAM.
+fn read_capped(mut pipe: Box<dyn Read + Send>, limit: usize) -> Result<Vec<u8>, String> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => {
+                if buffer.len() + read > limit {
+                    return Err(format!("output exceeded the {limit}-byte limit"));
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(buffer)
+}
+
+/// Takes a reader thread's result with a deadline: the process has exited,
+/// so a pipe still open after this is held by a grandchild, not by data we
+/// are still owed.
+fn collect_output(
+    rx: Option<std::sync::mpsc::Receiver<Result<Vec<u8>, String>>>,
+) -> Result<Vec<u8>, String> {
+    match rx {
+        None => Ok(Vec::new()),
+        Some(rx) => match rx.recv_timeout(OUTPUT_DRAIN_DEADLINE) {
+            Ok(result) => result,
+            Err(_) => Err("timed out draining the process output".to_owned()),
+        },
+    }
 }
 
 pub fn run_ffprobe(args: &[String]) -> Result<String, String> {
@@ -385,7 +440,12 @@ pub fn test_encoder_support(encoder_name: &str) -> bool {
     .map(|s| s.to_string())
     .collect();
 
-    let supported = match run_process_timeout(&ffmpeg_path(), &args, SUPPORT_PROBE_TIMEOUT) {
+    let supported = match run_process_timeout_capped(
+        &ffmpeg_path(),
+        &args,
+        SUPPORT_PROBE_TIMEOUT,
+        SUPPORT_OUTPUT_CAP_BYTES,
+    ) {
         Ok(out) => out.status.success(),
         Err(_) => false,
     };
@@ -508,7 +568,12 @@ pub fn get_nvenc_quality_options(encoder_name: &str, speed: &str) -> Vec<String>
         args.extend(cand.iter().map(|s| s.to_string()));
         args.extend(["-f", "null", "-"].iter().map(|s| s.to_string()));
 
-        if let Ok(out) = run_process_timeout(&ffmpeg_path(), &args, SUPPORT_PROBE_TIMEOUT) {
+        if let Ok(out) = run_process_timeout_capped(
+            &ffmpeg_path(),
+            &args,
+            SUPPORT_PROBE_TIMEOUT,
+            SUPPORT_OUTPUT_CAP_BYTES,
+        ) {
             if out.status.success() {
                 chosen = cand.iter().map(|s| s.to_string()).collect();
                 break;
@@ -753,7 +818,7 @@ pub fn supports_filter(name: &str) -> bool {
     if let Some(known) = cache.lock().unwrap().get(name) {
         return *known;
     }
-    let available = run_process_timeout(
+    let available = run_process_timeout_capped(
         &ffmpeg_path(),
         &[
             "-hide_banner".to_string(),
@@ -763,6 +828,7 @@ pub fn supports_filter(name: &str) -> bool {
             format!("filter={name}"),
         ],
         SUPPORT_PROBE_TIMEOUT,
+        SUPPORT_OUTPUT_CAP_BYTES,
     )
     .map(|out| {
         let text = String::from_utf8_lossy(&out.stdout);
@@ -2084,6 +2150,32 @@ mod tests {
             started.elapsed() < Duration::from_secs(5),
             "the timeout did not cut the wait short"
         );
+    }
+
+    #[test]
+    fn output_over_the_cap_is_an_error_not_a_flood() {
+        let (program, args) = if cfg!(windows) {
+            (
+                "cmd".to_string(),
+                vec![
+                    "/C".to_string(),
+                    "for /L %i in (1,1,200) do @echo 0123456789".to_string(),
+                ],
+            )
+        } else {
+            (
+                "sh".to_string(),
+                vec![
+                    "-c".to_string(),
+                    "i=0; while [ $i -lt 200 ]; do echo 0123456789; i=$((i + 1)); done".to_string(),
+                ],
+            )
+        };
+        let result = run_process_timeout_capped(&program, &args, Duration::from_secs(30), 1024);
+        match result {
+            Err(error) => assert!(error.contains("exceeded"), "unexpected error: {error}"),
+            Ok(out) => panic!("a flooding process must fail, got {} stdout bytes", out.stdout.len()),
+        }
     }
 
     #[test]
