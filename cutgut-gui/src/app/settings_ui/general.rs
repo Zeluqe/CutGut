@@ -9,6 +9,7 @@
 //! in the parent module and are reached through `super::*`.
 
 use super::*;
+use super::recording::{app_list_editor, sounding_apps_picker};
 
 impl CutGutApp {
     pub(super) fn general_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang) -> bool {
