@@ -472,6 +472,16 @@ impl CutGutApp {
                 crate::log::write("recorder", &error);
             }
         }
+        // A restarted portable update prepends `--wait-for-pid <pid>` to
+        // this argv (see `update::install_in_place`). Strip the hand-off
+        // before the positional parsing below, or the flag is taken for a
+        // file path at index 1 and an "open with" video (or the
+        // `--screenshot` layout) passed after it is silently missed.
+        #[cfg(windows)]
+        let args = crate::single_instance::strip_wait_for_pid(
+            &std::env::args().collect::<Vec<_>>(),
+        );
+        #[cfg(not(windows))]
         let args: Vec<String> = std::env::args().collect();
         let video_arg = match args.get(1).map(String::as_str) {
             Some("--screenshot") => args.get(3).is_some_and(|path| Path::new(path).is_file()),
