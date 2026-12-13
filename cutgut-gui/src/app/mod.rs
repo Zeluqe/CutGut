@@ -4899,7 +4899,7 @@ fn paint_tinted_icon(painter: &egui::Painter, rect: Rect, texture: &TextureHandl
 
 /// Decodes the GitHub mark once, the first time the update dialog is opened.
 pub(crate) fn load_github_mark(ctx: &egui::Context) -> Option<TextureHandle> {
-    let image = image::load_from_memory(include_bytes!("../assets/github.png"))
+    let image = image::load_from_memory(include_bytes!("../../assets/github.png"))
         .ok()?
         .to_rgba8();
     let size = [image.width() as usize, image.height() as usize];
@@ -5217,7 +5217,7 @@ mod tests {
     /// opaque file would render as a grey square next to the version.
     #[test]
     fn the_github_mark_keeps_its_transparent_background() {
-        let image = image::load_from_memory(include_bytes!("../assets/github.png"))
+        let image = image::load_from_memory(include_bytes!("../../assets/github.png"))
             .expect("the embedded GitHub mark must decode")
             .to_rgba8();
         assert_eq!((image.width(), image.height()), (64, 64));
