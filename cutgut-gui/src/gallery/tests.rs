@@ -36,6 +36,30 @@ fn system_mix_defaults_off_when_app_tracks_exist() {
 }
 
 #[test]
+fn track_kinds_follow_the_stream_title() {
+    assert_eq!(track_kind(&stream(0, "System output")), TrackKind::System);
+    assert_eq!(
+        track_kind(&stream(1, "Mic (MCHOSE V9 PRO)")),
+        TrackKind::Microphone
+    );
+    assert_eq!(track_kind(&stream(2, "Microphone")), TrackKind::Microphone);
+    assert_eq!(track_kind(&stream(3, "Discord")), TrackKind::Discord);
+    assert_eq!(track_kind(&stream(4, "chrome")), TrackKind::Chrome);
+    assert_eq!(track_kind(&stream(5, "Spotify")), TrackKind::Spotify);
+    // Games resolve through the same name normalisation as the gallery
+    // groups, so the embedded/Steam art keys line up.
+    assert_eq!(
+        track_kind(&stream(6, "Overwatch")),
+        TrackKind::App("Overwatch 2".to_string())
+    );
+    assert_eq!(
+        track_kind(&stream(7, "Minecraft")),
+        TrackKind::App("Minecraft".to_string())
+    );
+    assert_eq!(track_kind(&stream(8, "")), TrackKind::Generic);
+}
+
+#[test]
 fn doubling_selection_is_detected() {
     let streams = vec![
         stream(0, "System output"),

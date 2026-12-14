@@ -633,6 +633,67 @@ pub const PCM_CHUNK_US: i64 = 1_000_000;
 /// Length of one ring segment in microseconds.
 pub const SEGMENT_US: i64 = 500_000;
 
+/// Wall-clock span of one closed ring segment, microseconds since the
+/// Unix epoch — the same clock PCM chunk names carry. Sealed when the
+/// segment muxer finishes the segment (its file mtime is the last frame
+/// written), so clip assembly can cut each track's audio segment by
+/// segment and skip real time the ring does not cover (a capture
+/// restart after `DXGI_ERROR_ACCESS_LOST`, a monitor switch) instead
+/// of anchoring one continuous window to the last segment's mtime —
+/// which shifted every clip's audio forward by the length of any gap
+/// inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SegmentTiming {
+    pub index: u64,
+    pub start_us: i64,
+    pub end_us: i64,
+}
+
+impl SegmentTiming {
+    /// The timing of a segment known to have closed at `end_us`.
+    pub fn from_end_us(index: u64, end_us: i64) -> Self {
+        Self {
+            index,
+            start_us: end_us - SEGMENT_US,
+            end_us,
+        }
+    }
+}
+
+/// Wall-clock windows for `picked` ring indices, in playback order,
+/// resolved from their sealed `timings`. A segment without a sealed
+/// timing stays contiguous with its predecessor (the pre-sealing
+/// behaviour); `fallback_start_us` anchors the chain when even the
+/// first picked segment is unsealed. Windows never overlap: a segment
+/// that closed faster than realtime (encoder backlog flushing after a
+/// stall) is shifted forward whole, not doubled over its neighbour.
+pub fn segment_windows(
+    picked: &[u64],
+    timings: &[SegmentTiming],
+    fallback_start_us: i64,
+) -> Vec<(i64, i64)> {
+    let mut windows = Vec::with_capacity(picked.len());
+    let mut prev_end: Option<i64> = None;
+    for index in picked {
+        let (mut start, mut end) = match timings.iter().find(|t| t.index == *index) {
+            Some(t) => (t.start_us, t.end_us),
+            None => {
+                let start = prev_end.unwrap_or(fallback_start_us);
+                (start, start + SEGMENT_US)
+            }
+        };
+        if let Some(prev) = prev_end {
+            if start < prev {
+                start = prev;
+                end = start + SEGMENT_US;
+            }
+        }
+        prev_end = Some(end);
+        windows.push((start, end));
+    }
+    windows
+}
+
 /// One rendered audio track on disk: headerless s16le samples that the
 /// assembly ffmpeg reads as its own raw input.
 #[derive(Clone, Debug)]
@@ -795,6 +856,34 @@ pub fn render_pcm_track(
     }
     if written < frames {
         write_silence(out, frames - written, bytes_per_frame)?;
+    }
+    Ok(())
+}
+
+/// Writes one track as the concatenation of its slices of `windows`
+/// (see `segment_windows`), in order. Each window renders through
+/// `render_pcm_track`, so a window with no surviving chunks is silence
+/// and the output is exactly the summed window lengths — real time
+/// between windows (a capture-session restart inside the clip) is
+/// skipped, never played, which is what keeps the audio glued to the
+/// video segment it was cut for. `chunks` must be one role and format
+/// (the caller picks them over the union of the windows).
+pub fn render_pcm_track_windows(
+    chunks: &[PcmChunk],
+    windows: &[(i64, i64)],
+    sample_rate: u32,
+    channels: u16,
+    out: &mut impl std::io::Write,
+) -> std::io::Result<()> {
+    let rate = sample_rate.max(1) as i128;
+    for &(start_us, end_us) in windows {
+        let frames = ((end_us - start_us).max(0) as i128 * rate / 1_000_000) as u64;
+        let overlapping: Vec<PcmChunk> = chunks
+            .iter()
+            .filter(|chunk| chunk.start_us < end_us && chunk.start_us + PCM_CHUNK_US > start_us)
+            .cloned()
+            .collect();
+        render_pcm_track(&overlapping, start_us, frames, sample_rate, channels, out)?;
     }
     Ok(())
 }
@@ -1097,6 +1186,10 @@ mod tests {
         let args = capture_args(&cfg, "h264_nvenc", 0);
         let joined = args.join(" ");
         assert!(joined.contains("ddagrab=output_idx=1:framerate=60"), "{joined}");
+        // CFR: duplicated frames keep the stream at the configured rate
+        // even on a static desktop, so a segment's stream duration is
+        // its wall-clock duration and per-segment audio windows line up.
+        assert!(joined.contains("dup_frames=1"), "{joined}");
         assert!(joined.contains("h264_nvenc"), "{joined}");
         assert!(joined.contains("-f segment"), "{joined}");
         assert!(joined.contains("seg%06d.ts"), "{joined}");
@@ -1278,6 +1371,101 @@ mod tests {
         assert_eq!(mic_chunks.len(), 1);
         assert_eq!(mic_chunks[0].sample_rate, 1000);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audio_windows_skip_the_gap_between_sessions() {
+        // Two blocks of half-second segments separated by a 10 s wall-
+        // clock gap (the capture session died and respawned): segments
+        // 0-3 cover 0..2 s, segments 10-13 cover 12..14 s. Anchoring one
+        // continuous window to the last segment would play the audio of
+        // 10..14 s against video of 0..4 s — sound 10 s ahead of the
+        // picture. Per-segment windows must cut 0..2 s + 12..14 s.
+        let timings: Vec<SegmentTiming> = (0..4)
+            .chain(10..14)
+            .map(|index| {
+                let base = if index < 10 { 0 } else { 12_000_000 };
+                let offset = (index % 10) as i64 * SEGMENT_US;
+                SegmentTiming {
+                    index,
+                    start_us: base + offset,
+                    end_us: base + offset + SEGMENT_US,
+                }
+            })
+            .collect();
+        let picked: Vec<u64> = timings.iter().map(|t| t.index).collect();
+        let windows = segment_windows(&picked, &timings, 9_500_000);
+        assert_eq!(
+            windows,
+            vec![
+                (0, 500_000),
+                (500_000, 1_000_000),
+                (1_000_000, 1_500_000),
+                (1_500_000, 2_000_000),
+                (12_000_000, 12_500_000),
+                (12_500_000, 13_000_000),
+                (13_000_000, 13_500_000),
+                (13_500_000, 14_000_000),
+            ]
+        );
+
+        // One chunk per wall-clock second, filled with its own second
+        // number, at 10 frames/s mono: 4 s of windows = 40 frames.
+        let dir = std::env::temp_dir().join(format!(
+            "cutgut-pcm-gap-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut chunks = Vec::new();
+        for second in 0..15_i64 {
+            let path = dir.join(pcm_chunk_name("game", 10, 1, second * 1_000_000));
+            let mut bytes = Vec::new();
+            for _ in 0..10 {
+                bytes.extend_from_slice(&(second as i16).to_le_bytes());
+            }
+            std::fs::write(&path, bytes).unwrap();
+            chunks.push(PcmChunk {
+                role: "game".into(),
+                sample_rate: 10,
+                channels: 1,
+                start_us: second * 1_000_000,
+                path,
+            });
+        }
+        let mut out = Vec::new();
+        render_pcm_track_windows(&chunks, &windows, 10, 1, &mut out).unwrap();
+        let samples: Vec<i16> = out
+            .chunks_exact(2)
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(samples.len(), 40);
+        // Seconds 0-1 from before the gap, then 12-13 from after it:
+        // the 10 s of audio inside the restart gap never appears, and
+        // nothing after the gap is shifted early.
+        let mut expected = Vec::new();
+        for second in [0_i16, 1, 12, 13] {
+            expected.extend_from_slice(&[second; 10]);
+        }
+        assert_eq!(samples, expected);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // An unsealed segment stays contiguous with its predecessor...
+        let partial = segment_windows(&[7, 8], &timings[..1], 0);
+        assert_eq!(partial, vec![(0, SEGMENT_US), (500_000, 1_000_000)]);
+        // ...and overlapping seals (backlog flushing faster than
+        // realtime) shift whole instead of repeating audio.
+        let bunched = vec![
+            SegmentTiming { index: 5, start_us: 0, end_us: SEGMENT_US },
+            SegmentTiming { index: 6, start_us: 250_000, end_us: 750_000 },
+        ];
+        assert_eq!(
+            segment_windows(&[5, 6], &bunched, 0),
+            vec![(0, SEGMENT_US), (SEGMENT_US, 2 * SEGMENT_US)]
+        );
     }
 
     #[test]

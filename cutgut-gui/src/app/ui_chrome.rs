@@ -288,7 +288,11 @@ impl CutGutApp {
     pub(super) fn editor_ui(&mut self, ui: &mut egui::Ui) {
         let lang = self.lang;
         let view_height = ui.available_height();
-        egui::ScrollArea::vertical()
+        let mut editor_scroll = egui::ScrollArea::vertical();
+        if let Some(offset) = self.editor_qa_scroll {
+            editor_scroll = editor_scroll.vertical_scroll_offset(offset);
+        }
+        editor_scroll
             .scroll_source(
                 if self.show_settings || matches!(self.cleanup, Some(Cleanup::Ask(_))) {
                     egui::scroll_area::ScrollSource::NONE
@@ -345,26 +349,65 @@ impl CutGutApp {
                         }
                     });
 
-                // Export and quality sit below the player, so the editor needs a
-                // short scroll to reach them.
+                // Export, quality and audio tracks sit below the player, so
+                // the editor needs a short scroll to reach them. Wide enough
+                // windows put all three cards side by side (the audio card
+                // is a peer of the other two, not a footnote in Quality);
+                // narrower ones keep the two original columns and give the
+                // audio card the full row below, so nothing is squeezed.
                 ui.add_space(gap);
-                let column = ((width - gap) / 2.0).max(300.0);
-                ui.horizontal_top(|ui| {
+                if width >= 1080.0 {
+                    let column = ((width - 2.0 * gap) / 3.0).max(300.0);
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(column, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                self.export_card(ui);
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(column, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                self.quality_card(ui);
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(column, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                self.audio_tracks_card(ui);
+                            },
+                        );
+                    });
+                } else {
+                    let column = ((width - gap) / 2.0).max(300.0);
+                    ui.horizontal_top(|ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(column, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                self.export_card(ui);
+                            },
+                        );
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(column, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                self.quality_card(ui);
+                            },
+                        );
+                    });
+                    ui.add_space(gap);
                     ui.allocate_ui_with_layout(
-                        Vec2::new(column, 0.0),
+                        Vec2::new(width, 0.0),
                         Layout::top_down(Align::Min),
                         |ui| {
-                            self.export_card(ui);
+                            self.audio_tracks_card(ui);
                         },
                     );
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(column, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            self.quality_card(ui);
-                        },
-                    );
-                });
+                }
                 ui.add_space(gap);
             });
     }
@@ -1591,51 +1634,252 @@ impl CutGutApp {
         )
     }
 
-    fn audio_tracks_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(video) = &self.video else { return };
-        if video.info.audio_streams.len() < 2 {
-            return;
+    /// The layout the checked tracks will actually get. Audio-only
+    /// containers (M4A/Opus/MP3) hold a single stream, so they always mix;
+    /// the toggle the user picked applies to video exports and is kept
+    /// untouched for when the format switches back.
+    pub(super) fn effective_audio_mode(&self) -> AudioTrackMode {
+        if self.is_audio_export() {
+            AudioTrackMode::Mix
+        } else {
+            self.audio_track_mode
         }
-        let streams = video.info.audio_streams.clone();
-        let palette = Palette::get(ui);
-        ui.add_space(6.0);
-        ui.label(
-            RichText::new(t(self.lang, "exp_audio_tracks"))
-                .size(11.5)
-                .strong()
-                .color(palette.text),
-        );
-        if self
-            .audio_track_selection
-            .as_ref()
-            .map(|selection| selection.len())
-            != Some(streams.len())
-        {
-            self.audio_track_selection =
-                Some(crate::gallery::default_track_selection(&streams));
+    }
+
+    /// Total audio bitrate budget (kbps) behind the bitrate indicator in
+    /// the audio card. Zero when nothing re-encodes audio yet — a remux
+    /// copy keeps the source bitrates, which the plan does not budget, so
+    /// only a mix (which re-encodes over a copied video) reports one.
+    fn audio_bitrate_total_kbps(&self) -> i32 {
+        if self.is_audio_export() {
+            return self.audio_plan.as_ref().map_or(0, |plan| plan.audio_kbps);
         }
-        for (index, stream) in streams.iter().enumerate() {
-            let label = if stream.title.trim().is_empty() {
-                format!("{} · {}ch", stream.codec.to_uppercase(), stream.channels)
+        let Some(plan) = &self.plan else {
+            return 0;
+        };
+        if plan.is_remux {
+            let selected = self.selected_audio_streams().map_or(1, |streams| streams.len());
+            if self.effective_audio_mode() == AudioTrackMode::Mix && selected > 1 {
+                plan.audio_kbps
             } else {
-                stream.title.clone()
-            };
-            let mut checked = self.audio_track_selection.as_ref().unwrap()[index];
-            if ui.checkbox(&mut checked, label).changed() {
-                self.audio_track_selection.as_mut().unwrap()[index] = checked;
-                self.plan_dirty = true;
+                0
             }
+        } else {
+            plan.audio_kbps
         }
-        if crate::gallery::selection_doubles_system(
-            &streams,
-            self.audio_track_selection.as_ref().unwrap(),
-        ) {
-            ui.label(
-                RichText::new(t(self.lang, "tracks_system_double"))
-                    .size(11.0)
-                    .color(palette.muted),
-            );
-        }
+    }
+
+    /// The audio tracks card: a peer of the Export and Quality cards (same
+    /// surface, same icon-and-title heading), with the per-track toggles
+    /// for multi-track clips. Single-track clips get one compact line and
+    /// clips without audio a single muted note, so the card never shouts
+    /// about controls that do not apply.
+    fn audio_tracks_card(&mut self, ui: &mut egui::Ui) {
+        let palette = Palette::get(ui);
+        let lang = self.lang;
+        theme::surface(ui)
+            .corner_radius(0)
+            .stroke(egui::Stroke::NONE)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let streams = self
+                    .video
+                    .as_ref()
+                    .map(|video| video.info.audio_streams.clone())
+                    .unwrap_or_default();
+                let multi = streams.len() >= 2;
+                if multi
+                    && self
+                        .audio_track_selection
+                        .as_ref()
+                        .map(|selection| selection.len())
+                        != Some(streams.len())
+                {
+                    self.audio_track_selection =
+                        Some(crate::gallery::default_track_selection(&streams));
+                }
+
+                let mut select_all = false;
+                let mut select_none = false;
+                ui.horizontal(|ui| {
+                    widgets::heading(ui, Icon::Audio, t(lang, "audio_tracks"));
+                    if multi {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            // Right-to-left: `None` lands on the right edge
+                            // and `All` to its left.
+                            if widgets::bar_text_button(ui, t(lang, "audio_none"), 22.0)
+                                .on_hover_text(t(lang, "audio_select_none_hint"))
+                                .clicked()
+                            {
+                                select_none = true;
+                            }
+                            if widgets::bar_text_button(ui, t(lang, "all"), 22.0)
+                                .on_hover_text(t(lang, "audio_select_all_hint"))
+                                .clicked()
+                            {
+                                select_all = true;
+                            }
+                        });
+                    }
+                });
+                ui.add_space(4.0);
+
+                if streams.is_empty() {
+                    ui.label(
+                        RichText::new(t(lang, "audio_no_track"))
+                            .size(11.5)
+                            .color(palette.muted),
+                    );
+                    return;
+                }
+
+                if !multi {
+                    ui.horizontal(|ui| {
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        self.gallery
+                            .paint_track_icon(ui.painter(), &streams[0], icon_rect);
+                        ui.label(
+                            RichText::new(audio_track_label(&streams[0]))
+                                .size(12.0)
+                                .color(palette.text),
+                        );
+                    });
+                } else {
+                    let mut changed = false;
+                    let mut selection_changed = false;
+                    if select_all {
+                        // The same defaults a fresh clip opens with: every
+                        // track on, except the System output mix when
+                        // separate app tracks exist (it would double them).
+                        self.audio_track_selection =
+                            Some(crate::gallery::default_track_selection(&streams));
+                        changed = true;
+                        selection_changed = true;
+                    }
+                    if select_none {
+                        self.audio_track_selection = Some(vec![false; streams.len()]);
+                        changed = true;
+                        selection_changed = true;
+                    }
+                    for (index, stream) in streams.iter().enumerate() {
+                        let mut checked = self.audio_track_selection.as_ref().unwrap()[index];
+                        ui.horizontal(|ui| {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            self.gallery.paint_track_icon(ui.painter(), stream, icon_rect);
+                            if widgets::borderless_check(
+                                ui,
+                                &mut checked,
+                                &audio_track_label(stream),
+                            ) {
+                                self.audio_track_selection.as_mut().unwrap()[index] = checked;
+                                changed = true;
+                                selection_changed = true;
+                            }
+                        });
+                    }
+                    if crate::gallery::selection_doubles_system(
+                        &streams,
+                        self.audio_track_selection.as_ref().unwrap(),
+                    ) {
+                        ui.label(
+                            RichText::new(t(lang, "tracks_system_double"))
+                                .size(11.0)
+                                .color(palette.muted),
+                        );
+                    }
+
+                    let selected = self
+                        .audio_track_selection
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .filter(|on| **on)
+                        .count();
+                    if selected > 1 {
+                        ui.add_space(6.0);
+                        if self.is_audio_export() {
+                            // One stream is all the format can hold; say so
+                            // instead of offering a toggle it cannot honour.
+                            ui.label(
+                                RichText::new(t(lang, "audio_mix_hint"))
+                                    .size(10.5)
+                                    .color(palette.muted),
+                            );
+                        } else {
+                            field_label(ui, t(lang, "audio_mode"));
+                            let mode = self.audio_track_mode;
+                            let mix = widgets::choice(
+                                ui,
+                                t(lang, "audio_mix_one"),
+                                mode == AudioTrackMode::Mix,
+                            );
+                            if mix.clicked() && mode != AudioTrackMode::Mix {
+                                self.audio_track_mode = AudioTrackMode::Mix;
+                                changed = true;
+                            }
+                            let separate = widgets::choice(
+                                ui,
+                                t(lang, "audio_keep_separate"),
+                                mode == AudioTrackMode::Separate,
+                            );
+                            if separate.clicked() && mode != AudioTrackMode::Separate {
+                                self.audio_track_mode = AudioTrackMode::Separate;
+                                changed = true;
+                            }
+                            let hint = match self.audio_track_mode {
+                                AudioTrackMode::Mix => "audio_mix_hint",
+                                AudioTrackMode::Separate => "audio_separate_hint",
+                            };
+                            ui.label(
+                                RichText::new(t(lang, hint))
+                                    .size(10.5)
+                                    .color(palette.muted),
+                            );
+                        }
+                    }
+                    if changed {
+                        self.plan_dirty = true;
+                    }
+                    if selection_changed {
+                        // Hear the new selection at once: an unchecked
+                        // track goes silent mid-playback (and a fully
+                        // unchecked clip runs mute) instead of the
+                        // preview playing everything until the export.
+                        // No session while paused — the next play starts
+                        // with this mix anyway.
+                        let tracks = preview_track_mix(
+                            &streams,
+                            self.audio_track_selection.as_deref(),
+                        );
+                        self.player.set_audio_tracks(tracks);
+                    }
+                }
+
+                let selected_count = if multi {
+                    self.audio_track_selection
+                        .as_ref()
+                        .map_or(0, |selection| selection.iter().filter(|on| **on).count())
+                } else {
+                    1
+                };
+                if let Some((total, per_track)) = audio_bitrate_split(
+                    self.audio_bitrate_total_kbps(),
+                    selected_count,
+                    self.effective_audio_mode(),
+                ) {
+                    let text = match per_track {
+                        Some(per) => t(lang, "audio_bitrate_separate")
+                            .replace("{total}", &total.to_string())
+                            .replace("{per}", &per.to_string()),
+                        None => t(lang, "audio_bitrate_mix")
+                            .replace("{kbps}", &total.to_string()),
+                    };
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(text).size(10.5).color(palette.muted));
+                }
+            });
     }
 
     fn quality_card(&mut self, ui: &mut egui::Ui) {
@@ -1692,7 +1936,6 @@ impl CutGutApp {
                             .color(palette.muted),
                     );
                 }
-                self.audio_tracks_ui(ui);
                 return;
             }
 
@@ -1811,7 +2054,6 @@ impl CutGutApp {
                         .color(palette.accent.gamma_multiply(0.9)),
                 );
             }
-            self.audio_tracks_ui(ui);
         });
     }
 
@@ -1985,6 +2227,57 @@ impl CutGutApp {
             });
         ctx.request_repaint_after(Duration::from_millis(200));
     }
+}
+
+/// Display name of one audio stream: its title, or the codec and channel
+/// count when the recorder left the title empty.
+fn audio_track_label(stream: &cutgut::plan::AudioStreamInfo) -> String {
+    if stream.title.trim().is_empty() {
+        format!("{} · {}ch", stream.codec.to_uppercase(), stream.channels)
+    } else {
+        stream.title.clone()
+    }
+}
+
+/// How a total audio bitrate budget lands on `selected` checked tracks:
+/// the total always, plus the per-track rate when tracks stay separate
+/// (the same even split — floored at 32 kbps — that
+/// `ffmpeg::build_audio_stream_args_selected` encodes with). `None` when
+/// there is no budget or nothing is selected.
+pub(super) fn audio_bitrate_split(
+    total_kbps: i32,
+    selected: usize,
+    mode: AudioTrackMode,
+) -> Option<(i32, Option<i32>)> {
+    if total_kbps <= 0 || selected == 0 {
+        return None;
+    }
+    let per_track = (mode == AudioTrackMode::Separate && selected > 1)
+        .then_some((total_kbps / selected as i32).max(32));
+    Some((total_kbps, per_track))
+}
+
+/// Tracks the editor preview should actually sound: the checked ones, at
+/// full gain, summed by the player. `None` (a single-track clip or no
+/// selection yet) keeps the plain stream; an empty list means every
+/// track is unchecked, and the player runs the preview silent — what
+/// is not checked must not be heard.
+pub(super) fn preview_track_mix(
+    streams: &[cutgut::plan::AudioStreamInfo],
+    selection: Option<&[bool]>,
+) -> Option<crate::player::TrackMix> {
+    let selection = selection?;
+    if streams.len() < 2 || selection.len() != streams.len() {
+        return None;
+    }
+    Some(
+        streams
+            .iter()
+            .zip(selection.iter())
+            .filter(|(_, on)| **on)
+            .map(|(stream, _)| (stream.ordinal, 100.0))
+            .collect(),
+    )
 }
 
 fn field_label(ui: &mut egui::Ui, text: &str) {

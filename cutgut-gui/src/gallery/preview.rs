@@ -922,20 +922,28 @@ impl Gallery {
                     .size(11.0)
                     .color(palette.muted),
             );
+            let compact = ui.available_width() < 760.0;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let merge_label = if self.audio_merging {
                     t(lang, "preview_merging")
                 } else {
                     t(lang, "preview_merge_tracks")
                 };
-                if ui.add_enabled(
-                    !self.audio_merging && audible > 0,
-                    egui::Button::new(merge_label),
-                ).clicked() {
-                    merge_clicked = true;
-                }
+                // Same action buttons as Rename / Open folder / Delete
+                // above: icon + label, square when the panel is narrow.
+                ui.add_enabled_ui(!self.audio_merging && audible > 0, |ui| {
+                    if action_button(ui, Icon::Merge, &merge_label, BtnKind::Secondary, compact) {
+                        merge_clicked = true;
+                    }
+                });
                 if gains_reset_needed
-                    && ui.add(egui::Button::new(t(lang, "preview_reset_levels"))).clicked()
+                    && action_button(
+                        ui,
+                        Icon::Refresh,
+                        &t(lang, "preview_reset_levels"),
+                        BtnKind::Secondary,
+                        compact,
+                    )
                 {
                     reset_clicked = true;
                 }
@@ -954,17 +962,24 @@ impl Gallery {
                 let mut gain = self.preview_track_gains.as_ref().unwrap()[index];
                 let mut toggled = false;
                 let mut released = false;
+                // The chip wears the app's dominant colour; a checked
+                // track gets the stronger tint, an unchecked one the
+                // quieter shade of the same hue.
+                let dominant = self.track_dominant_color(stream);
                 egui::Frame::new()
-                    .fill(if checked {
-                        icons::lerp_color(palette.raised, palette.control_accent, 0.20)
-                    } else {
-                        palette.panel
-                    })
+                    .fill(icons::lerp_color(
+                        palette.panel,
+                        dominant,
+                        if checked { 0.50 } else { 0.26 },
+                    ))
                     .corner_radius(6)
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            if ui.checkbox(&mut checked, label).changed() {
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                            self.paint_track_icon(ui.painter(), stream, icon_rect);
+                            if widgets::borderless_check(ui, &mut checked, &label) {
                                 toggled = true;
                             }
                             ui.add_enabled_ui(checked, |ui| {

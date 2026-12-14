@@ -147,6 +147,7 @@ impl CutGutApp {
                 }
             };
             audio_plan.include_audio = self.selected_audio_streams();
+            audio_plan.audio_mode = self.effective_audio_mode();
             self.audio_plan = Some(audio_plan);
             self.plan_error = None;
             return;
@@ -161,6 +162,7 @@ impl CutGutApp {
         let (speed, hw) = self.speed_hw();
         let speed = speed.to_string();
         let include_audio = self.selected_audio_streams();
+        let audio_mode = self.effective_audio_mode();
         let (tx, rx) = mpsc::channel();
         self.plan_rx = Some(rx);
         let ctx = self.ctx.clone();
@@ -180,6 +182,7 @@ impl CutGutApp {
             )
             .map(|mut plan| {
                 plan.include_audio = include_audio.clone();
+                plan.audio_mode = audio_mode;
                 plan
             });
             let _ = tx.send(result);
@@ -292,13 +295,14 @@ impl CutGutApp {
         let output_for_thread = output.clone();
         let game_for_thread = game.clone();
         let include_audio_for_thread = self.selected_audio_streams();
+        let audio_mode_for_thread = self.effective_audio_mode();
 
         std::thread::spawn(move || {
             let mut progress = |update: &ProgressUpdate| {
                 let _ = tx.send(EncodeMsg::Progress(update.clone()));
             };
             let result = if audio_only {
-                ffmpeg::encode_audio(
+                ffmpeg::encode_audio_mode(
                     &path,
                     &output_for_thread.to_string_lossy(),
                     start,
@@ -307,12 +311,13 @@ impl CutGutApp {
                     format,
                     None,
                     include_audio_for_thread.as_deref(),
+                    audio_mode_for_thread,
                     &mut progress,
                     &cancel_thread,
                 )
             } else {
                 let game = media::read_cutgut_game(Path::new(&path)).or(game_for_thread);
-                ffmpeg::encode_video_with_game(
+                ffmpeg::encode_video_with_game_mode(
                     &path,
                     &output_for_thread.to_string_lossy(),
                     start,
@@ -325,6 +330,7 @@ impl CutGutApp {
                     crop.as_ref(),
                     game.as_deref(),
                     include_audio_for_thread.as_deref(),
+                    audio_mode_for_thread,
                     &mut progress,
                     &cancel_thread,
                 )

@@ -49,6 +49,12 @@ pub enum Icon {
     External,
     GitHub,
     Plus,
+    Merge,
+    Mic,
+    Speaker,
+    Discord,
+    Chrome,
+    Spotify,
 }
 
 /// Rotates `point` around `center`, so a glyph can tilt its own parts.
@@ -611,6 +617,121 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 ));
             }
             fan(painter, center, &points, color);
+        }
+        Icon::Merge => {
+            // Two streams converging into one, with the joined arrow.
+            painter.circle_filled(p(0.20, 0.16), width * 0.95, color);
+            painter.circle_filled(p(0.80, 0.16), width * 0.95, color);
+            painter.line_segment([p(0.20, 0.16), p(0.5, 0.50)], stroke);
+            painter.line_segment([p(0.80, 0.16), p(0.5, 0.50)], stroke);
+            painter.line_segment([p(0.5, 0.50), p(0.5, 0.80)], stroke);
+            painter.add(Shape::line(
+                vec![p(0.35, 0.66), p(0.5, 0.81), p(0.65, 0.66)],
+                stroke,
+            ));
+        }
+        Icon::Mic => {
+            painter.rect_stroke(
+                rr(0.38, 0.12, 0.62, 0.54),
+                egui::CornerRadius::same(cr * 2),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            let arc: Vec<Pos2> = (0..=12)
+                .map(|step| {
+                    let angle = std::f32::consts::PI * (step as f32 / 12.0);
+                    p(0.5 + 0.21 * angle.cos(), 0.38 + 0.21 * angle.sin())
+                })
+                .collect();
+            painter.add(Shape::line(arc, stroke));
+            painter.line_segment([p(0.5, 0.59), p(0.5, 0.86)], stroke);
+            painter.line_segment([p(0.36, 0.86), p(0.64, 0.86)], stroke);
+        }
+        Icon::Speaker => {
+            painter.add(Shape::closed_line(
+                vec![
+                    p(0.14, 0.37),
+                    p(0.30, 0.37),
+                    p(0.47, 0.24),
+                    p(0.47, 0.76),
+                    p(0.30, 0.63),
+                    p(0.14, 0.63),
+                ],
+                stroke,
+            ));
+            for radius in [0.16_f32, 0.26] {
+                let wave: Vec<Pos2> = (0..=10)
+                    .map(|step| {
+                        let angle = (-0.95 + 1.9 * step as f32 / 10.0) as f32;
+                        p(0.47 + radius * angle.cos(), 0.5 + radius * angle.sin())
+                    })
+                    .collect();
+                painter.add(Shape::line(wave, stroke));
+            }
+        }
+        Icon::Discord => {
+            // The Clyde face on a blurple tile (brand colours, not the
+            // caller's tint): head, antennae, eyes and a small smile.
+            let blurple = Color32::from_rgb(88, 101, 242);
+            let head_radius = (rect.width() * 0.17) as u8;
+            painter.rect_filled(
+                rr(0.06, 0.10, 0.94, 0.90),
+                egui::CornerRadius::same(cr * 2),
+                blurple,
+            );
+            let antenna = Stroke::new(width * 1.3, Color32::WHITE);
+            painter.line_segment([p(0.29, 0.36), p(0.21, 0.21)], antenna);
+            painter.line_segment([p(0.71, 0.36), p(0.79, 0.21)], antenna);
+            painter.rect_filled(
+                rr(0.19, 0.33, 0.81, 0.74),
+                egui::CornerRadius::same(head_radius),
+                Color32::WHITE,
+            );
+            painter.circle_filled(p(0.375, 0.52), rect.width() * 0.065, blurple);
+            painter.circle_filled(p(0.625, 0.52), rect.width() * 0.065, blurple);
+            let smile: Vec<Pos2> = (0..=8)
+                .map(|step| {
+                    let angle = std::f32::consts::PI * (0.22 + 0.56 * step as f32 / 8.0);
+                    p(0.5 + 0.11 * angle.cos(), 0.50 + 0.11 * angle.sin())
+                })
+                .collect();
+            painter.add(Shape::line(
+                smile,
+                Stroke::new(width * 0.9, blurple),
+            ));
+        }
+        Icon::Chrome => {
+            // Three pie segments around the blue centre (brand colours).
+            let r = rect.width() * 0.38;
+            for (segment, from_deg, to_deg) in [
+                (Color32::from_rgb(234, 67, 53), 185.0_f32, 335.0_f32),
+                (Color32::from_rgb(251, 188, 5), 335.0_f32, 455.0_f32),
+                (Color32::from_rgb(52, 168, 83), 95.0_f32, 185.0_f32),
+            ] {
+                let mut points = vec![center];
+                for step in 0..=12 {
+                    let angle = (from_deg + (to_deg - from_deg) * step as f32 / 12.0)
+                        .to_radians();
+                    points.push(center + Vec2::new(angle.cos(), angle.sin()) * r);
+                }
+                painter.add(Shape::convex_polygon(points, segment, Stroke::NONE));
+            }
+            painter.circle_filled(center, rect.width() * 0.20, Color32::WHITE);
+            painter.circle_filled(center, rect.width() * 0.155, Color32::from_rgb(66, 133, 244));
+        }
+        Icon::Spotify => {
+            // Green disc with the three stacked arcs (brand colours).
+            painter.circle_filled(center, rect.width() * 0.38, Color32::from_rgb(30, 215, 96));
+            let arc_stroke = Stroke::new(width * 1.5, Color32::from_rgb(18, 18, 18));
+            for (radius, y) in [(0.30_f32, 0.42_f32), (0.225, 0.50), (0.15, 0.58)] {
+                let arc: Vec<Pos2> = (0..=12)
+                    .map(|step| {
+                        let angle = std::f32::consts::PI * (0.14 + 0.72 * step as f32 / 12.0);
+                        p(0.5 + radius * angle.cos(), y + radius * angle.sin())
+                    })
+                    .collect();
+                painter.add(Shape::line(arc, arc_stroke));
+            }
         }
         Icon::Heart => heart(painter, rect, color, 1.0),
         Icon::HeartOutline => heart(painter, rect, color, 0.0),

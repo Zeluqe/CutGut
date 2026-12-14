@@ -5,10 +5,11 @@
 //! `app/mod.rs`; the module path stays `crate::app::tests`.
 
 use super::{
-    codec_hint, frame_step_position, ribbon_paper_texture, ribbon_path, size_delta, tick_label,
-    tick_step, timeline_window, update_is_silenced, version_line, zoomed_window,
-    CleanupRequest, OriginalFile, Playback,
+    audio_bitrate_split, codec_hint, frame_step_position, preview_track_mix,
+    ribbon_paper_texture, ribbon_path, size_delta, tick_label, tick_step, timeline_window,
+    update_is_silenced, version_line, zoomed_window, CleanupRequest, OriginalFile, Playback,
 };
+use cutgut::plan::AudioTrackMode;
 
 /// The scrub area used to be the whole timeline rect, registered after the
 /// frame-step buttons, so every click on them was eaten by the drag area and
@@ -149,6 +150,66 @@ fn a_starved_export_points_at_a_better_codec() {
     assert_eq!(codec_hint(VideoCodec::H264, 0.02, true), None);
     // A comfortable bitrate needs no advice.
     assert_eq!(codec_hint(VideoCodec::H264, 0.12, false), None);
+}
+
+#[test]
+fn separate_tracks_split_the_audio_bitrate_budget_evenly() {
+    // Mirrors the encoder: the total is split evenly, floored at 32 kbps
+    // a track, and a mix (or a single track) keeps the whole budget.
+    assert_eq!(
+        audio_bitrate_split(96, 3, AudioTrackMode::Separate),
+        Some((96, Some(32)))
+    );
+    assert_eq!(
+        audio_bitrate_split(96, 4, AudioTrackMode::Separate),
+        Some((96, Some(32)))
+    );
+    assert_eq!(
+        audio_bitrate_split(128, 2, AudioTrackMode::Separate),
+        Some((128, Some(64)))
+    );
+    assert_eq!(
+        audio_bitrate_split(96, 3, AudioTrackMode::Mix),
+        Some((96, None))
+    );
+    assert_eq!(
+        audio_bitrate_split(96, 1, AudioTrackMode::Separate),
+        Some((96, None))
+    );
+    // Nothing selected, or no re-encoded audio budget: no indicator.
+    assert_eq!(audio_bitrate_split(96, 0, AudioTrackMode::Mix), None);
+    assert_eq!(audio_bitrate_split(0, 2, AudioTrackMode::Mix), None);
+}
+
+#[test]
+fn the_preview_mix_only_carries_checked_tracks() {
+    use cutgut::plan::AudioStreamInfo;
+    let stream = |ordinal| AudioStreamInfo {
+        ordinal,
+        codec: "aac".to_string(),
+        channels: 2,
+        title: String::new(),
+    };
+    let streams = vec![stream(0), stream(1), stream(2)];
+    // Unchecked tracks are not in the mix: the preview must not play them.
+    assert_eq!(
+        preview_track_mix(&streams, Some(&[false, true, true])),
+        Some(vec![(1, 100.0), (2, 100.0)])
+    );
+    // Everything unchecked is an empty mix — the player runs silent.
+    assert_eq!(
+        preview_track_mix(&streams, Some(&[false, false, false])),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        preview_track_mix(&streams, Some(&[true, true, true])),
+        Some(vec![(0, 100.0), (1, 100.0), (2, 100.0)])
+    );
+    // No selection yet, a stale-length one, or a single-track clip keeps
+    // the player's plain stream (None).
+    assert_eq!(preview_track_mix(&streams, None), None);
+    assert_eq!(preview_track_mix(&streams, Some(&[true, false])), None);
+    assert_eq!(preview_track_mix(&streams[..1], Some(&[true])), None);
 }
 
 #[test]

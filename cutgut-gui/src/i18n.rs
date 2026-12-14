@@ -854,6 +854,84 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Audio tracks in the export"
             }
         }
+        "audio_tracks" => {
+            if pl {
+                "Ścieżki dźwiękowe"
+            } else {
+                "Audio tracks"
+            }
+        }
+        "audio_none" => {
+            if pl {
+                "Żadne"
+            } else {
+                "None"
+            }
+        }
+        "audio_mode" => {
+            if pl {
+                "Tryb wyjścia"
+            } else {
+                "Output mode"
+            }
+        }
+        "audio_mix_one" => {
+            if pl {
+                "Połącz w jedną ścieżkę"
+            } else {
+                "Mix into 1 track"
+            }
+        }
+        "audio_keep_separate" => {
+            if pl {
+                "Zachowaj osobne ścieżki"
+            } else {
+                "Keep separate tracks"
+            }
+        }
+        "audio_mix_hint" => {
+            if pl {
+                "Wybrane ścieżki trafią do pliku jako jeden wspólny utwór stereo."
+            } else {
+                "Selected tracks land in the file as a single shared stereo track."
+            }
+        }
+        "audio_separate_hint" => {
+            if pl {
+                "Każda wybrana ścieżka zostaje osobnym utworem w pliku wyjściowym (jeśli kontener to wspiera)."
+            } else {
+                "Each selected track stays a separate track in the output file (if the container supports it)."
+            }
+        }
+        "audio_no_track" => {
+            if pl {
+                "Brak ścieżki dźwiękowej"
+            } else {
+                "No audio track"
+            }
+        }
+        "audio_select_all_hint" => {
+            if pl {
+                "Zaznacz wszystkie ścieżki (pomijając „System output”, gdy są osobne ścieżki aplikacji)"
+            } else {
+                "Select all tracks (skipping System output when separate app tracks exist)"
+            }
+        }
+        "audio_select_none_hint" => {
+            if pl {
+                "Odznacz wszystkie ścieżki"
+            } else {
+                "Deselect all tracks"
+            }
+        }
+        "audio_bitrate_mix" => "{kbps} kbps",
+        "audio_bitrate_separate" => {
+            if pl {
+                "{total} kbps · {per} kbps/ścieżkę"
+            } else {
+                "{total} kbps · {per} kbps/track"
+            }
+        }
         "tray_open" => {
             if pl {
                 "Otwórz CutGut"

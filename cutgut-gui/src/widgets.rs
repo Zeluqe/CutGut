@@ -1179,9 +1179,12 @@ fn corner_inset(radius: f32, d: f32) -> f32 {
 /// (https://uiverse.io/ashif_6672/rare-bat-7, MIT License, Copyright (c)
 /// elijahgummer (Elijah W Gummer), ashif_6672 (Ashif)), with its silver
 /// gradient re-tinted to the theme's accent colour. The gradient runs
-/// edge-dark -> quarter-light -> centre-bright -> quarter-light -> edge-dark,
-/// the drop shadow grows on hover and shrinks while the button is held down,
-/// like the source element.
+/// edge-dark -> quarter-light -> centre-bright -> quarter-light -> edge-dark.
+///
+/// One shape only: the base fill, the gradient strips and the outline all
+/// use `rect` and the same `radius` (`expansion = 0.0`). Hover (and press)
+/// never changes the button's size — it only lightens the gradient stops
+/// and the edge line, so no translucent halo sticks out around the button.
 fn paint_silver_accent(
     ui: &Ui,
     rect: Rect,
@@ -1192,28 +1195,17 @@ fn paint_silver_accent(
 ) {
     let painter = ui.painter();
 
-    // Drop shadows: 0 3px 6px rgba(0,0,0,.16) + 0 3px 6px rgba(100,100,100,.4),
-    // growing to 0 10px 20px rgba(0,0,0,.19) + 0 6px 6px rgba(0,0,0,.23) on
-    // hover, and collapsing back while the button is pressed.
-    let lift = if pressed { 0.0 } else { hover };
-    let strength = if pressed { 0.09 } else { 0.16 + 0.05 * lift };
-    let dy = if pressed { 2.0 } else { 3.0 + 7.0 * lift };
-    let spread = if pressed { 2.0 } else { 3.0 + 7.0 * lift };
-    painter.rect_filled(
-        rect.translate(vec2(0.0, dy)).expand(spread),
-        radius,
-        Color32::from_black_alpha((255.0 * strength * 0.55) as u8),
-    );
-    painter.rect_filled(
-        rect.translate(vec2(0.0, dy * 0.5)).expand(spread * 1.7),
-        radius,
-        Color32::from_black_alpha((255.0 * strength * 0.35) as u8),
-    );
+    // Hover tint only: a held button keeps half of the hover lightening
+    // instead of the old shadow collapsing around a smaller rect.
+    let lit = if pressed { hover * 0.5 } else { hover };
 
     // Gradient stops, mapped from the silver ramp onto the accent.
     let edge = icons::lerp_color(accent, Color32::BLACK, 0.42);
-    let quarter = icons::lerp_color(accent, Color32::WHITE, 0.22 + 0.08 * hover);
-    let middle = icons::lerp_color(accent, Color32::WHITE, 0.70 + 0.10 * hover);
+    let quarter = icons::lerp_color(accent, Color32::WHITE, 0.22 + 0.08 * lit);
+    let middle = icons::lerp_color(accent, Color32::WHITE, 0.70 + 0.10 * lit);
+
+    // The one background shape, in exactly the button's rect and radius.
+    painter.rect_filled(rect, radius, edge);
     let shade = |s: f32| -> Color32 {
         // 0 at the top edge, 1 in the middle; mirrored for the bottom half.
         let s = (1.0 - (s - 0.5).abs() * 2.0).clamp(0.0, 1.0);
@@ -1255,7 +1247,7 @@ fn paint_silver_accent(
     // Bezel: an outer edge line, a dark inner shading just above the bottom
     // edge and a bright hairline at the very bottom (the two inset shadows of
     // the source element).
-    let border = icons::lerp_color(silver_border(accent), accent, 0.35 * hover);
+    let border = icons::lerp_color(silver_border(accent), accent, 0.35 * lit);
     painter.rect_stroke(rect, radius, Stroke::new(1.0_f32, border), StrokeKind::Inside);
     let inset = r * 0.6 + 1.0;
     painter.rect_filled(
@@ -1905,6 +1897,57 @@ pub fn choice(ui: &mut Ui, label: &str, selected: bool) -> Response {
         }
     }
     finish(ui, response, rect, 6)
+}
+
+/// A checkbox with no box border: checked fills the square with the
+/// accent and a cut-out tick, unchecked is simply empty (a faint fill
+/// on hover only). Returns true when the click toggled `checked`.
+pub fn borderless_check(ui: &mut Ui, checked: &mut bool, label: &str) -> bool {
+    let palette = Palette::get(ui);
+    let font = FontId::proportional(13.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), palette.text);
+    let box_size = 15.0;
+    let gap = 7.0;
+    let height = galley.size().y.max(box_size);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(box_size + gap + galley.size().x, height),
+        Sense::click(),
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let changed = response.clicked();
+    if changed {
+        *checked = !*checked;
+    }
+    let box_rect = Rect::from_center_size(
+        pos2(rect.left() + box_size * 0.5, rect.center().y),
+        Vec2::splat(box_size),
+    );
+    let radius = CornerRadius::same(5);
+    if *checked {
+        ui.painter().rect_filled(box_rect, radius, palette.control_accent);
+        let center = box_rect.center();
+        ui.painter().add(Shape::line(
+            vec![
+                pos2(center.x - 3.6, center.y + 0.3),
+                pos2(center.x - 1.0, center.y + 2.8),
+                pos2(center.x + 3.9, center.y - 3.0),
+            ],
+            Stroke::new(1.7_f32, Color32::WHITE),
+        ));
+    } else if response.hovered() || response.has_focus() {
+        ui.painter()
+            .rect_filled(box_rect, radius, Color32::WHITE.gamma_multiply(0.10));
+    }
+    let position = pos2(
+        rect.left() + box_size + gap,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(position, galley, palette.text);
+    changed
 }
 
 /// Settings row: the label sits on the left and the switch is pushed to the right

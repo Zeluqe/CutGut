@@ -135,13 +135,21 @@ impl CutGutApp {
         self.still.clear();
         self.last_frame_request = None;
         self.player.set_volume(self.volume.percent());
+        // Only the checked tracks may be heard: None for single-track
+        // clips, an empty mix when every track is unchecked (silent
+        // preview). Mid-playback changes go through
+        // Player::set_audio_tracks from the audio card.
+        let tracks = preview_track_mix(
+            &video.info.audio_streams,
+            self.audio_track_selection.as_deref(),
+        );
         self.player.start(
             &video.path,
             &video.info,
             start,
             end,
             self.playback_rate,
-            None,
+            tracks,
         );
         self.position = start;
         self.playback_end = end;

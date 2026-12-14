@@ -1960,6 +1960,14 @@ struct Shared {
     /// spawned (both ring formats). A finished session's final segment is
     /// excluded from clips (see `clipcap::drop_session_final_segments`).
     session_starts: Mutex<Vec<u64>>,
+    /// Sealed wall-clock spans of closed ring segments, ascending by
+    /// index. Housekeeping (and assembly, for segments closed since the
+    /// last pass) records each segment's span from its file mtime, so
+    /// assembly can cut every track's audio per selected segment and
+    /// skip the wall-clock gaps a session restart leaves in the ring,
+    /// instead of anchoring one window to the last segment (which
+    /// shifted audio forward by every gap inside the clip).
+    segment_timings: Mutex<Vec<clipcap::SegmentTiming>>,
     /// Delay before the next respawn after a capture-ffmpeg death; backs
     /// off when sessions die within seconds (exclusive-fullscreen loop).
     respawn_delay_ms: AtomicU64,
@@ -2096,6 +2104,7 @@ fn start_engine_inner(shared: Arc<Shared>) {
             clear_ring(ring_path);
             shared.ring_inits.lock().unwrap().clear();
             shared.session_starts.lock().unwrap().clear();
+            shared.segment_timings.lock().unwrap().clear();
         }
         *family = Some(family_av1);
     }
@@ -2229,6 +2238,7 @@ fn start_engine_inner(shared: Arc<Shared>) {
                 break;
             }
             let segments = clipcap::list_segment_files(&ring_dir);
+            record_segment_timings(&shared_house, &segments);
             let keep = shared_house
                 .engine
                 .lock()
@@ -2463,6 +2473,34 @@ fn clear_ring(dir: &Path) {
     let _ = std::fs::remove_file(dir.join("ring.m3u8"));
 }
 
+/// Seals wall-clock timings for every closed segment in `segments`
+/// (all but the newest, still being written) from its file mtime —
+/// the moment the segment muxer finished that segment. Segments keep
+/// their first sealing; entries for segments that have left the ring
+/// listing are pruned.
+fn record_segment_timings(shared: &Shared, segments: &[(u64, PathBuf)]) {
+    if segments.len() < 2 {
+        return;
+    }
+    let mut timings = shared.segment_timings.lock().unwrap();
+    for (index, path) in &segments[..segments.len() - 1] {
+        if timings.iter().any(|timing| timing.index == *index) {
+            continue;
+        }
+        if let Ok(meta) = std::fs::metadata(path) {
+            if let Ok(modified) = meta.modified() {
+                timings.push(clipcap::SegmentTiming::from_end_us(
+                    *index,
+                    unix_micros(modified),
+                ));
+            }
+        }
+    }
+    timings.sort_by_key(|timing| timing.index);
+    let first = segments[0].0;
+    timings.retain(|timing| timing.index >= first);
+}
+
 fn assemble_clip(shared: Arc<Shared>) {
     // Track (role, label) pairs come from the audio manager registry:
     // it also remembers tracks that stopped recently, whose chunks are
@@ -2507,6 +2545,9 @@ fn assemble_clip(shared: Arc<Shared>) {
     // timeline past its video and desyncs everything after the splice.
     let session_starts = shared.session_starts.lock().unwrap().clone();
     let segments = clipcap::drop_session_final_segments(&segments, &session_starts);
+    // Seal timings for segments closed since the last housekeeping pass
+    // so every picked segment below has a wall-clock span to cut to.
+    record_segment_timings(&shared, &segments);
     let mut picked = clipcap::select_clip_segments(&segments, config.effective_clip_seconds());
     if clipcap::is_av1_codec(&codec) {
         // Segments whose owning init segment never landed (session died
@@ -2523,8 +2564,8 @@ fn assemble_clip(shared: Arc<Shared>) {
     }
     let seconds = ((picked.len() as u32) / clipcap::SEGMENTS_PER_SECOND).max(1);
     // The last closed segment's mtime is when its final frame was written,
-    // i.e. the wall-clock end of the clip. Audio is cut to this exact window
-    // instead of an arbitrary "now" sampled by the assembly thread.
+    // i.e. the wall-clock end of the clip. It anchors the fallback
+    // window instead of an arbitrary "now" sampled by the assembly thread.
     let end_us = picked
         .last()
         .and_then(|path| std::fs::metadata(path).ok())
@@ -2533,6 +2574,31 @@ fn assemble_clip(shared: Arc<Shared>) {
         .unwrap_or_else(unix_micros_now);
     let window_us = picked.len() as i64 * clipcap::SEGMENT_US;
     let start_us = end_us - window_us;
+    // Audio is cut per picked segment against its sealed wall-clock
+    // span: a restart gap inside the picked range (the capture session
+    // died and respawned seconds later, so the segments cover more
+    // wall time than their summed duration) is skipped instead of
+    // shifting the sound ahead of the picture by the gap's length.
+    // The contiguous window above remains the fallback anchor for any
+    // segment whose timing never sealed.
+    let picked_indices: Vec<u64> = picked
+        .iter()
+        .filter_map(|path| clipcap::segment_index(path))
+        .collect();
+    let windows = if picked_indices.len() == picked.len() {
+        let timings = shared.segment_timings.lock().unwrap().clone();
+        clipcap::segment_windows(&picked_indices, &timings, start_us)
+    } else {
+        (0..picked.len())
+            .map(|i| {
+                let start = start_us + i as i64 * clipcap::SEGMENT_US;
+                (start, start + clipcap::SEGMENT_US)
+            })
+            .collect()
+    };
+    let gaps = windows.windows(2).filter(|pair| pair[1].0 > pair[0].1).count();
+    let union_start_us = windows.first().map(|w| w.0).unwrap_or(start_us);
+    let union_end_us = windows.last().map(|w| w.1).unwrap_or(end_us);
     let pcm_chunks = clipcap::list_pcm_chunks(ring_dir);
 
     let (fg_pid, fg_name) = foreground_label();
@@ -2621,29 +2687,29 @@ fn assemble_clip(shared: Arc<Shared>) {
         }
         concat_path
     };
-    // Render each role's PCM chunks onto the same wall-clock window as the
-    // video. Raw tracks are always s16le; ffmpeg turns them into AAC while
-    // the video itself is stream-copied.
+    // Render each role's PCM chunks onto the picked segments' wall-clock
+    // windows, concatenated in segment order. Raw tracks are always
+    // s16le; ffmpeg turns them into AAC while the video itself is
+    // stream-copied.
     let mut raw_tracks: Vec<RawAudioTrack> = Vec::new();
     let mut rendered_roles: Vec<(String, String)> = Vec::new();
     let mut render_error: Option<String> = None;
     for (role, track_label) in &tracks {
-        let chunks = clipcap::pcm_track_chunks(&pcm_chunks, role, start_us, end_us);
+        let chunks =
+            clipcap::pcm_track_chunks(&pcm_chunks, role, union_start_us, union_end_us);
         let Some(first) = chunks.first() else {
             continue;
         };
         let sample_rate = first.sample_rate;
         let channels = first.channels;
-        let frames = (window_us as u128 * sample_rate as u128 / 1_000_000) as u64;
         let index = raw_tracks.len();
         let path = ring_dir.join(format!("track-{index}-{role}-{unique}.raw"));
         let rendered = std::fs::File::create(&path)
             .map_err(|error| error.to_string())
             .and_then(|mut file| {
-                clipcap::render_pcm_track(
+                clipcap::render_pcm_track_windows(
                     &chunks,
-                    start_us,
-                    frames,
+                    &windows,
                     sample_rate,
                     channels,
                     &mut file,
@@ -2673,7 +2739,7 @@ fn assemble_clip(shared: Arc<Shared>) {
     }
     let args = clipcap::clip_assemble_args(&input_path, &part_path, &label, &raw_tracks);
     engine_log(&format!(
-        "clip window {start_us}..{end_us} us ({} audio track(s)); {}",
+        "clip window {start_us}..{end_us} us ({} audio track(s), {gaps} restart gap(s) skipped); {}",
         raw_tracks.len(),
         args.join(" ")
     ));
@@ -2864,6 +2930,7 @@ fn stop_engine(shared: &Shared) {
     // session starts would mislabel the new ring's segments.
     shared.ring_inits.lock().unwrap().clear();
     shared.session_starts.lock().unwrap().clear();
+    shared.segment_timings.lock().unwrap().clear();
 }
 
 pub fn run(config_path: &Path) -> i32 {
@@ -2925,6 +2992,7 @@ pub fn run(config_path: &Path) -> i32 {
         last_monitor_switch_unix: AtomicI64::new(0),
         ring_inits: Mutex::new(Vec::new()),
         session_starts: Mutex::new(Vec::new()),
+        segment_timings: Mutex::new(Vec::new()),
         respawn_delay_ms: AtomicU64::new(3_000),
         spawned_at_unix: AtomicI64::new(0),
         codec_family_av1: Mutex::new(None),
