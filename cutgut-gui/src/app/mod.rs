@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use cutgut::ffmpeg::{self, CancellationToken, ProgressUpdate};
 use cutgut::media;
-use cutgut::plan::{self, AudioPlan, CropBox, Plan, VideoCodec, VideoInfo};
+use cutgut::plan::{self, AudioPlan, AudioTrackMode, CropBox, Plan, VideoCodec, VideoInfo};
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, RichText, Sense, Stroke,
     TextureHandle, Vec2,
@@ -36,7 +36,7 @@ mod tests;
 use keyboard::KeyboardEditor;
 use settings_ui::SettingsPage;
 #[allow(unused_imports)] // used by settings_ui (super::{...}) and tests via super::
-use ui_chrome::{codec_hint, preset_thumb, storage_usage_ui, tick_label, tick_step, timeline_window, zoomed_window};
+use ui_chrome::{audio_bitrate_split, codec_hint, preset_thumb, preview_track_mix, storage_usage_ui, tick_label, tick_step, timeline_window, zoomed_window};
 #[allow(unused_imports)] // used by the inline tests via super::
 use system::{ribbon_paper_texture, ribbon_path, size_delta, update_is_silenced, version_line};
 use playback::{DragMode, Playback};
@@ -252,7 +252,15 @@ pub struct CutGutApp {
     /// one track per application plus the microphone). `None` for ordinary
     /// single-track sources.
     audio_track_selection: Option<Vec<bool>>,
+    /// How the checked tracks land in a video export: summed into one
+    /// stereo track (the default — Discord and browsers reliably play it)
+    /// or kept as separate streams. Session-only, like the selection
+    /// itself; audio-only formats always mix (see `effective_audio_mode`).
+    audio_track_mode: AudioTrackMode,
     toast: Option<(String, Instant)>,
+    /// Screenshot-QA hook (`CUTGUT_EDITOR_SCROLL`, pixels): pins the editor
+    /// scroll area at this offset so below-the-fold cards can be shot.
+    editor_qa_scroll: Option<f32>,
     screenshot_path: Option<PathBuf>,
     screenshot_at: Instant,
     screenshot_requested: bool,
@@ -403,7 +411,9 @@ impl CutGutApp {
             audio_list_info: None,
             audio_exclude_picker_open: false,
             audio_track_selection: None,
+            audio_track_mode: AudioTrackMode::Mix,
             toast: None,
+            editor_qa_scroll: None,
             settings,
             settings_dirty: false,
             settings_changed_at: None,
@@ -442,6 +452,11 @@ impl CutGutApp {
         if args.len() >= 3 && args[1] == "--screenshot" {
             app.screenshot_path = Some(PathBuf::from(&args[2]));
             app.screenshot_at = Instant::now();
+            // Screenshot hook: pin the editor scroll offset (pixels) so
+            // cards below the fold are in frame.
+            if let Some(scroll) = qa_env("CUTGUT_EDITOR_SCROLL") {
+                app.editor_qa_scroll = scroll.parse().ok();
+            }
             // Lets UI QA land on a filtered settings view without typing.
             if let Some(query) = qa_env("CUTGUT_SETTINGS_QUERY") {
                 app.settings_search = query;

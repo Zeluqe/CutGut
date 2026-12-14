@@ -534,6 +534,81 @@ pub(crate) fn selection_doubles_system(streams: &[AudioStreamInfo], selection: &
     system_on && app_on
 }
 
+/// What a track row represents: the app (or source) behind the stream,
+/// decided from its title alone — that is all the probe keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TrackKind {
+    System,
+    Microphone,
+    Discord,
+    Chrome,
+    Spotify,
+    /// A game or any other titled app, keyed by the name `GameIcons`
+    /// resolves art for ("Overwatch" arrives as "Overwatch 2").
+    App(String),
+    /// An untitled stream: only its codec label is known.
+    Generic,
+}
+
+pub(crate) fn track_kind(stream: &AudioStreamInfo) -> TrackKind {
+    if is_system_mix_stream(stream) {
+        return TrackKind::System;
+    }
+    if is_microphone_stream(stream) {
+        return TrackKind::Microphone;
+    }
+    let title = stream.title.trim();
+    if title.is_empty() {
+        return TrackKind::Generic;
+    }
+    let lower = title.to_ascii_lowercase();
+    if lower == "discord" {
+        TrackKind::Discord
+    } else if lower.contains("chrome") {
+        TrackKind::Chrome
+    } else if lower.contains("spotify") {
+        TrackKind::Spotify
+    } else {
+        TrackKind::App(game_icons::game_name(title).to_owned())
+    }
+}
+
+impl Gallery {
+    /// The colour a track row wears: the brand/dominant colour of the
+    /// app behind it (the art's own dominant colour for games).
+    pub(crate) fn track_dominant_color(&self, stream: &AudioStreamInfo) -> Color32 {
+        match track_kind(stream) {
+            TrackKind::System => Color32::from_rgb(31, 111, 186),
+            TrackKind::Microphone => Color32::from_rgb(229, 72, 77),
+            TrackKind::Discord => Color32::from_rgb(88, 101, 242),
+            TrackKind::Chrome => Color32::from_rgb(66, 133, 244),
+            TrackKind::Spotify => Color32::from_rgb(29, 185, 84),
+            TrackKind::App(name) => self.game_icons.tile_color(&name),
+            TrackKind::Generic => Color32::from_rgb(80, 90, 105),
+        }
+    }
+
+    /// The app's tile inside `rect`: real game art where there is any,
+    /// the brand glyph for the known apps, a source glyph otherwise.
+    pub(crate) fn paint_track_icon(
+        &self,
+        painter: &egui::Painter,
+        stream: &AudioStreamInfo,
+        rect: Rect,
+    ) {
+        let color = self.track_dominant_color(stream);
+        match track_kind(stream) {
+            TrackKind::System => icons::paint(painter, Icon::Speaker, rect, color, 1.6),
+            TrackKind::Microphone => icons::paint(painter, Icon::Mic, rect, color, 1.6),
+            TrackKind::Discord => icons::paint(painter, Icon::Discord, rect, color, 1.6),
+            TrackKind::Chrome => icons::paint(painter, Icon::Chrome, rect, color, 1.6),
+            TrackKind::Spotify => icons::paint(painter, Icon::Spotify, rect, color, 1.6),
+            TrackKind::App(name) => self.game_icons.paint(painter, &name, rect),
+            TrackKind::Generic => icons::paint(painter, Icon::Audio, rect, color, 1.6),
+        }
+    }
+}
+
 impl Gallery {
     pub fn new(dirs: Vec<String>, ctx: egui::Context) -> Self {
         let thumb_cache_dir = media::get_temp_dir().join("gallery_cache");

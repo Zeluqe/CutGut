@@ -264,6 +264,24 @@ pub struct Plan {
     /// `None` keeps the historical behaviour (first track on re-encode,
     /// everything copied on a remux); `Some(vec![])` exports silently.
     pub include_audio: Option<Vec<u32>>,
+    /// How the selected tracks are laid out in the output. Set by the
+    /// caller after `calculate_plan`; the plan itself assumes the
+    /// historical separate-track layout.
+    pub audio_mode: AudioTrackMode,
+}
+
+/// How several selected audio tracks land in the exported file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioTrackMode {
+    /// Sum the selected tracks into one stereo stream. Plays everywhere
+    /// (Discord, browsers), which often only play the first track of a
+    /// multi-track file.
+    #[default]
+    Mix,
+    /// Keep every selected track as its own stream in the output, if the
+    /// container supports multiple audio tracks. The shared bitrate
+    /// budget is split evenly between them.
+    Separate,
 }
 
 pub fn get_hard_limit_bytes(target_mb: f64) -> i64 {
@@ -612,6 +630,7 @@ pub fn calculate_plan(
         audio_channels: if has_audio { 2 } else { 0 },
         bitrate_capped,
         include_audio: None,
+        audio_mode: AudioTrackMode::Separate,
     })
 }
 
@@ -629,6 +648,9 @@ pub struct AudioPlan {
     pub overhead_bytes: i64,
     /// Audio stream ordinals to extract; `None` = the first track.
     pub include_audio: Option<Vec<u32>>,
+    /// Audio-only containers hold a single stream, so `Separate` keeps
+    /// the first selected track and `Mix` sums all selected tracks.
+    pub audio_mode: AudioTrackMode,
 }
 
 pub fn normalize_export_format(fmt: &str) -> String {
@@ -714,6 +736,7 @@ pub fn calculate_audio_plan(
         audio_bytes: (kbps as f64 * 1000.0 * dur_s / 8.0) as i64,
         overhead_bytes,
         include_audio: None,
+        audio_mode: AudioTrackMode::Separate,
     })
 }
 

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::i18n;
-use crate::plan::{self, AudioPlan, CropBox, Plan, VideoCodec};
+use crate::plan::{self, AudioPlan, AudioTrackMode, CropBox, Plan, VideoCodec};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -779,7 +779,9 @@ pub fn build_audio_stream_args(has_audio: bool, a_kbps: i32) -> Vec<String> {
 }
 
 /// Audio mapping for exports from multi-track sources (recorder clips carry
-/// one track per application plus the microphone).
+/// one track per application plus the microphone), keeping the tracks
+/// separate. `build_audio_stream_args_for_mode` is the mode-aware entry
+/// point; this stays the separate-track (and historical) mapping.
 ///
 /// `selected` holds audio stream ordinals (`0:a:N`). A single first track
 /// keeps the exact legacy mapping (stereo downmix); with several tracks the
@@ -805,6 +807,45 @@ pub fn build_audio_stream_args_selected(selected: &[u32], total_kbps: i32) -> Ve
         format!("{per_stream}k"),
     ]);
     args
+}
+
+/// Filter graph summing `selected` (`0:a:N`) tracks into `[aout]`.
+fn audio_mix_filter(selected: &[u32]) -> String {
+    let inputs: String = selected.iter().map(|ordinal| format!("[0:a:{ordinal}]")).collect();
+    format!("{inputs}amix=inputs={}:duration=longest:dropout_transition=0[aout]", selected.len())
+}
+
+/// Mode-aware audio mapping for a video export. `Separate` (and a single
+/// selected track in either mode) delegates to
+/// `build_audio_stream_args_selected`; `Mix` with several tracks sums them
+/// into one stereo AAC stream at the full `total_kbps` budget, so the
+/// result plays in Discord and browsers that only play the first track.
+/// An empty selection exports silently.
+pub fn build_audio_stream_args_for_mode(
+    selected: &[u32],
+    total_kbps: i32,
+    mode: AudioTrackMode,
+) -> Vec<String> {
+    if selected.is_empty() || total_kbps <= 0 {
+        return vec!["-map".into(), "0:v:0".into(), "-an".into()];
+    }
+    if mode == AudioTrackMode::Separate || selected.len() == 1 {
+        return build_audio_stream_args_selected(selected, total_kbps);
+    }
+    vec![
+        "-map".into(),
+        "0:v:0".into(),
+        "-filter_complex".into(),
+        audio_mix_filter(selected),
+        "-map".into(),
+        "[aout]".into(),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        format!("{total_kbps}k"),
+        "-ac".into(),
+        "2".into(),
+    ]
 }
 
 /// Whether this ffmpeg build carries a filter, checked once per process.
@@ -1421,6 +1462,43 @@ pub fn encode_video_with_game(
     progress: &mut dyn FnMut(&ProgressUpdate),
     cancel: &CancellationToken,
 ) -> Result<PathBuf, String> {
+    encode_video_with_game_mode(
+        input_path,
+        output_path,
+        start_s,
+        end_s,
+        target_mb,
+        preset_mode,
+        codec,
+        speed,
+        prefer_hardware,
+        crop_box,
+        game,
+        include_audio,
+        AudioTrackMode::Separate,
+        progress,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_video_with_game_mode(
+    input_path: &str,
+    output_path: &str,
+    start_s: f64,
+    end_s: f64,
+    target_mb: f64,
+    preset_mode: &str,
+    codec: Option<VideoCodec>,
+    speed: &str,
+    prefer_hardware: Option<bool>,
+    crop_box: Option<&CropBox>,
+    game: Option<&str>,
+    include_audio: Option<&[u32]>,
+    audio_mode: AudioTrackMode,
+    progress: &mut dyn FnMut(&ProgressUpdate),
+    cancel: &CancellationToken,
+) -> Result<PathBuf, String> {
     if !Path::new(input_path).exists() {
         return Err(format!("{}: {input_path}", i18n::t("err_input_not_found")));
     }
@@ -1475,6 +1553,7 @@ pub fn encode_video_with_game(
         crop_box,
     )?;
     plan.include_audio = include_audio.map(|selected| selected.to_vec());
+    plan.audio_mode = audio_mode;
 
     let dur_s = plan.duration_s;
     let audio_bytes = plan.audio_bytes;
@@ -1528,7 +1607,34 @@ pub fn encode_video_with_game(
             // An explicit track selection (multi-track recorder clips) is
             // honoured with per-stream mapping; the video still stays a
             // copy and the chosen audio tracks are copied untouched.
-            let codec_args: Vec<String> = if let Some(selected) = &plan.include_audio {
+            // Mixing several tracks cannot be copied, so only the audio is
+            // re-encoded (summed into one stereo stream) and the video
+            // stays a copy, exactly like the 5.1 case below.
+            let mix_selected: Option<&Vec<u32>> =
+                match (&plan.include_audio, plan.audio_mode) {
+                    (Some(selected), AudioTrackMode::Mix) if selected.len() > 1 => {
+                        Some(selected)
+                    }
+                    _ => None,
+                };
+            let codec_args: Vec<String> = if let Some(selected) = mix_selected {
+                vec![
+                    "-map".into(),
+                    "0:v:0".into(),
+                    "-filter_complex".into(),
+                    audio_mix_filter(selected),
+                    "-map".into(),
+                    "[aout]".into(),
+                    "-c:v".into(),
+                    "copy".into(),
+                    "-c:a".into(),
+                    "aac".into(),
+                    "-b:a".into(),
+                    format!("{a_kbps}k"),
+                    "-ac".into(),
+                    "2".into(),
+                ]
+            } else if let Some(selected) = &plan.include_audio {
                 let mut args = vec!["-map".to_string(), "0:v:0".to_string()];
                 for ordinal in selected {
                     args.push("-map".into());
@@ -1614,9 +1720,10 @@ pub fn encode_video_with_game(
             Vec::new()
         };
         let audio_args = if has_audio {
-            build_audio_stream_args_selected(
+            build_audio_stream_args_for_mode(
                 plan.include_audio.as_deref().unwrap_or(&[0]),
                 a_kbps,
+                plan.audio_mode,
             )
         } else {
             build_audio_stream_args(false, a_kbps)
@@ -1821,6 +1928,35 @@ pub fn encode_audio(
     progress: &mut dyn FnMut(&ProgressUpdate),
     cancel: &CancellationToken,
 ) -> Result<PathBuf, String> {
+    encode_audio_mode(
+        input_path,
+        output_path,
+        start_s,
+        end_s,
+        target_mb,
+        audio_format,
+        bitrate_kbps,
+        include_audio,
+        AudioTrackMode::Separate,
+        progress,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_audio_mode(
+    input_path: &str,
+    output_path: &str,
+    start_s: f64,
+    end_s: f64,
+    target_mb: Option<f64>,
+    audio_format: &str,
+    bitrate_kbps: Option<i32>,
+    include_audio: Option<&[u32]>,
+    audio_mode: AudioTrackMode,
+    progress: &mut dyn FnMut(&ProgressUpdate),
+    cancel: &CancellationToken,
+) -> Result<PathBuf, String> {
     if !Path::new(input_path).exists() {
         return Err(format!("{}: {input_path}", i18n::t("err_input_not_found")));
     }
@@ -1841,6 +1977,7 @@ pub fn encode_audio(
         bitrate_kbps,
     )?;
     plan.include_audio = include_audio.map(|selected| selected.to_vec());
+    plan.audio_mode = audio_mode;
     if !plan.has_audio {
         return Err(i18n::t("err_no_audio_track").to_string());
     }
@@ -1863,13 +2000,19 @@ pub fn encode_audio(
     let hard_limit = plan.hard_limit_bytes;
     let codec = plan.codec.clone();
     let fmt = plan.format.clone();
-    let audio_map = format!(
-        "0:a:{}",
-        plan.include_audio
-            .as_ref()
-            .and_then(|selected| selected.first().copied())
-            .unwrap_or(0)
-    );
+    // Audio-only formats hold one stream: `Mix` sums every selected track
+    // into it, `Separate` keeps the historical first-selected track. An
+    // explicit empty selection has nothing to put in the file.
+    let selected: Vec<u32> = match &plan.include_audio {
+        Some(selected) => selected.clone(),
+        None => vec![0],
+    };
+    if selected.is_empty() {
+        return Err(i18n::t("err_no_audio_track").to_string());
+    }
+    let mix_filter = (audio_mode == AudioTrackMode::Mix && selected.len() > 1)
+        .then(|| audio_mix_filter(&selected));
+    let audio_map = format!("0:a:{}", selected.first().copied().unwrap_or(0));
 
     let result = (|| -> Result<PathBuf, String> {
         let mut attempt = 1;
@@ -1889,8 +2032,18 @@ pub fn encode_audio(
                 end_s.to_string(),
                 "-i".into(),
                 input_path.to_string(),
-                "-map".into(),
-                audio_map.clone(),
+            ];
+            if let Some(filter) = &mix_filter {
+                args.extend([
+                    "-filter_complex".into(),
+                    filter.clone(),
+                    "-map".into(),
+                    "[aout]".into(),
+                ]);
+            } else {
+                args.extend(["-map".into(), audio_map.clone()]);
+            }
+            args.extend([
                 "-vn".into(),
                 "-sn".into(),
                 "-dn".into(),
@@ -1898,7 +2051,10 @@ pub fn encode_audio(
                 codec.clone(),
                 "-b:a".into(),
                 format!("{kbps}k"),
-            ];
+            ]);
+            if mix_filter.is_some() {
+                args.extend(["-ac".into(), "2".into()]);
+            }
             if fmt == "opus" {
                 args.extend(["-vbr".into(), "on".into()]);
             }
@@ -2274,6 +2430,36 @@ mod tests {
     }
 
     #[test]
+    fn mixed_tracks_sum_into_one_stereo_stream() {
+        let mixed =
+            build_audio_stream_args_for_mode(&[1, 2, 3], 96, AudioTrackMode::Mix).join(" ");
+        assert!(mixed.contains("-map 0:v:0"), "{mixed}");
+        assert!(
+            mixed.contains("[0:a:1][0:a:2][0:a:3]amix=inputs=3:duration=longest"),
+            "{mixed}"
+        );
+        assert!(mixed.contains("-map [aout]"), "{mixed}");
+        // The mix gets the whole budget, not a per-track split.
+        assert!(mixed.contains("-b:a 96k"), "{mixed}");
+        assert!(mixed.contains("-ac 2"), "{mixed}");
+        // No per-track mapping leaks into the mixed output.
+        assert!(!mixed.contains("-map 0:a:"), "{mixed}");
+
+        // Separate mode is exactly the historical separate mapping, and a
+        // single track is untouched by the mode.
+        assert_eq!(
+            build_audio_stream_args_for_mode(&[1, 2], 96, AudioTrackMode::Separate),
+            build_audio_stream_args_selected(&[1, 2], 96)
+        );
+        assert_eq!(
+            build_audio_stream_args_for_mode(&[1], 96, AudioTrackMode::Mix),
+            build_audio_stream_args_selected(&[1], 96)
+        );
+        let silent = build_audio_stream_args_for_mode(&[], 96, AudioTrackMode::Mix).join(" ");
+        assert!(silent.contains("-an"), "{silent}");
+    }
+
+    #[test]
     fn audio_is_downmixed_for_social_exports() {
         let args = build_audio_stream_args(true, 128).join(" ");
         assert!(args.contains("-ac 2"), "{args}");
@@ -2459,6 +2645,78 @@ mod tests {
 
         let size = std::fs::metadata(&out).expect("output").len();
         assert!(size <= 500_000, "{size} bytes for a 0.5 MB limit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mixed_and_separate_multitrack_exports_keep_their_layout() {
+        if !ffmpeg_ready() {
+            eprintln!("ffmpeg missing, skipping export test");
+            return;
+        }
+        let dir = scratch("track-modes");
+        let input = dir.join("multi.mp4");
+        let fixture: Vec<String> = [
+            "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x180:rate=24:duration=3", "-f", "lavfi", "-i",
+            "sine=frequency=440:duration=3", "-f", "lavfi", "-i",
+            "sine=frequency=220:sample_rate=48000:duration=3", "-c:v", "libx264",
+            "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([
+            "-map".into(),
+            "0:v:0".into(),
+            "-map".into(),
+            "1:a:0".into(),
+            "-map".into(),
+            "2:a:0".into(),
+            input.to_string_lossy().into_owned(),
+        ])
+        .collect();
+        let built = run_process(&ffmpeg_path(), &fixture).expect("build multitrack sample");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let source = crate::media::probe_video_strict(&input.to_string_lossy()).expect("probe");
+        assert_eq!(source.audio_streams.len(), 2, "fixture carries two tracks");
+
+        let mut progress = |_: &ProgressUpdate| {};
+        let mut encode = |out: &Path, mode: AudioTrackMode| {
+            encode_video_with_game_mode(
+                &input.to_string_lossy(),
+                &out.to_string_lossy(),
+                0.5,
+                2.5,
+                5.0,
+                "cpu_balanced",
+                Some(VideoCodec::H264),
+                "balanced",
+                Some(false),
+                None,
+                None,
+                Some(&[0, 1]),
+                mode,
+                &mut progress,
+                &CancellationToken::new(),
+            )
+            .expect("multitrack export")
+        };
+
+        let mixed_path = dir.join("mixed.mp4");
+        encode(&mixed_path, AudioTrackMode::Mix);
+        let mixed = crate::media::probe_video_strict(&mixed_path.to_string_lossy()).expect("probe");
+        assert_eq!(mixed.audio_streams.len(), 1, "mix sums to one track");
+        assert_eq!(mixed.audio_channels, 2, "mix is stereo");
+
+        let separate_path = dir.join("separate.mp4");
+        encode(&separate_path, AudioTrackMode::Separate);
+        let separate =
+            crate::media::probe_video_strict(&separate_path.to_string_lossy()).expect("probe");
+        assert_eq!(separate.audio_streams.len(), 2, "separate keeps both tracks");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

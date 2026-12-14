@@ -176,6 +176,12 @@ impl GameIcons {
         self.art(name).map(|art| art.color)
     }
 
+    /// Dominant colour for anything shown under this name: the art's own
+    /// when there is art, else the fallback tile colour `paint` would use.
+    pub fn tile_color(&self, name: &str) -> Color32 {
+        self.color(name).unwrap_or_else(|| fallback_color(name))
+    }
+
     pub fn paint(&self, painter: &egui::Painter, name: &str, rect: Rect) {
         if let Some(art) = self.art(name) {
             theme::rounded_image(
