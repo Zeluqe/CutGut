@@ -18,7 +18,8 @@ boundary). Clips are filed under the game/app that was in the foreground
 - **Video:** FFmpeg `ddagrab` (DXGI Desktop Duplication) → hardware encoder
   (NVENC/AMF/QSV, `libx264` only as a last resort). Frames never touch system
   RAM on the hardware path (`format=d3d11` straight into the encoder).
-  Output is a ring of half-second segments with *continuous* timestamps
+  Output streams over `pipe:1` into an in-RAM ring of half-second
+  bundles with *continuous* timestamps
   (MPEG-TS for H.264; HLS-style fragmented MP4 for AV1, since TS cannot
   carry AV1). A clip is the last N closed segments stream-copied —
   byte-concatenated for TS, played through a generated HLS playlist for
@@ -105,6 +106,27 @@ boundary). Clips are filed under the game/app that was in the foreground
   `<ClipsDir>/<Label>/<label>_<timestamp>_<n>s.mkv` plus a
   `<clip>.cutgut.json` manifest (label, source exe, monitor, encoder,
   per-track titles). `explorer`/`[no foreground]` map to `Desktop`.
+- **Clips-folder storage limit (gallery-side).** The GUI watches the
+  recorder's clips folder against a budget (`recorder_clip_storage_limit_gb`,
+  default 50 GB decimal, `0` = off; `recorder_clip_storage_limit_action` =
+  `warn` (default) or `auto_delete_oldest`, set in Settings -> Clips with a
+  live usage readout; changing them needs no recorder restart). Usage is a
+  filesystem snapshot of that folder alone (video + `.cutgut.json` sidecar
+  sizes), refreshed at most every 5 s and immediately after each new clip,
+  independently of whether the gallery is open — so enforcement also runs
+  while the window is hidden in the tray. In `auto_delete_oldest` mode the
+  GUI permanently deletes (video + sidecar, never via the Recycle Bin) the
+  oldest unpinned clips until usage is back at or under the limit; pinned
+  (favourite) clips and the clip open in the editor are never auto-deleted.
+  In `warn` mode a crossing raises exactly one tray balloon (clicking it
+  opens the app; the window is never raised or focused for it — a game may
+  own the focus) and, once the window is actually open, a red alert modal
+  showing usage vs limit with quick-pick checkbox lists of the largest and
+  oldest clips (size + date, with a preview of how much space the selection
+  frees). "Delete selected" permanently removes the ticked clips and
+  refreshes the gallery; "Ignore" (also Esc/backdrop) silences the alert
+  until usage grows another 5 GB or the app restarts. The limit covers
+  only the recorder clips folder — imported clips elsewhere do not count.
 - **Editor track choice:** multi-track clips probe every audio stream with
   its title. In the export panel each track gets a checkbox (game, Discord,
   microphone, …); the export maps only the checked tracks — stream-copied on
@@ -198,8 +220,10 @@ testing).
   reader thread seals ~0.5 s bundles into a deque, each paired with its
   fMP4 session header (`ftyp`+`moov`) or cut at TS packet boundaries,
   pruning bundles older than the clip length (+5 s grace) as new ones
-  arrive; WASAPI tracks keep matching one-second PCM blocks the same
-  way. Recording therefore performs zero disk writes (0 B/s in Resource
+  arrive, with a hard 512 MiB ceiling on the video bundles on top of the
+  time window (oldest bundles drop first — the take is always the newest
+  footage; WASAPI tracks keep matching one-second PCM blocks in RAM,
+  pruned by the same age cutoff). Recording therefore performs zero disk writes (0 B/s in Resource
   Monitor). Clip assembly keeps it that way too: the final mux runs as
   a below-normal-priority FFmpeg (very-low I/O priority) fed directly
   from RAM — H.264 and single-session AV1/HEVC stream through named
@@ -282,7 +306,9 @@ Three layers prevent that:
 
 - `cargo test --workspace` — planning logic, segment ring, encoder and
   track-selection argument tests (`cutgut-rs`) plus settings
-  round-trip/clamping and recorder-engine tests (`cutgut-gui`).
+  round-trip/clamping, recorder-engine and clips-folder storage-limit
+  tests (auto-delete plan, alert silence window, largest/oldest lists,
+  clip+sidecar deletion) (`cutgut-gui`).
 - Manual smoke: run `CutGut.exe --recorder <config.json>`, send
   `{"cmd":"clip"}` on stdin, verify `clip_ready` and the resulting file with
   `ffprobe` (video stream, one AAC track per audio source, titles intact).
