@@ -16,8 +16,8 @@ use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    ExtractIconExW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW,
+    ExtractIconExW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -140,6 +140,15 @@ fn load_app_icon() -> (HICON, bool) {
     (icon, false)
 }
 
+/// Copies `text` into a fixed UTF-16 field, NUL-padded (and truncated
+/// with the terminator always preserved).
+fn fill_wide(field: &mut [u16], text: &str) {
+    let mut units = text.encode_utf16().take(field.len().saturating_sub(1));
+    for slot in field.iter_mut() {
+        *slot = units.next().unwrap_or(0);
+    }
+}
+
 fn build_data(hwnd: windows::Win32::Foundation::HWND, icon: HICON, tip: &str) -> NOTIFYICONDATAW {
     // SAFETY: NOTIFYICONDATAW is a plain-old-data struct (handles, ints,
     // fixed arrays) for which the all-zeroes pattern is valid; cbSize is
@@ -151,10 +160,24 @@ fn build_data(hwnd: windows::Win32::Foundation::HWND, icon: HICON, tip: &str) ->
     data.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     data.uCallbackMessage = WM_TRAYICON;
     data.hIcon = icon;
-    let mut units = tip.encode_utf16().take(data.szTip.len() - 1);
-    for slot in data.szTip.iter_mut() {
-        *slot = units.next().unwrap_or(0);
-    }
+    fill_wide(&mut data.szTip, tip);
+    data
+}
+
+/// A balloon (system notification) variant of `build_data`: same icon
+/// and tooltip, plus the `NIF_INFO` title/body and a display timeout.
+fn build_info_data(
+    hwnd: windows::Win32::Foundation::HWND,
+    icon: HICON,
+    tip: &str,
+    title: &str,
+    body: &str,
+) -> NOTIFYICONDATAW {
+    let mut data = build_data(hwnd, icon, tip);
+    data.uFlags |= NIF_INFO;
+    data.Anonymous.uTimeout = 15_000;
+    fill_wide(&mut data.szInfoTitle, title);
+    fill_wide(&mut data.szInfo, body);
     data
 }
 
@@ -255,6 +278,27 @@ impl TrayIcon {
         let modified = unsafe { Shell_NotifyIconW(NIM_MODIFY, std::ptr::addr_of!(data)) };
         if !modified.as_bool() {
             crate::log::write("tray", "Shell_NotifyIconW(NIM_MODIFY) failed");
+        }
+    }
+
+    /// Shows a system notification (balloon) from the tray icon, e.g.
+    /// the clips-folder storage alert while the window is hidden in the
+    /// tray or a game has focus. Clicking the balloon is reported back
+    /// like an icon click (`TrayEvent::Open`, see `wnd_proc`), so the
+    /// user lands on the alert itself. The icon is (re-)added first
+    /// when it is not currently visible: a balloon needs a live icon.
+    pub fn notify(&mut self, title: &str, body: &str) {
+        if !self.visible {
+            self.show("CutGut");
+        }
+        let data = build_info_data(self.hwnd, self.state.icon, &self.tip, title, body);
+        // SAFETY: same initialized NOTIFYICONDATAW contract as show();
+        // the szInfo/szInfoTitle fields are filled by build_info_data.
+        // A failed balloon is logged — the in-window alert flag is
+        // already raised, so the user still meets the alert on return.
+        let shown = unsafe { Shell_NotifyIconW(NIM_MODIFY, std::ptr::addr_of!(data)) };
+        if !shown.as_bool() {
+            crate::log::write("tray", "Shell_NotifyIconW(NIM_MODIFY | NIF_INFO) failed");
         }
     }
 
@@ -402,6 +446,13 @@ unsafe extern "system" fn wnd_proc(
                 WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
                     let _ = state.tx.send(TrayEvent::Open);
                 }
+                // A click on a balloon notification reports NIF_INFO in
+                // the low word instead of a mouse message: treat it like
+                // clicking the icon itself (open the window, where the
+                // underlying alert is waiting).
+                x if x == NIF_INFO.0 => {
+                    let _ = state.tx.send(TrayEvent::Open);
+                }
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd, state),
                 _ => {}
             }
@@ -431,4 +482,50 @@ unsafe extern "system" fn wnd_proc(
         return LRESULT(0);
     }
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_wide_truncates_and_keeps_the_terminator() {
+        let mut field = [0u16; 4];
+        fill_wide(&mut field, "abcdef");
+        assert_eq!(
+            field,
+            [u16::from(b'a'), u16::from(b'b'), u16::from(b'c'), 0]
+        );
+        fill_wide(&mut field, "xy");
+        assert_eq!(field, [u16::from(b'x'), u16::from(b'y'), 0, 0]);
+        // A multibyte char that does not fit whole is dropped, not split.
+        fill_wide(&mut field, "ab\u{1F600}cd");
+        assert_eq!(field[0], u16::from(b'a'));
+        assert_eq!(field[3], 0);
+    }
+
+    #[test]
+    fn balloon_data_carries_title_and_body_within_the_field_limits() {
+        let data = build_info_data(
+            windows::Win32::Foundation::HWND::default(),
+            HICON::default(),
+            "CutGut",
+            "Limit przekroczony",
+            &"x".repeat(500),
+        );
+        assert_eq!(data.uFlags & NIF_INFO, NIF_INFO);
+        let title: String = data
+            .szInfoTitle
+            .iter()
+            .take_while(|&&unit| unit != 0)
+            .map(|&unit| char::from_u32(u32::from(unit)).unwrap_or('?'))
+            .collect();
+        assert_eq!(title, "Limit przekroczony");
+        // The 500-char body is truncated to the field, still terminated.
+        assert_eq!(data.szInfo[data.szInfo.len() - 1], 0);
+        assert!(data.szInfo[..data.szInfo.len() - 1]
+            .iter()
+            .all(|&unit| unit == u16::from(b'x')));
+        assert!(unsafe { data.Anonymous.uTimeout } > 0);
+    }
 }

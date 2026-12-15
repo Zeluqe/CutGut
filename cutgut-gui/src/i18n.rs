@@ -3231,6 +3231,146 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Restart recorder"
             }
         }
+        "clip_storage_limit" => {
+            if pl {
+                "Limit miejsca na folder klipów"
+            } else {
+                "Clips folder storage limit"
+            }
+        }
+        "clip_storage_limit_off" => {
+            if pl {
+                "Bez limitu"
+            } else {
+                "No limit"
+            }
+        }
+        "clip_storage_limit_action" => {
+            if pl {
+                "Po przekroczeniu limitu"
+            } else {
+                "When the limit is exceeded"
+            }
+        }
+        "clip_storage_limit_action_warn" => {
+            if pl {
+                "Pokaż alert"
+            } else {
+                "Show an alert"
+            }
+        }
+        "clip_storage_limit_action_auto" => {
+            if pl {
+                "Automatycznie usuwaj najstarsze"
+            } else {
+                "Automatically delete the oldest"
+            }
+        }
+        "clip_storage_limit_action_warn_hint" => {
+            if pl {
+                "Po przekroczeniu limitu pojawi się czerwony alert (też w trayu jako powiadomienie, bez przejmowania fokusa gry) z listami największych i najstarszych klipów."
+            } else {
+                "After the limit is passed, a red alert appears (with a tray notification while hidden or in a game, never stealing focus) listing the largest and oldest clips."
+            }
+        }
+        "clip_storage_limit_action_auto_hint" => {
+            if pl {
+                "Najstarsze klipy bez gwiazdki zostaną trwale usunięte (wraz z plikiem .cutgut.json), aż zajęte miejsce spadnie poniżej limitu."
+            } else {
+                "The oldest clips without a star are permanently deleted (with their .cutgut.json sidecar) until usage drops below the limit."
+            }
+        }
+        "clip_storage_limit_usage" => {
+            if pl {
+                "Folder klipów: {used} z limitu {limit} GB"
+            } else {
+                "Clips folder: {used} of the {limit} GB limit"
+            }
+        }
+        "storage_limit_title" => {
+            if pl {
+                "Przekroczono limit miejsca na klipy"
+            } else {
+                "Clips storage limit exceeded"
+            }
+        }
+        "storage_limit_usage" => {
+            if pl {
+                "Zajęte {used} z {limit} GB · za dużo o {over}"
+            } else {
+                "Used {used} of {limit} GB · {over} over the limit"
+            }
+        }
+        "storage_limit_hint" => {
+            if pl {
+                "Zaznacz klipy i usuń je, aby zwolnić miejsce. Usunięcie jest trwałe (razem z plikiem .cutgut.json)."
+            } else {
+                "Tick clips and delete them to free space. Deletion is permanent (including the .cutgut.json sidecar)."
+            }
+        }
+        "storage_limit_largest" => {
+            if pl {
+                "Największe klipy"
+            } else {
+                "Largest clips"
+            }
+        }
+        "storage_limit_oldest" => {
+            if pl {
+                "Najstarsze klipy"
+            } else {
+                "Oldest clips"
+            }
+        }
+        "storage_limit_will_free" => {
+            if pl {
+                "Zaznaczono: {free} do zwolnienia · pozostanie {left} (limit {limit} GB)"
+            } else {
+                "Selected: {free} to free · {left} remaining (limit {limit} GB)"
+            }
+        }
+        "storage_limit_delete_selected" => {
+            if pl {
+                "Usuń zaznaczone"
+            } else {
+                "Delete selected"
+            }
+        }
+        "storage_limit_ignore" => {
+            if pl {
+                "Ignoruj"
+            } else {
+                "Ignore"
+            }
+        }
+        "storage_limit_ignore_hint" => {
+            if pl {
+                "Alert nie pojawi się do restartu aplikacji ani do wzrostu zajętości o kolejne 5 GB."
+            } else {
+                "The alert stays hidden until the app restarts or usage grows by another 5 GB."
+            }
+        }
+        "storage_limit_auto_deleted" => {
+            if pl {
+                "Automatycznie usunięto: {count} {clips} · zwolniono {size}"
+            } else {
+                "Automatically deleted: {count} {clips} · freed {size}"
+            }
+        }
+        "storage_limit_tray_body" => {
+            if pl {
+                "Zajęte {used} z limitu {limit} GB. Kliknij ikonę, aby otworzyć CutGut."
+            } else {
+                "Used {used} of {limit} GB. Click the tray icon to open CutGut."
+            }
+        }
+        "storage_limit_delete_failed" => {
+            if pl {
+                "Nie udało się trwale usunąć klipu (plik może być otwarty)"
+            } else {
+                "Could not permanently delete the clip (the file may be open)"
+            }
+        }
         "recorder_hint" => {
             if pl {
                 "Zapisuje ostatnie sekundy w buforze (GPU). Skrót zapisuje klip wstecz — trafi do galerii z nazwą gry. Audio gry, Discorda i mikrofonu to osobne utwory: w podglądzie wybierasz, które słychać, a przy eksporcie — które trafią do pliku. AV1 to mniej więcej połowa rozmiaru klipu przy tej samej jakości."

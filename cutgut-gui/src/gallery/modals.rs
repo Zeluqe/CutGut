@@ -411,4 +411,249 @@ impl Gallery {
             }
         }
     }
+
+    /// The big red storage-limit alert (`WarnOverlay` mode), painted in
+    /// the middle of the window. The app only calls this with
+    /// `window_active` when the window is open and not minimized, so the
+    /// alert can never steal focus from a game or pop out of the tray:
+    /// while hidden, the tray balloon (see `poll_storage_limit`) carries
+    /// the news and `storage_alert_pending` keeps the flag raised until
+    /// the user comes back. Returns the clips this call deleted, so the
+    /// app can unload one open in the editor.
+    pub(crate) fn storage_limit_alert(
+        &mut self,
+        ctx: &egui::Context,
+        lang: Lang,
+        window_active: bool,
+    ) -> Vec<PathBuf> {
+        if !window_active || !self.storage_alert_pending || self.storage_limit_gb == 0 {
+            return Vec::new();
+        }
+        let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
+        let used = self.storage_snapshot_used;
+        let limit_gb = self.storage_limit_gb;
+        let limit_bytes = storage_limit_bytes(limit_gb);
+        let largest = self.storage_largest_clips();
+        let oldest = self.storage_oldest_clips();
+        // Effective (video + sidecar) sizes by path, for the freed-space
+        // preview under the lists.
+        let sizes: HashMap<PathBuf, u64> = self
+            .storage_snapshot
+            .iter()
+            .map(|clip| (clip.path.clone(), clip_effective_size(clip)))
+            .collect();
+        let mut selected = self.storage_selected.clone();
+        let mut delete_clicked = false;
+        let mut ignore_clicked = false;
+        let frame = egui::Frame::new()
+            .fill(icons::lerp_color(
+                theme::opaque_window_fill(&ctx.style()),
+                palette.danger,
+                0.20,
+            ))
+            .stroke(Stroke::new(1.5_f32, palette.danger))
+            .corner_radius(egui::CornerRadius::same(10))
+            .shadow(egui::Shadow::default())
+            .inner_margin(18.0);
+        let modal = egui::Modal::new(egui::Id::new("clip_storage_limit_alert"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                let width = (ctx.content_rect().width() - 24.0).clamp(340.0, 680.0);
+                ui.set_width(width);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+                    icons::paint(ui.painter(), Icon::Warning, rect, palette.danger, 1.6);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(t(lang, "storage_limit_title"))
+                            .size(17.0)
+                            .strong()
+                            .color(palette.text),
+                    );
+                });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(
+                        t(lang, "storage_limit_usage")
+                            .replace("{used}", &format_bytes(used))
+                            .replace("{limit}", &limit_gb.to_string())
+                            .replace("{over}", &format_bytes(used.saturating_sub(limit_bytes))),
+                    )
+                    .size(12.5)
+                    .color(palette.danger),
+                );
+                // Usage vs limit bar: full-blooded red, because the
+                // whole point of the dialog is that this bar overflowed.
+                ui.add_space(6.0);
+                let (bar, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(bar, 5, palette.well);
+                let fill = (used as f32 / limit_bytes.max(1) as f32).clamp(0.0, 1.0);
+                if fill > 0.0 {
+                    let filled = Rect::from_min_max(
+                        bar.min,
+                        Pos2::new(bar.min.x + bar.width() * fill, bar.max.y),
+                    );
+                    painter.rect_filled(filled, 5, palette.danger);
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(t(lang, "storage_limit_hint"))
+                        .size(12.0)
+                        .color(palette.muted),
+                );
+                ui.add_space(8.0);
+                // Two quick-pick lists side by side: the fastest way
+                // back under the limit (largest) and the oldest clips,
+                // which are usually the ones nobody misses any more.
+                // Both read/write the same selection set.
+                let col_w = (ui.available_width() - 8.0) / 2.0;
+                let selected = &mut selected;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (index, (title_key, clips)) in [
+                        ("storage_limit_largest", &largest),
+                        ("storage_limit_oldest", &oldest),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if index > 0 {
+                            ui.add_space(8.0);
+                        }
+                        ui.allocate_ui(Vec2::new(col_w, 0.0), |ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(t(lang, title_key))
+                                        .strong()
+                                        .size(13.0)
+                                        .color(palette.text),
+                                );
+                                ui.add_space(4.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt(title_key)
+                                    .max_height(152.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        for clip in clips {
+                                            let mut on = selected.contains(&clip.path);
+                                            ui.horizontal(|ui| {
+                                                if ui.checkbox(&mut on, "").changed() {
+                                                    if on {
+                                                        selected.insert(clip.path.clone());
+                                                    } else {
+                                                        selected.remove(&clip.path);
+                                                    }
+                                                }
+                                                ui.vertical(|ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(clip.name())
+                                                                .size(12.0)
+                                                                .color(palette.text),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    let date =
+                                                        recording_date(clip).unwrap_or_else(|| {
+                                                            format_clip_date(clip.mtime)
+                                                        });
+                                                    ui.label(
+                                                        theme::mono(format!(
+                                                            "{}  ·  {}",
+                                                            format_bytes(clip.size),
+                                                            date
+                                                        ))
+                                                        .size(10.5)
+                                                        .color(palette.muted),
+                                                    );
+                                                });
+                                            });
+                                            ui.add_space(3.0);
+                                        }
+                                    });
+                            });
+                        });
+                    }
+                });
+                ui.add_space(8.0);
+                let free: u64 = selected
+                    .iter()
+                    .map(|path| sizes.get(path).copied().unwrap_or(0))
+                    .sum();
+                let remaining = used.saturating_sub(free);
+                let summary = t(lang, "storage_limit_will_free")
+                    .replace("{free}", &format_bytes(free))
+                    .replace("{left}", &format_bytes(remaining))
+                    .replace("{limit}", &limit_gb.to_string());
+                ui.label(RichText::new(summary).size(12.0).strong().color(
+                    if remaining <= limit_bytes {
+                        palette.good
+                    } else {
+                        palette.danger
+                    },
+                ));
+                ui.add_space(10.0);
+                let gap = ui.spacing().item_spacing.x;
+                let button = (ui.available_width() - gap) * 0.5;
+                ui.horizontal(|ui| {
+                    // "Ignore" is a dismissal with memory (see
+                    // `storage_silenced_at`), explained by its tooltip.
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Close,
+                        t(lang, "storage_limit_ignore"),
+                        BtnKind::Secondary,
+                        button,
+                    )
+                    .on_hover_text(t(lang, "storage_limit_ignore_hint"))
+                    .clicked()
+                    {
+                        ignore_clicked = true;
+                    }
+                    ui.add_enabled_ui(!selected.is_empty(), |ui| {
+                        delete_clicked = widgets::icon_button(
+                            ui,
+                            Icon::Trash,
+                            t(lang, "storage_limit_delete_selected"),
+                            BtnKind::Danger,
+                            button,
+                        )
+                        .clicked();
+                    });
+                });
+            });
+        self.storage_selected = selected;
+        // Backdrop click / Escape counts as "Ignore": without silencing
+        // there would be no way out of the modal at all.
+        if ignore_clicked || modal.should_close() {
+            self.storage_silenced_at = Some(used);
+            self.storage_alert_pending = false;
+            self.storage_notify_pending = false;
+            self.storage_selected.clear();
+            return Vec::new();
+        }
+        if delete_clicked {
+            let paths: Vec<PathBuf> = self
+                .storage_snapshot
+                .iter()
+                .map(|clip| clip.path.clone())
+                .filter(|path| self.storage_selected.contains(path))
+                .collect();
+            let (deleted, failed) = self.delete_storage_clips(&paths, lang);
+            if failed.is_empty() {
+                self.storage_selected.clear();
+                if self.storage_snapshot_used <= storage_limit_bytes(self.storage_limit_gb) {
+                    self.storage_alert_pending = false;
+                    self.storage_silenced_at = None;
+                }
+            } else {
+                self.notice = Some(t(lang, "storage_limit_delete_failed").to_owned());
+            }
+            return deleted;
+        }
+        Vec::new()
+    }
 }

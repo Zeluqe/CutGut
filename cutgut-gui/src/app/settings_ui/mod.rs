@@ -235,6 +235,18 @@ const SEARCH_INDEX: &[SearchEntry] = &[
         group: "recorder_clips",
         label: "recorder_clips_dir",
     },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "clip_storage_limit",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "clip_storage_limit_action",
+    },
 ];
 
 /// A live search hit, already translated.

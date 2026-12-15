@@ -51,6 +51,115 @@ pub(super) fn format_bytes(size: u64) -> String {
     }
 }
 
+/// Bytes in one gigabyte the way the app displays sizes (`format_bytes`
+/// divides by 1e6 per MB), so the limit and the numbers in the alert
+/// always agree with each other.
+pub(super) const STORAGE_GB_BYTES: u64 = 1_000_000_000;
+/// "Ignore" silences the alert until the folder grows this much past
+/// the usage at dismissal time.
+pub(super) const STORAGE_SILENCE_STEP_BYTES: u64 = 5 * STORAGE_GB_BYTES;
+/// How often the clips folder snapshot is re-taken while a limit is set.
+const STORAGE_SNAPSHOT_INTERVAL: Duration = Duration::from_secs(5);
+/// Rows shown in each quick-pick list of the storage alert.
+pub(super) const STORAGE_LIST_COUNT: usize = 10;
+
+pub(super) fn storage_limit_bytes(limit_gb: u32) -> u64 {
+    u64::from(limit_gb).saturating_mul(STORAGE_GB_BYTES)
+}
+
+/// The sidecar manifest next to a clip. The recorder writes it with
+/// `with_extension("cutgut.json")` (`clip.mp4` -> `clip.cutgut.json`),
+/// so mirror that exactly instead of appending to the full file name.
+pub(super) fn clip_sidecar_path(path: &Path) -> PathBuf {
+    path.with_extension("cutgut.json")
+}
+
+/// Space a clip really frees when deleted: the video plus its sidecar
+/// manifest, when one is present.
+pub(super) fn clip_effective_size(clip: &Clip) -> u64 {
+    clip.size.saturating_add(
+        std::fs::metadata(clip_sidecar_path(&clip.path))
+            .map(|meta| meta.len())
+            .unwrap_or(0),
+    )
+}
+
+/// Permanently deletes a clip and its `.cutgut.json` sidecar. Unlike the
+/// gallery's regular delete this never touches the Recycle Bin: the
+/// storage-limit flows promise the space back at once. A sidecar that
+/// refuses to go is logged, not fatal — the clip itself is already gone.
+pub(super) fn delete_clip_files(path: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(path)?;
+    let sidecar = clip_sidecar_path(path);
+    if sidecar.is_file() {
+        if let Err(error) = std::fs::remove_file(&sidecar) {
+            crate::log::write(
+                "gallery",
+                format!("sidecar remove failed {}: {error}", sidecar.display()),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Whether the red alert should be up: over the limit, and not silenced
+/// by an earlier "Ignore" (which holds until usage grows another
+/// `STORAGE_SILENCE_STEP_BYTES` past the dismissal point).
+pub(super) fn storage_alert_visible(used: u64, limit_bytes: u64, silenced_at: Option<u64>) -> bool {
+    limit_bytes > 0
+        && used > limit_bytes
+        && silenced_at.is_none_or(|at| used >= at.saturating_add(STORAGE_SILENCE_STEP_BYTES))
+}
+
+/// Oldest-first order for the automatic cleanup and the alert's
+/// "oldest" list. Equal mtimes go to the larger clip first (it frees
+/// more), then to the path, so the order is stable between scans.
+fn storage_oldest_first(clips: &[Clip]) -> Vec<Clip> {
+    let mut clips = clips.to_vec();
+    clips.sort_by(|a, b| {
+        a.mtime
+            .cmp(&b.mtime)
+            .then_with(|| b.size.cmp(&a.size))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    clips
+}
+
+/// Size-first order for the alert's "largest" list (same tie-breaks).
+fn storage_largest_first(clips: &[Clip]) -> Vec<Clip> {
+    let mut clips = clips.to_vec();
+    clips.sort_by(|a, b| {
+        b.size
+            .cmp(&a.size)
+            .then_with(|| a.mtime.cmp(&b.mtime))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    clips
+}
+
+/// The automatic-cleanup plan: walk the oldest-first candidates
+/// (already filtered to unpinned, unprotected clips) and take clips
+/// until the remaining usage is at or under the limit.
+pub(super) fn auto_delete_plan<'a>(
+    oldest_first: impl Iterator<Item = &'a Clip>,
+    used: u64,
+    limit_bytes: u64,
+) -> Vec<PathBuf> {
+    let mut plan = Vec::new();
+    let mut remaining = used;
+    if limit_bytes == 0 {
+        return plan;
+    }
+    for clip in oldest_first {
+        if remaining <= limit_bytes {
+            break;
+        }
+        plan.push(clip.path.clone());
+        remaining = remaining.saturating_sub(clip_effective_size(clip));
+    }
+    plan
+}
+
 fn usage_row(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(11.5));
@@ -200,6 +309,255 @@ impl Gallery {
 
     pub(super) fn total_bytes(&self) -> u64 {
         self.all_clips().map(|clip| clip.size).sum()
+    }
+
+    /// Pushes the storage-limit settings from the app. Called every
+    /// frame; only an actual change resets the snapshot/silence, so a
+    /// slider drag in Settings applies live without a restart.
+    pub(crate) fn set_clip_storage_limit(
+        &mut self,
+        limit_gb: u32,
+        action: ClipStorageLimitAction,
+        clips_dir: &str,
+    ) {
+        if self.storage_limit_gb == limit_gb
+            && self.storage_limit_action == action
+            && self.storage_clips_dir == clips_dir
+        {
+            return;
+        }
+        self.storage_limit_gb = limit_gb;
+        self.storage_limit_action = action;
+        self.storage_clips_dir = clips_dir.to_owned();
+        self.storage_snapshot.clear();
+        self.storage_snapshot_used = 0;
+        self.storage_snapshot_at = None;
+        self.storage_snapshot_dirty = true;
+        self.storage_alert_pending = false;
+        self.storage_notify_pending = false;
+        self.storage_silenced_at = None;
+        self.storage_selected.clear();
+    }
+
+    /// A new clip landed (or clips were deleted elsewhere): retake the
+    /// storage snapshot on the next poll instead of at the interval.
+    pub(crate) fn invalidate_storage_snapshot(&mut self) {
+        self.storage_snapshot_dirty = true;
+    }
+
+    /// Bytes the clips folder occupied at the last snapshot (0 until the
+    /// first poll with a limit set has scanned it).
+    pub(crate) fn clip_storage_used_bytes(&self) -> u64 {
+        self.storage_snapshot_used
+    }
+
+    /// Drains the one-shot tray-notification request raised when the
+    /// folder crossed the limit: `(usage, limit_gb)`.
+    pub(crate) fn take_storage_alert_notification(&mut self) -> Option<(u64, u32)> {
+        if self.storage_notify_pending {
+            self.storage_notify_pending = false;
+            Some((self.storage_snapshot_used, self.storage_limit_gb))
+        } else {
+            None
+        }
+    }
+
+    /// Re-takes the clips-folder snapshot straight from disk. This is
+    /// deliberately independent of the gallery scan: the limit must
+    /// hold while the window sits in the tray (where the gallery view
+    /// may never have been opened) and right after the recorder drops
+    /// a clip. `media::scan_gallery` is a metadata walk only, so the
+    /// throttled cost is small next to a directory listing.
+    fn refresh_storage_snapshot(&mut self) {
+        self.storage_snapshot = if self.storage_clips_dir.trim().is_empty() {
+            Vec::new()
+        } else {
+            media::scan_gallery(Path::new(&self.storage_clips_dir))
+                .into_iter()
+                .flat_map(|(_, clips)| clips)
+                .collect()
+        };
+        self.storage_snapshot_used = self.storage_snapshot.iter().map(clip_effective_size).sum();
+        self.storage_snapshot_at = Some(Instant::now());
+        self.storage_snapshot_dirty = false;
+        let alive: HashSet<PathBuf> = self
+            .storage_snapshot
+            .iter()
+            .map(|clip| clip.path.clone())
+            .collect();
+        self.storage_selected.retain(|path| alive.contains(path));
+    }
+
+    /// The alert's quick-pick lists, straight from the snapshot.
+    pub(super) fn storage_largest_clips(&self) -> Vec<Clip> {
+        storage_largest_first(&self.storage_snapshot)
+            .into_iter()
+            .take(STORAGE_LIST_COUNT)
+            .collect()
+    }
+
+    pub(super) fn storage_oldest_clips(&self) -> Vec<Clip> {
+        storage_oldest_first(&self.storage_snapshot)
+            .into_iter()
+            .take(STORAGE_LIST_COUNT)
+            .collect()
+    }
+
+    /// Permanently deletes the given clips (with sidecars), cleans
+    /// their library entries/marks, and refreshes the gallery. Returns
+    /// the deleted and failed paths. An open preview of a doomed clip
+    /// is closed first: Windows refuses to unlink a file the decoder
+    /// still holds open.
+    pub(super) fn delete_storage_clips(
+        &mut self,
+        paths: &[PathBuf],
+        lang: Lang,
+    ) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        if paths.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|clip| paths.contains(&clip.path))
+        {
+            self.close_modal();
+        } else {
+            self.stop_preview();
+        }
+        let mut deleted = Vec::new();
+        let mut failed = Vec::new();
+        for path in paths {
+            match delete_clip_files(path) {
+                Ok(()) => deleted.push(path.clone()),
+                Err(error) => {
+                    crate::log::write(
+                        "gallery",
+                        format!("storage delete failed {}: {error}", path.display()),
+                    );
+                    failed.push(path.clone());
+                }
+            }
+        }
+        if !deleted.is_empty() {
+            let mut library = self.library.clone();
+            for path in &deleted {
+                library.replace_path(path, None);
+            }
+            if !self.store_library(library.clone(), lang) {
+                self.library = library;
+            }
+            self.marked.retain(|marked| !deleted.contains(marked));
+            if self
+                .highlight
+                .as_ref()
+                .is_some_and(|path| deleted.contains(path))
+            {
+                self.highlight = None;
+                self.highlight_y = None;
+                self.highlight_scroll = false;
+            }
+            self.storage_selected.retain(|path| !deleted.contains(path));
+            self.storage_snapshot
+                .retain(|clip| !deleted.contains(&clip.path));
+            self.storage_snapshot_used =
+                self.storage_snapshot.iter().map(clip_effective_size).sum();
+            // The next poll retakes the snapshot from disk (truth), and
+            // the gallery rescans so the cards follow at once.
+            self.storage_snapshot_dirty = true;
+            self.reload();
+        }
+        (deleted, failed)
+    }
+
+    /// The storage-limit heartbeat, called by the app every frame (it
+    /// throttles itself): refreshes the snapshot, then either trims
+    /// the folder (`AutoDeleteOldest`, favorited/pinned clips and the
+    /// clip open in the editor are never touched) or raises the alert
+    /// flag for `WarnOverlay` (plus a one-shot tray notification).
+    /// Works while hidden in the tray: recorder clip-ready wakes the
+    /// app, this poll runs, and only the painting is deferred until
+    /// the window is open again.
+    pub(crate) fn poll_storage_limit(
+        &mut self,
+        ctx: &egui::Context,
+        lang: Lang,
+        protected_path: Option<&Path>,
+    ) {
+        if self.storage_limit_gb == 0 {
+            self.storage_alert_pending = false;
+            self.storage_notify_pending = false;
+            self.storage_silenced_at = None;
+            return;
+        }
+        // Keep an idle window waking at snapshot cadence so crossing
+        // the limit is noticed (and notified) without a new clip wake.
+        ctx.request_repaint_after(STORAGE_SNAPSHOT_INTERVAL);
+        let stale = self
+            .storage_snapshot_at
+            .is_none_or(|at| at.elapsed() >= STORAGE_SNAPSHOT_INTERVAL);
+        if self.storage_snapshot_dirty || stale {
+            self.refresh_storage_snapshot();
+        }
+        let limit_bytes = storage_limit_bytes(self.storage_limit_gb);
+        let used = self.storage_snapshot_used;
+        match self.storage_limit_action {
+            ClipStorageLimitAction::AutoDeleteOldest => {
+                self.storage_alert_pending = false;
+                self.storage_notify_pending = false;
+                self.storage_silenced_at = None;
+                if used > limit_bytes {
+                    let plan = {
+                        let oldest = storage_oldest_first(&self.storage_snapshot);
+                        let favorites = &self.library.favorites;
+                        auto_delete_plan(
+                            oldest.iter().filter(|clip| {
+                                // Pinned (favorited) clips are sacred, and
+                                // so is the file open in the editor.
+                                !favorites.contains(&clip.path)
+                                    && protected_path.is_none_or(|path| path != clip.path)
+                            }),
+                            used,
+                            limit_bytes,
+                        )
+                    };
+                    if !plan.is_empty() {
+                        let (deleted, _failed) = self.delete_storage_clips(&plan, lang);
+                        if !deleted.is_empty() {
+                            let freed = used.saturating_sub(self.storage_snapshot_used);
+                            self.notice = Some(
+                                t(lang, "storage_limit_auto_deleted")
+                                    .replace("{count}", &deleted.len().to_string())
+                                    .replace(
+                                        "{clips}",
+                                        t(
+                                            lang,
+                                            if deleted.len() == 1 {
+                                                "clip_one"
+                                            } else {
+                                                "clips_short"
+                                            },
+                                        ),
+                                    )
+                                    .replace("{size}", &format_bytes(freed)),
+                            );
+                        }
+                    }
+                }
+            }
+            ClipStorageLimitAction::WarnOverlay => {
+                if used <= limit_bytes {
+                    // Back under the limit: the next crossing alerts
+                    // again from scratch.
+                    self.storage_silenced_at = None;
+                }
+                let visible = storage_alert_visible(used, limit_bytes, self.storage_silenced_at);
+                if visible && !self.storage_alert_pending {
+                    self.storage_notify_pending = true;
+                }
+                self.storage_alert_pending = visible;
+            }
+        }
     }
 
     pub fn poll_usage(&mut self, ctx: &egui::Context) {

@@ -14,6 +14,52 @@ pub enum OriginalCleanup {
     Automatic,
 }
 
+/// What happens when the clips folder grows past
+/// `RecorderSettings::clip_storage_limit_gb`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ClipStorageLimitAction {
+    /// Permanently delete the oldest clips that are not favorited
+    /// (together with their `.cutgut.json` sidecar) until the folder is
+    /// back under the limit. Never asks, so it is an explicit opt-in.
+    AutoDeleteOldest,
+    /// Show the red storage alert (largest/oldest quick-pick lists) and
+    /// notify from the tray while the window is hidden or another app
+    /// (a game) has focus. The default: existing libraries must never
+    /// lose clips just because a new limit appeared.
+    #[default]
+    WarnOverlay,
+}
+
+impl ClipStorageLimitAction {
+    pub const OPTIONS: [(Self, &'static str); 2] = [
+        (Self::WarnOverlay, "clip_storage_limit_action_warn"),
+        (Self::AutoDeleteOldest, "clip_storage_limit_action_auto"),
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WarnOverlay => "clip_storage_limit_action_warn",
+            Self::AutoDeleteOldest => "clip_storage_limit_action_auto",
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::WarnOverlay => "warn",
+            Self::AutoDeleteOldest => "auto_delete_oldest",
+        }
+    }
+
+    fn from_code(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto_delete_oldest" | "autodeleteoldest" | "auto-delete-oldest" | "auto" => {
+                Self::AutoDeleteOldest
+            }
+            _ => Self::WarnOverlay,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExportSettings {
     pub profile: usize,
@@ -82,6 +128,11 @@ pub struct RecorderSettings {
     /// Save each clip into a subfolder named after the game/app it was
     /// recorded in (`<clips_dir>\<Game>\…`), like NVIDIA's replay buffer.
     pub organize_by_app: bool,
+    /// Storage budget for `clips_dir` in gigabytes; `0` disables the
+    /// limit entirely (no alert, no automatic cleanup).
+    pub clip_storage_limit_gb: u32,
+    /// Reaction once the clips folder passes the budget above.
+    pub clip_storage_limit_action: ClipStorageLimitAction,
 }
 
 pub fn default_clips_dir() -> String {
@@ -120,6 +171,8 @@ impl Default for RecorderSettings {
             hotkey: "ctrl+alt+f9".to_string(),
             clips_dir: default_clips_dir(),
             organize_by_app: true,
+            clip_storage_limit_gb: 50,
+            clip_storage_limit_action: ClipStorageLimitAction::default(),
         }
     }
 }
@@ -248,13 +301,23 @@ impl RecorderSettings {
             "recorder_organize_by_app" => {
                 self.organize_by_app = parse_bool(value, true);
             }
+            "recorder_clip_storage_limit_gb" => {
+                if let Ok(gb) = value.parse::<u32>() {
+                    // Absurd values are clamped instead of breaking the
+                    // byte conversion downstream (which saturates anyway).
+                    self.clip_storage_limit_gb = gb.min(1_000_000);
+                }
+            }
+            "recorder_clip_storage_limit_action" => {
+                self.clip_storage_limit_action = ClipStorageLimitAction::from_code(value);
+            }
             _ => {}
         }
     }
 
     fn encode(&self) -> String {
         format!(
-            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\n",
+            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\nrecorder_clip_storage_limit_gb={}\nrecorder_clip_storage_limit_action={}\n",
             self.enabled,
             self.clip_seconds,
             self.fps,
@@ -277,6 +340,8 @@ impl RecorderSettings {
             self.organize_by_app,
             self.only_in_games,
             self.pause_on_idle,
+            self.clip_storage_limit_gb,
+            self.clip_storage_limit_action.code(),
         )
     }
 }
@@ -844,6 +909,8 @@ mod tests {
                 hotkey: "ctrl+alt+f10".to_string(),
                 clips_dir: "D:/Clips".to_string(),
                 organize_by_app: false,
+                clip_storage_limit_gb: 25,
+                clip_storage_limit_action: ClipStorageLimitAction::AutoDeleteOldest,
             },
             ..Default::default()
         };
@@ -895,6 +962,45 @@ mod tests {
         assert_eq!(loaded.clip_seconds, 300);
         loaded.read("recorder_hotkey", "notakey!!");
         assert_eq!(loaded.hotkey, "ctrl+alt+f9");
+    }
+
+    #[test]
+    fn clip_storage_limit_defaults_round_trip_and_clamps() {
+        // Older builds have no key: 50 GB with the non-destructive
+        // warning, so an existing large library is never trimmed by
+        // surprise on the first run after the upgrade.
+        let fresh = Settings::parse("version=2\n");
+        assert_eq!(fresh.recorder.clip_storage_limit_gb, 50);
+        assert_eq!(
+            fresh.recorder.clip_storage_limit_action,
+            ClipStorageLimitAction::WarnOverlay
+        );
+        // `0` is a real setting (limit off), not a missing key.
+        let mut settings = Settings::default();
+        settings.recorder.clip_storage_limit_gb = 0;
+        settings.recorder.clip_storage_limit_action = ClipStorageLimitAction::AutoDeleteOldest;
+        let encoded = settings.encode();
+        assert!(encoded.contains("recorder_clip_storage_limit_gb=0"));
+        assert!(encoded.contains("recorder_clip_storage_limit_action=auto_delete_oldest"));
+        let restored = Settings::parse(&encoded);
+        assert_eq!(restored.recorder.clip_storage_limit_gb, 0);
+        assert_eq!(
+            restored.recorder.clip_storage_limit_action,
+            ClipStorageLimitAction::AutoDeleteOldest
+        );
+        // Junk values cannot break the feature: an unknown action reads
+        // as the safe warning, a non-number leaves the limit alone, and
+        // an absurd number is clamped.
+        let mut loaded = RecorderSettings::default();
+        loaded.read("recorder_clip_storage_limit_action", "shred_everything");
+        assert_eq!(
+            loaded.clip_storage_limit_action,
+            ClipStorageLimitAction::WarnOverlay
+        );
+        loaded.read("recorder_clip_storage_limit_gb", "lots");
+        assert_eq!(loaded.clip_storage_limit_gb, 50);
+        loaded.read("recorder_clip_storage_limit_gb", "999999999");
+        assert_eq!(loaded.clip_storage_limit_gb, 1_000_000);
     }
 
     #[test]

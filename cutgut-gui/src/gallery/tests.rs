@@ -570,6 +570,118 @@ mod usage_tests {
         assert_eq!(game.game.as_deref(), Some("Game B"));
         assert_eq!(game.color, category_color("Game B"));
     }
+
+    fn timed_clip(path: &str, size: u64, mtime: u64) -> Clip {
+        Clip {
+            path: PathBuf::from(path),
+            group: String::new(),
+            size,
+            mtime,
+        }
+    }
+
+    #[test]
+    fn storage_alert_visibility_and_silence_window() {
+        use super::super::usage::{storage_alert_visible, STORAGE_GB_BYTES};
+        let limit = 50 * STORAGE_GB_BYTES;
+        let over = limit + 1;
+        assert!(!storage_alert_visible(limit, limit, None));
+        assert!(storage_alert_visible(over, limit, None));
+        assert!(!storage_alert_visible(over, 0, None), "no limit, no alert");
+        // Ignored at 60 GB: silent until usage reaches 65 GB.
+        let silenced = 60 * STORAGE_GB_BYTES;
+        assert!(!storage_alert_visible(
+            silenced + 4 * STORAGE_GB_BYTES,
+            limit,
+            Some(silenced)
+        ));
+        assert!(storage_alert_visible(
+            silenced + 5 * STORAGE_GB_BYTES,
+            limit,
+            Some(silenced)
+        ));
+    }
+
+    #[test]
+    fn auto_delete_plan_trims_oldest_until_limit() {
+        use super::super::usage::auto_delete_plan;
+        let clips = [
+            clip("C:/old.mp4", 30),
+            clip("C:/mid.mp4", 30),
+            clip("C:/new.mp4", 30),
+        ];
+        // 90 used, limit 50: the two oldest go, then 30 <= 50 stops it.
+        let plan = auto_delete_plan(clips.iter(), 90, 50);
+        assert_eq!(
+            plan,
+            vec![PathBuf::from("C:/old.mp4"), PathBuf::from("C:/mid.mp4")]
+        );
+        // Already at/under the limit, or limit off: nothing to trim.
+        assert!(auto_delete_plan(clips.iter(), 50, 50).is_empty());
+        assert!(auto_delete_plan(clips.iter(), 90, 0).is_empty());
+        // Favorites are pre-filtered by the poll, so the plan walks the
+        // remaining unpinned clips oldest-first.
+        let unpinned: Vec<&Clip> = clips
+            .iter()
+            .filter(|clip| clip.path.as_path() != Path::new("C:/old.mp4"))
+            .collect();
+        let plan = auto_delete_plan(unpinned.into_iter(), 90, 50);
+        assert_eq!(
+            plan,
+            vec![PathBuf::from("C:/mid.mp4"), PathBuf::from("C:/new.mp4")]
+        );
+    }
+
+    #[test]
+    fn delete_clip_files_removes_video_and_sidecar() {
+        use super::super::usage::{clip_sidecar_path, delete_clip_files};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let video = dir.path().join("clip.mp4");
+        let sidecar = clip_sidecar_path(&video);
+        std::fs::write(&video, b"video").expect("write clip");
+        std::fs::write(&sidecar, b"{}").expect("write sidecar");
+        delete_clip_files(&video).expect("delete");
+        assert!(!video.exists());
+        assert!(!sidecar.exists());
+        assert!(
+            delete_clip_files(&video).is_err(),
+            "a missing clip is an error"
+        );
+    }
+
+    #[test]
+    fn storage_lists_sort_and_cap() {
+        let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+        gallery.storage_snapshot = (0..12)
+            .map(|i| timed_clip(&format!("C:/c{i}.mp4"), 100 + i, i))
+            .collect();
+        let largest = gallery.storage_largest_clips();
+        assert_eq!(largest.len(), super::super::usage::STORAGE_LIST_COUNT);
+        assert_eq!(largest[0].path, PathBuf::from("C:/c11.mp4"));
+        let oldest = gallery.storage_oldest_clips();
+        assert_eq!(oldest.len(), super::super::usage::STORAGE_LIST_COUNT);
+        assert_eq!(oldest[0].path, PathBuf::from("C:/c0.mp4"));
+        assert_eq!(oldest[1].mtime, 1);
+    }
+
+    #[test]
+    fn set_clip_storage_limit_resets_only_on_change() {
+        let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, "C:/clips");
+        gallery.storage_snapshot_used = 123;
+        gallery.storage_silenced_at = Some(100);
+        gallery.storage_alert_pending = true;
+        // The same values are pushed every frame: state stays untouched.
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, "C:/clips");
+        assert_eq!(gallery.clip_storage_used_bytes(), 123);
+        assert!(gallery.storage_alert_pending);
+        // A real change resets the snapshot, the silence and selection.
+        gallery.set_clip_storage_limit(60, ClipStorageLimitAction::WarnOverlay, "C:/clips");
+        assert_eq!(gallery.clip_storage_used_bytes(), 0);
+        assert_eq!(gallery.storage_silenced_at, None);
+        assert!(!gallery.storage_alert_pending);
+        assert!(gallery.storage_snapshot_dirty);
+    }
 }
 
 #[test]
