@@ -2448,7 +2448,7 @@ pub(super) fn preset_thumb(
         return Some(texture.clone());
     }
     let bytes = preset.thumbnail()?;
-    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
     let image = image.into_rgba8();
     let pixels = egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],

@@ -52,6 +52,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\target\release\cutgut-gui.exe"; DestDir: "{app}"; DestName: "CutGut.exe"; Flags: ignoreversion
+; Built-in background media ships on disk next to the exe (posters,
+; motion loops, picker thumbnails) instead of inside it, so the exe
+; stays lean. The app falls back to a flat canvas if this folder is
+; missing, so a bare CutGut.exe still runs.
+Source: "..\cutgut-gui\assets\backgrounds\*"; DestDir: "{app}\assets\backgrounds"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\CutGut"; Filename: "{app}\{#MyAppExeName}"

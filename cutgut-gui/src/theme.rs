@@ -628,169 +628,136 @@ pub fn background(ui: &Ui) {
 pub struct BackgroundPreset {
     pub id: &'static str,
     pub name: &'static str,
-    jpeg: &'static [u8],
 }
 
 pub const BACKGROUND_PRESETS: &[BackgroundPreset] = &[
     BackgroundPreset {
         id: "custom-media",
         name: "Custom media",
-        jpeg: &[],
     },
     BackgroundPreset {
         id: "orchid-dusk",
         name: "Orchid Dusk",
-        jpeg: include_bytes!("../assets/backgrounds/orchid-dusk.jpg"),
     },
     BackgroundPreset {
         id: "ember-dusk",
         name: "Ember Dusk",
-        jpeg: include_bytes!("../assets/backgrounds/ember-dusk.jpg"),
     },
     BackgroundPreset {
         id: "paper-mesh-gradient-beach",
         name: "Mesh Gradient Beach",
-        jpeg: include_bytes!("../assets/backgrounds/paper-mesh-gradient-beach.jpg"),
     },
     BackgroundPreset {
         id: "aurora-blobs",
         name: "Aurora Blobs",
-        jpeg: include_bytes!("../assets/backgrounds/aurora-blobs.jpg"),
     },
     BackgroundPreset {
         id: "1960s-rust",
         name: "1960s Rust",
-        jpeg: include_bytes!("../assets/backgrounds/1960s-rust.jpg"),
     },
     BackgroundPreset {
         id: "paper-static-mesh-gradient-1960s",
         name: "Static Mesh Gradient 1960s",
-        jpeg: include_bytes!("../assets/backgrounds/paper-static-mesh-gradient-1960s.jpg"),
     },
     BackgroundPreset {
         id: "paper-smoke-ring-cloud",
         name: "Smoke Ring Cloud",
-        jpeg: include_bytes!("../assets/backgrounds/paper-smoke-ring-cloud.jpg"),
     },
     BackgroundPreset {
         id: "light-leak",
         name: "Light Leak",
-        jpeg: include_bytes!("../assets/backgrounds/light-leak.jpg"),
     },
     BackgroundPreset {
         id: "halo-veil",
         name: "Halo Veil",
-        jpeg: include_bytes!("../assets/backgrounds/halo-veil.jpg"),
     },
     BackgroundPreset {
         id: "plasma-pink",
         name: "Plasma Pink",
-        jpeg: include_bytes!("../assets/backgrounds/plasma-pink.jpg"),
     },
     BackgroundPreset {
         id: "cloud-sky",
         name: "Cloud Sky",
-        jpeg: include_bytes!("../assets/backgrounds/cloud-sky.jpg"),
     },
     BackgroundPreset {
         id: "paper-neuro-noise-ghost",
         name: "Neuro Noise Ghost",
-        jpeg: include_bytes!("../assets/backgrounds/paper-neuro-noise-ghost.jpg"),
     },
     BackgroundPreset {
         id: "paper-warp-live-ink",
         name: "Warp Live Ink",
-        jpeg: include_bytes!("../assets/backgrounds/paper-warp-live-ink.jpg"),
     },
     BackgroundPreset {
         id: "paper-warp-cauldron-pot",
         name: "Warp Cauldron Pot",
-        jpeg: include_bytes!("../assets/backgrounds/paper-warp-cauldron-pot.jpg"),
     },
     BackgroundPreset {
         id: "ribbed-sunset",
         name: "Ribbed Sunset",
-        jpeg: include_bytes!("../assets/backgrounds/ribbed-sunset.jpg"),
     },
     BackgroundPreset {
         id: "paper-fluted-glass-default",
         name: "Fluted Glass",
-        jpeg: include_bytes!("../assets/backgrounds/paper-fluted-glass-default.jpg"),
     },
     BackgroundPreset {
         id: "paper-water-slow-mo",
         name: "Water Slow Mo",
-        jpeg: include_bytes!("../assets/backgrounds/paper-water-slow-mo.jpg"),
     },
     BackgroundPreset {
         id: "halftone-sunset",
         name: "Halftone Sunset",
-        jpeg: include_bytes!("../assets/backgrounds/halftone-sunset.jpg"),
     },
     BackgroundPreset {
         id: "paper-halftone-cmyk-vintage",
         name: "Halftone CMYK Vintage",
-        jpeg: include_bytes!("../assets/backgrounds/paper-halftone-cmyk-vintage.jpg"),
     },
     BackgroundPreset {
         id: "crimson-dither",
         name: "Crimson Dither",
-        jpeg: include_bytes!("../assets/backgrounds/crimson-dither.jpg"),
     },
     BackgroundPreset {
         id: "gold-drift-dither",
         name: "Gold Drift Dither",
-        jpeg: include_bytes!("../assets/backgrounds/gold-drift-dither.jpg"),
     },
     BackgroundPreset {
         id: "paper-dithering-swirl",
         name: "Dithering Swirl",
-        jpeg: include_bytes!("../assets/backgrounds/paper-dithering-swirl.jpg"),
     },
     BackgroundPreset {
         id: "paper-image-dithering-default",
         name: "Image Dithering",
-        jpeg: include_bytes!("../assets/backgrounds/paper-image-dithering-default.jpg"),
     },
     BackgroundPreset {
         id: "paper-swirl-default",
         name: "Swirl",
-        jpeg: include_bytes!("../assets/backgrounds/paper-swirl-default.jpg"),
     },
     BackgroundPreset {
         id: "paper-spiral-jungle",
         name: "Spiral Jungle",
-        jpeg: include_bytes!("../assets/backgrounds/paper-spiral-jungle.jpg"),
     },
     BackgroundPreset {
         id: "paper-gem-smoke-infrared",
         name: "Gem Smoke Infrared",
-        jpeg: include_bytes!("../assets/backgrounds/paper-gem-smoke-infrared.jpg"),
     },
     BackgroundPreset {
         id: "paper-warp-passion",
         name: "Warp Passion",
-        jpeg: include_bytes!("../assets/backgrounds/paper-warp-passion.jpg"),
     },
     BackgroundPreset {
         id: "ripple-cursor",
         name: "Ripple Cursor",
-        jpeg: include_bytes!("../assets/backgrounds/ripple-cursor.jpg"),
     },
     BackgroundPreset {
         id: "dot-swell",
         name: "Dot Swell",
-        jpeg: include_bytes!("../assets/backgrounds/dot-swell.jpg"),
     },
     BackgroundPreset {
         id: "paper-grain-gradient-truchet",
         name: "Grain Gradient Truchet",
-        jpeg: include_bytes!("../assets/backgrounds/paper-grain-gradient-truchet.jpg"),
     },
     BackgroundPreset {
         id: "grain-gradient-ember",
         name: "Grain Gradient Ember",
-        jpeg: include_bytes!("../assets/backgrounds/grain-gradient-ember.jpg"),
     },
 ];
 
@@ -806,79 +773,31 @@ enum ImageEffect {
 }
 
 impl BackgroundPreset {
-    /// Tiny 16:9 preview of the theme, drawn in front of its name in the picker.
-    pub fn thumbnail(&self) -> Option<&'static [u8]> {
-        let bytes: &'static [u8] = match self.id {
-            "orchid-dusk" => include_bytes!("../assets/backgrounds/thumbs/orchid-dusk.jpg"),
-            "ember-dusk" => include_bytes!("../assets/backgrounds/thumbs/ember-dusk.jpg"),
-            "paper-mesh-gradient-beach" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-mesh-gradient-beach.jpg")
-            }
-            "aurora-blobs" => include_bytes!("../assets/backgrounds/thumbs/aurora-blobs.jpg"),
-            "1960s-rust" => include_bytes!("../assets/backgrounds/thumbs/1960s-rust.jpg"),
-            "paper-static-mesh-gradient-1960s" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-static-mesh-gradient-1960s.jpg")
-            }
-            "paper-smoke-ring-cloud" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-smoke-ring-cloud.jpg")
-            }
-            "light-leak" => include_bytes!("../assets/backgrounds/thumbs/light-leak.jpg"),
-            "halo-veil" => include_bytes!("../assets/backgrounds/thumbs/halo-veil.jpg"),
-            "plasma-pink" => include_bytes!("../assets/backgrounds/thumbs/plasma-pink.jpg"),
-            "cloud-sky" => include_bytes!("../assets/backgrounds/thumbs/cloud-sky.jpg"),
-            "paper-neuro-noise-ghost" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-neuro-noise-ghost.jpg")
-            }
-            "paper-warp-live-ink" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-warp-live-ink.jpg")
-            }
-            "paper-warp-cauldron-pot" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-warp-cauldron-pot.jpg")
-            }
-            "ribbed-sunset" => include_bytes!("../assets/backgrounds/thumbs/ribbed-sunset.jpg"),
-            "paper-fluted-glass-default" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-fluted-glass-default.jpg")
-            }
-            "paper-water-slow-mo" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-water-slow-mo.jpg")
-            }
-            "halftone-sunset" => include_bytes!("../assets/backgrounds/thumbs/halftone-sunset.jpg"),
-            "paper-halftone-cmyk-vintage" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-halftone-cmyk-vintage.jpg")
-            }
-            "crimson-dither" => include_bytes!("../assets/backgrounds/thumbs/crimson-dither.jpg"),
-            "gold-drift-dither" => {
-                include_bytes!("../assets/backgrounds/thumbs/gold-drift-dither.jpg")
-            }
-            "paper-dithering-swirl" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-dithering-swirl.jpg")
-            }
-            "paper-image-dithering-default" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-image-dithering-default.jpg")
-            }
-            "paper-swirl-default" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-swirl-default.jpg")
-            }
-            "paper-spiral-jungle" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-spiral-jungle.jpg")
-            }
-            "paper-gem-smoke-infrared" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-gem-smoke-infrared.jpg")
-            }
-            "paper-warp-passion" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-warp-passion.jpg")
-            }
-            "ripple-cursor" => include_bytes!("../assets/backgrounds/thumbs/ripple-cursor.jpg"),
-            "dot-swell" => include_bytes!("../assets/backgrounds/thumbs/dot-swell.jpg"),
-            "paper-grain-gradient-truchet" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-grain-gradient-truchet.jpg")
-            }
-            "grain-gradient-ember" => {
-                include_bytes!("../assets/backgrounds/thumbs/grain-gradient-ember.jpg")
-            }
-            _ => return None,
-        };
-        Some(bytes)
+    /// Full-size preset poster JPEG read from disk
+    /// (`assets/backgrounds/<id>.jpg` beside the exe — see
+    /// `background_loops::backgrounds_dir`). `None` when the asset
+    /// folder is not shipped next to the exe: callers fall back to a
+    /// flat canvas. The custom-media pseudo-preset has no poster.
+    pub fn jpeg_bytes(&self) -> Option<Vec<u8>> {
+        if self.id == "custom-media" {
+            return None;
+        }
+        std::fs::read(crate::background_loops::backgrounds_dir().join(format!("{}.jpg", self.id)))
+            .ok()
+    }
+
+    /// Tiny 16:9 preview of the theme, drawn in front of its name in
+    /// the picker (`thumbs/<id>.jpg` on disk, like `jpeg_bytes`).
+    pub fn thumbnail(&self) -> Option<Vec<u8>> {
+        if self.id == "custom-media" {
+            return None;
+        }
+        std::fs::read(
+            crate::background_loops::backgrounds_dir()
+                .join("thumbs")
+                .join(format!("{}.jpg", self.id)),
+        )
+        .ok()
     }
 
     fn image_effect(&self) -> Option<ImageEffect> {
@@ -1089,7 +1008,7 @@ pub struct Background {
     recent_previews: Option<(&'static str, Vec<RecentBackground>)>,
     motion: Option<crate::background_motion::MotionBackground>,
     motion_file: Option<(PathBuf, ImageEffect)>,
-    built_in_loop: Option<tempfile::NamedTempFile>,
+    built_in_loop: bool,
     next_motion_texture: Option<egui::TextureHandle>,
     motion_started: bool,
     custom_job: Option<(
@@ -1239,7 +1158,7 @@ impl Background {
         self.texture = None;
         self.stop_motion();
         self.motion_file = None;
-        self.built_in_loop = None;
+        self.built_in_loop = false;
         self.recent_previews = None;
     }
 
@@ -1258,13 +1177,13 @@ impl Background {
             self.texture = None;
             self.stop_motion();
             self.motion_file = None;
-            self.built_in_loop = None;
+            self.built_in_loop = false;
             return;
         }
         if let Some(preset) = preset {
             if self.texture.as_ref().is_none_or(|(id, _)| *id != preset.id) {
                 self.stop_motion();
-                self.built_in_loop = None;
+                self.built_in_loop = false;
                 let active = preset.active_recent();
                 self.motion_file = active.as_ref().and_then(|entry| {
                     let motion = entry.with_extension("motion");
@@ -1288,16 +1207,15 @@ impl Background {
                     && self.motion_file.is_none()
                     && preset.id != "paper-swirl-default"
                 {
-                    if let Some(bytes) = crate::background_loops::preset_loop(preset.id) {
-                        if let Ok(file) = crate::background_motion::open_built_in(bytes) {
-                            self.motion_file =
-                                Some((file.path().to_path_buf(), ImageEffect::Plain));
-                            self.built_in_loop = Some(file);
-                        }
+                    if let Some(path) = crate::background_loops::preset_loop_path(preset.id) {
+                        self.motion_file = Some((path, ImageEffect::Plain));
+                        self.built_in_loop = true;
                     }
                 }
                 let pixels = match custom.or_else(|| {
-                    image::load_from_memory_with_format(preset.jpeg, image::ImageFormat::Jpeg).ok()
+                    preset.jpeg_bytes().and_then(|bytes| {
+                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()
+                    })
                 }) {
                     Some(image) => {
                         let image = image.into_rgba8();
@@ -1316,7 +1234,7 @@ impl Background {
         } else {
             self.stop_motion();
             self.motion_file = None;
-            self.built_in_loop = None;
+            self.built_in_loop = false;
         }
         let mut mix = 0.0;
         // Nothing is watching while the window is minimized or in the background,
@@ -1327,7 +1245,7 @@ impl Background {
         if inactive {
             self.stop_motion();
         } else if let Some((path, _)) = &self.motion_file {
-            let interpolate = self.built_in_loop.is_some();
+            let interpolate = self.built_in_loop;
             let motion = self.motion.get_or_insert_with(|| {
                 if interpolate {
                     crate::background_motion::MotionBackground::start_built_in(ctx, path)
@@ -1522,9 +1440,12 @@ mod tests {
     fn every_background_preset_decodes() {
         for preset in BACKGROUND_PRESETS
             .iter()
-            .filter(|preset| !preset.jpeg.is_empty())
+            .filter(|preset| preset.id != "custom-media")
         {
-            let image = image::load_from_memory_with_format(preset.jpeg, image::ImageFormat::Jpeg)
+            let bytes = preset
+                .jpeg_bytes()
+                .unwrap_or_else(|| panic!("{}: poster missing on disk", preset.id));
+            let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
                 .unwrap_or_else(|error| panic!("{}: {error}", preset.id));
             assert_eq!(
                 (image.width(), image.height()),

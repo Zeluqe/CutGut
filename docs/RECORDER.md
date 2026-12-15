@@ -39,9 +39,14 @@ boundary). Clips are filed under the game/app that was in the foreground
   exclusive-fullscreen game Desktop Duplication dies instantly with
   `DXGI_ERROR_ACCESS_LOST` (0x887A0026) and no user-mode API can capture
   that mode without injecting into the game — the recorder waits it out
-  instead of churning, keeping the pre-fullscreen buffer intact. A
-  finished session's last segment is excluded from clips: a session killed
-  by Desktop Duplication loss can leave a truncated, unstream-copyable tail.
+  instead of churning, keeping the pre-fullscreen buffer intact. Only a
+  session that died in error loses its last segment from clips: a session
+  killed by Desktop Duplication loss can leave a truncated,
+  unstream-copyable tail. A session ended cleanly (monitor switch,
+  Smart Idle Pause, stop) keeps its final bundle — the reader even
+  seals the bundler's unsealed tail (< 0.5 s of TS packets) on a clean
+  stop — so the last fraction of a second before an alt-tab is never
+  cut from the clip.
 - **Auto monitor follows focus.** With the monitor setting on *auto*
   and the follow option enabled (the default), the
   captured DXGI output is re-resolved against the foreground window on
@@ -232,11 +237,15 @@ testing).
   glued to the video bundle it was cut for across respawns, with no A/V
   offset after a splice. Device reconnects still leave a short silent
   gap inside their blocks instead of stretching/drifting.
-- An auto-monitor switch splices segments captured at possibly
-  different resolutions into one clip. The segment grid and timestamps
-  stay exact, but mid-stream resolution changes are handled unevenly
-  by some players/editors (most cope; a same-resolution multi-monitor
-  setup is unaffected).
+- Every session codes at one buffer resolution: the first capturing
+  session's monitor size anchors the target, and a later session on a
+  differently sized monitor (auto-follow across a 1440p + 1080p pair)
+  scales to it before encoding, so a clip never splices two coded
+  sizes together (players like Discord and the editor preview break
+  on mid-stream resolution changes). The anchor resets when the ring
+  is cleared; if a session's monitor size could not be read at all,
+  assembly detects the mixed sizes in the picked range and
+  re-encodes that clip scaled to its first bundle's size instead.
 - With `dup_frames=1`, a completely static desktop still produces frames at
   the configured FPS (duplicated pictures), so the replay buffer fills evenly
   whether the screen changes or not.
