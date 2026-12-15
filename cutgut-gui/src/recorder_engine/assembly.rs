@@ -1,9 +1,18 @@
 //! Clip assembly for the recorder: picking sealed bundles out of the
 //! in-RAM replay buffer, cutting each audio track per bundle against
 //! its sealed wall-clock span (`segment_windows`), and writing the
-//! `.cutgut.json` manifest. The picked bundles and rendered audio are
-//! materialised into temp files under the ring dir only for the final
-//! mux, then deleted — recording itself stays disk-free.
+//! `.cutgut.json` manifest. The final mux runs as a below-normal-
+//! priority FFmpeg fed straight from RAM through named pipes (one
+//! continuous stream for H.264 and for single-session AV1/HEVC), so
+//! a multi-minute clip writes no segment files and the game keeps
+//! the CPU and the disk. Only a multi-session AV1/HEVC splice still
+//! materialises one chunk file per session (+ playlist) in a scratch
+//! dir, deleted right after the mux — the HLS demuxer resolves
+//! playlist URIs against the playlist directory and never reaches a
+//! pipe path.
+
+use std::io::{BufWriter, Read};
+use std::time::Instant;
 
 use super::video_capture::process_name;
 use super::*;
@@ -31,6 +40,516 @@ fn pick_bundles(
         picked.retain(|bundle| bundle.header.is_some());
     }
     picked
+}
+
+/// One continuous AV1/HEVC run inside a clip: every bundle of one
+/// capture session, fed to the mux as a single fMP4 stream (session
+/// header once, then the fragments back-to-back) instead of one
+/// segment file/pipe per half-second bundle.
+struct Av1Chunk {
+    session_start: u64,
+    first_index: u64,
+    duration_secs: f64,
+    header: Arc<Vec<u8>>,
+    start_us: i64,
+    end_us: i64,
+    bundles: Vec<VideoBundle>,
+}
+
+fn group_av1_chunks(picked: &[VideoBundle]) -> Result<Vec<Av1Chunk>, String> {
+    let mut chunks: Vec<Av1Chunk> = Vec::new();
+    for bundle in picked {
+        let header = bundle
+            .header
+            .clone()
+            .ok_or_else(|| "missing session header".to_string())?;
+        match chunks.last_mut() {
+            Some(chunk) if chunk.session_start == bundle.session_start => {
+                chunk.bundles.push(bundle.clone());
+                chunk.end_us = bundle.end_us;
+            }
+            _ => chunks.push(Av1Chunk {
+                session_start: bundle.session_start,
+                first_index: bundle.index,
+                duration_secs: 0.0,
+                header,
+                start_us: bundle.start_us,
+                end_us: bundle.end_us,
+                bundles: vec![bundle.clone()],
+            }),
+        }
+    }
+    for chunk in &mut chunks {
+        chunk.duration_secs = (chunk.end_us - chunk.start_us).max(1) as f64 / 1_000_000.0;
+    }
+    Ok(chunks)
+}
+
+// ---------------------------------------------------------------------------
+// Named-pipe feeders: the mux FFmpeg reads its inputs from RAM.
+//
+// Each input gets one pipe server (overlapped handle so connect/write
+// waits can poll the cancellation token and never hang the assembly
+// thread when the child dies early). A writer thread owns the server
+// end after spawn — dropping it (finish, error or panic) closes the
+// handle, which is exactly the EOF/error the reader needs.
+
+const PIPE_ACCESS_OUTBOUND: u32 = 0x0000_0002;
+const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+const PIPE_REJECT_REMOTE_CLIENTS: u32 = 0x0000_0008;
+const ERROR_PIPE_CONNECTED: u32 = 535;
+const ERROR_IO_PENDING: u32 = 997;
+const ASSEMBLE_PIPE_BUFFER_BYTES: u32 = 1024 * 1024;
+
+#[repr(C)]
+struct PipeOverlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    event: *mut c_void,
+}
+
+struct PipeServer {
+    path: String,
+    handle: *mut c_void,
+    event: *mut c_void,
+    cancelled: Arc<AtomicBool>,
+}
+
+// SAFETY: the kernel handles are thread-safe; the overlapped state
+// itself is only touched by the single writer thread that owns the
+// connected end (the main thread only flips the atomic token).
+unsafe impl Send for PipeServer {}
+unsafe impl Sync for PipeServer {}
+
+impl PipeServer {
+    fn create(kind: &str, unique: u128) -> Result<Arc<Self>, String> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+        let path = format!(
+            "\\\\.\\pipe\\CutGutAssemble-{}-{unique}-{seq}-{kind}",
+            std::process::id()
+        );
+        let name = wide(&path);
+        // SAFETY: name is a NUL-terminated wide path; the returned
+        // handle is checked against the invalid sentinel before use
+        // and closed exactly once in Drop.
+        let handle = unsafe {
+            CreateNamedPipeW(
+                name.as_ptr(),
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
+                PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                ASSEMBLE_PIPE_BUFFER_BYTES,
+                ASSEMBLE_PIPE_BUFFER_BYTES,
+                0,
+                std::ptr::null(),
+            )
+        };
+        if handle.is_null() || handle as isize == -1 {
+            // SAFETY: plain last-error read after a failed create.
+            let error = unsafe { GetLastError() };
+            return Err(format!("create named pipe {path}: GetLastError {error}"));
+        }
+        // SAFETY: manual-reset event used as the overlapped signal
+        // for this handle only; closed in Drop.
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            // SAFETY: handle is valid here (checked above).
+            unsafe {
+                let _ = CloseHandle(HANDLE(handle));
+            }
+            // SAFETY: plain last-error read after a failed create.
+            let error = unsafe { GetLastError() };
+            return Err(format!(
+                "create pipe event for {path}: GetLastError {error}"
+            ));
+        }
+        Ok(Arc::new(Self {
+            path,
+            handle,
+            event,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        }))
+    }
+
+    fn cancelled_token(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for PipeServer {
+    fn drop(&mut self) {
+        // SAFETY: handles are valid until this once-only drop; the
+        // disconnect wakes any reader with EOF, the closes release
+        // the kernel objects.
+        unsafe {
+            if !self.handle.is_null() && self.handle as isize != -1 {
+                DisconnectNamedPipe(self.handle);
+                let _ = CloseHandle(HANDLE(self.handle));
+            }
+            if !self.event.is_null() {
+                let _ = CloseHandle(HANDLE(self.event));
+            }
+        }
+    }
+}
+
+struct PipeWriter {
+    server: Arc<PipeServer>,
+    overlapped: Box<PipeOverlapped>,
+}
+
+impl PipeWriter {
+    fn connect(server: Arc<PipeServer>) -> Result<Self, String> {
+        let mut writer = Self {
+            overlapped: Box::new(PipeOverlapped {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                event: server.event,
+            }),
+            server,
+        };
+        writer.connect_wait()?;
+        Ok(writer)
+    }
+
+    fn overlapped_ptr(&mut self) -> *mut c_void {
+        &mut *self.overlapped as *mut PipeOverlapped as *mut c_void
+    }
+
+    fn cancel_pending(&mut self) {
+        // SAFETY: cancelling our own pending overlapped op on our own
+        // handle; the caller immediately abandons the operation.
+        unsafe {
+            CancelIoEx(
+                self.server.handle,
+                &*self.overlapped as *const PipeOverlapped as *const c_void,
+            );
+        }
+    }
+
+    fn connect_wait(&mut self) -> Result<(), String> {
+        // SAFETY: the overlapped block is boxed in self and outlives
+        // the call; its event is this pipe's signal event.
+        unsafe {
+            ResetEvent(self.overlapped.event);
+            if ConnectNamedPipe(self.server.handle, self.overlapped_ptr()) != 0 {
+                return Ok(());
+            }
+            let error = GetLastError();
+            if error == ERROR_PIPE_CONNECTED {
+                return Ok(());
+            }
+            if error != ERROR_IO_PENDING {
+                return Err(format!(
+                    "connect named pipe {}: GetLastError {error}",
+                    self.server.path
+                ));
+            }
+        }
+        loop {
+            if self.server.is_cancelled() {
+                self.cancel_pending();
+                return Err(format!("named pipe {} cancelled", self.server.path));
+            }
+            let waited = unsafe { WaitForSingleObject(self.server.event, 50) };
+            if waited == WAIT_OBJECT_0 {
+                let mut transferred = 0u32;
+                // SAFETY: overlapped block still owned by self.
+                let done = unsafe {
+                    GetOverlappedResult(
+                        self.server.handle,
+                        &*self.overlapped as *const PipeOverlapped as *const c_void,
+                        &mut transferred,
+                        0,
+                    )
+                };
+                if done != 0 {
+                    return Ok(());
+                }
+                // SAFETY: plain last-error read after a failed wait.
+                let error = unsafe { GetLastError() };
+                if error == ERROR_IO_PENDING {
+                    continue;
+                }
+                return Err(format!(
+                    "connect named pipe {}: GetLastError {error}",
+                    self.server.path
+                ));
+            }
+            if waited != WAIT_TIMEOUT {
+                return Err(format!(
+                    "wait for pipe {} connect: unexpected {waited:#x}",
+                    self.server.path
+                ));
+            }
+        }
+    }
+
+    fn wait_completion(&mut self) -> Result<u32, String> {
+        loop {
+            if self.server.is_cancelled() {
+                self.cancel_pending();
+                return Err(format!("named pipe {} cancelled", self.server.path));
+            }
+            let waited = unsafe { WaitForSingleObject(self.server.event, 50) };
+            if waited == WAIT_OBJECT_0 {
+                let mut transferred = 0u32;
+                // SAFETY: overlapped block still owned by self.
+                let done = unsafe {
+                    GetOverlappedResult(
+                        self.server.handle,
+                        &*self.overlapped as *const PipeOverlapped as *const c_void,
+                        &mut transferred,
+                        0,
+                    )
+                };
+                if done != 0 {
+                    return Ok(transferred);
+                }
+                // SAFETY: plain last-error read after a failed wait.
+                let error = unsafe { GetLastError() };
+                if error == ERROR_IO_PENDING {
+                    continue;
+                }
+                return Err(format!(
+                    "write named pipe {}: GetLastError {error}",
+                    self.server.path
+                ));
+            }
+            if waited != WAIT_TIMEOUT {
+                return Err(format!(
+                    "wait for pipe {} write: unexpected {waited:#x}",
+                    self.server.path
+                ));
+            }
+        }
+    }
+
+    fn write_all(&mut self, mut data: &[u8]) -> Result<(), String> {
+        while !data.is_empty() {
+            if self.server.is_cancelled() {
+                return Err(format!("named pipe {} cancelled", self.server.path));
+            }
+            let chunk = &data[..data.len().min(ASSEMBLE_PIPE_BUFFER_BYTES as usize)];
+            let mut written = 0u32;
+            // SAFETY: chunk borrows live for the call; the overlapped
+            // block is owned by self; a pending completion is awaited
+            // in wait_completion before the block is reused.
+            let ok = unsafe {
+                ResetEvent(self.overlapped.event);
+                WriteFile(
+                    self.server.handle,
+                    chunk.as_ptr() as *const c_void,
+                    chunk.len() as u32,
+                    &mut written,
+                    self.overlapped_ptr(),
+                )
+            };
+            if ok == 0 {
+                // SAFETY: plain last-error read after a failed write.
+                let error = unsafe { GetLastError() };
+                if error == ERROR_IO_PENDING {
+                    written = self.wait_completion()?;
+                } else {
+                    return Err(format!(
+                        "write named pipe {}: GetLastError {error}",
+                        self.server.path
+                    ));
+                }
+            }
+            if written == 0 {
+                return Err(format!("write named pipe {}: 0 bytes", self.server.path));
+            }
+            data = &data[written as usize..];
+        }
+        Ok(())
+    }
+}
+
+impl std::io::Write for PipeWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.write_all(buf)
+            .map(|()| buf.len())
+            .map_err(std::io::Error::other)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// One feeder: writes one mux input from RAM into its pipe.
+type PipeFeeder = Box<dyn FnOnce(&mut BufWriter<PipeWriter>) -> Result<(), String> + Send>;
+
+/// Feeder for the child's stdin (`pipe:0` input). Needed for the
+/// single-session AV1/HEVC stream: the MP4 demuxer seeks between
+/// fragments, which fails on a named-pipe *file* (reported seekable,
+/// seek returns EINVAL mid-stream) but works on stdin, which FFmpeg
+/// knows is a pure stream.
+type StdinFeeder =
+    Box<dyn FnOnce(&mut BufWriter<std::process::ChildStdin>) -> Result<(), String> + Send>;
+
+/// Best-effort I/O priority for the mux child: `IoPriorityVeryLow`
+/// via the (stable since Windows 8) `ProcessIoPriority` info class.
+/// Any failure is ignored — the below-normal class already yields.
+fn try_lower_io_priority(pid: u32) {
+    const PROCESS_SET_INFORMATION: u32 = 0x0200;
+    const PROCESS_IO_PRIORITY_CLASS: u32 = 33;
+    const IO_PRIORITY_VERY_LOW: u32 = 0;
+    // SAFETY: the handle is checked for null and closed exactly once;
+    // the info buffer outlives the call.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return;
+        }
+        let priority = IO_PRIORITY_VERY_LOW;
+        NtSetInformationProcess(
+            handle,
+            PROCESS_IO_PRIORITY_CLASS,
+            &priority as *const u32 as *const c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = CloseHandle(HANDLE(handle));
+    }
+}
+
+struct MuxOutcome {
+    status: Option<std::process::ExitStatus>,
+    stderr_tail: String,
+    writer_error: Option<String>,
+    error: Option<String>,
+}
+
+/// Runs the final mux at below-normal priority: spawns FFmpeg with
+/// every input backed by a pipe feeder thread, drains stderr into a
+/// bounded tail (never a whole `output()` capture), and joins the
+/// feeders — cancelling any still blocked once the child is gone.
+fn run_mux(
+    ffmpeg_path: &str,
+    args: &[String],
+    jobs: Vec<(Arc<PipeServer>, PipeFeeder)>,
+    stdin_job: Option<StdinFeeder>,
+) -> MuxOutcome {
+    let cancel_tokens: Vec<Arc<AtomicBool>> = jobs
+        .iter()
+        .map(|(server, _)| server.cancelled_token())
+        .collect();
+    let mut command = cutgut::ffmpeg::below_normal_command(ffmpeg_path);
+    command
+        .args(args)
+        .stdin(if stdin_job.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return MuxOutcome {
+                status: None,
+                stderr_tail: String::new(),
+                writer_error: None,
+                error: Some(error.to_string()),
+            };
+        }
+    };
+    try_lower_io_priority(child.id());
+    let stderr_thread = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut tail: Vec<u8> = Vec::new();
+            let mut buf = [0u8; 8192];
+            loop {
+                match stderr.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        tail.extend_from_slice(&buf[..n]);
+                        if tail.len() > 64 * 1024 {
+                            tail.drain(..tail.len() - 64 * 1024);
+                        }
+                    }
+                }
+            }
+            tail
+        })
+    });
+    let mut handles = Vec::new();
+    if let Some(feeder) = stdin_job {
+        if let Some(stdin) = child.stdin.take() {
+            handles.push(std::thread::spawn(move || {
+                let mut buffered =
+                    BufWriter::with_capacity(ASSEMBLE_PIPE_BUFFER_BYTES as usize, stdin);
+                feeder(&mut buffered)?;
+                buffered.flush().map_err(|error| error.to_string())
+            }));
+        }
+    }
+    for (server, feeder) in jobs {
+        handles.push(std::thread::spawn(move || {
+            let writer = PipeWriter::connect(server)?;
+            let mut buffered =
+                BufWriter::with_capacity(ASSEMBLE_PIPE_BUFFER_BYTES as usize, writer);
+            feeder(&mut buffered)?;
+            buffered.flush().map_err(|error| error.to_string())
+        }));
+    }
+    let wait_result = child.wait();
+    // Feeders that finished on their own (the normal success path:
+    // FFmpeg only exits after every input reached EOF) keep their
+    // result; anything still blocked afterwards is stuck on a pipe
+    // whose reader is gone — cancel it instead of hanging assembly.
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline && handles.iter().any(|handle| !handle.is_finished()) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for token in &cancel_tokens {
+        token.store(true, Ordering::SeqCst);
+    }
+    let mut writer_error: Option<String> = None;
+    for handle in handles {
+        match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                if writer_error.is_none() {
+                    writer_error = Some(error);
+                }
+            }
+            Err(_) => {
+                if writer_error.is_none() {
+                    writer_error = Some("pipe writer panicked".to_string());
+                }
+            }
+        }
+    }
+    let stderr_tail = stderr_thread
+        .and_then(|handle| handle.join().ok())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    match wait_result {
+        Ok(status) => MuxOutcome {
+            status: Some(status),
+            stderr_tail,
+            writer_error,
+            error: None,
+        },
+        Err(error) => MuxOutcome {
+            status: None,
+            stderr_tail,
+            writer_error,
+            error: Some(error.to_string()),
+        },
+    }
 }
 
 pub(super) fn assemble_clip(shared: Arc<Shared>) {
@@ -166,85 +685,117 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let part_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.mkv.part"));
-    // Scratch dir for the files the mux needs: materialised from RAM
-    // only now, deleted wholesale right after the mux.
-    let temp_dir =
-        Path::new(&config.ring_dir).join(format!("assemble-{}-{unique}", std::process::id()));
-    if let Err(error) = std::fs::create_dir_all(&temp_dir) {
-        fail(format!("assembly temp dir: {error}"));
-        return;
-    }
+    // Feed the mux straight from RAM over named pipes (one continuous
+    // stream per input) so assembly writes no bundle/track files:
+    // H.264 is one concatenated TS stream; single-session AV1/HEVC
+    // is one fMP4 stream (header once, fragments back-to-back);
+    // multi-session AV1/HEVC falls back to per-session chunk files
+    // behind an HLS playlist in a scratch dir (see the branch).
+    let mut jobs: Vec<(Arc<PipeServer>, PipeFeeder)> = Vec::new();
+    let mut stdin_job: Option<StdinFeeder> = None;
+    let mut temp_dir: Option<PathBuf> = None;
     let cleanup_temp = |dir: &Path| {
         let _ = std::fs::remove_dir_all(dir);
     };
-    // Build the assembly input. H.264 buffer: write the picked TS
-    // bundles back-to-back into one temp stream — their timestamps are
-    // continuous by construction, so the assembly remux is a plain
-    // stream copy with no per-bundle offset math (which is what used
-    // to stretch clips past their length and judder every second).
-    // AV1 buffer (TS cannot carry AV1): rebuild each bundle as a
-    // standalone fMP4 segment file (session header + fragment), write
-    // the per-session init files, and generate a playlist over them so
-    // the HLS demuxer walks their continuous timeline — still a pure
-    // stream copy.
     let input_result: Result<PathBuf, String> = (|| {
         if av1 {
-            let mut inits: Vec<(u64, String)> = Vec::new();
-            for bundle in &picked {
-                let header = bundle.header.as_deref().ok_or("missing session header")?;
-                let seg_name = format!("seg{:06}.mp4", bundle.index);
-                let mut file = std::fs::File::create(temp_dir.join(&seg_name))
-                    .map_err(|error| error.to_string())?;
-                file.write_all(header).map_err(|error| error.to_string())?;
-                file.write_all(&bundle.data)
-                    .map_err(|error| error.to_string())?;
-                if !inits
-                    .iter()
-                    .any(|(start, _)| *start == bundle.session_start)
-                {
-                    let init_name = format!("init-{}.mp4", bundle.session_start);
-                    std::fs::write(temp_dir.join(&init_name), header)
+            let chunks = group_av1_chunks(&picked)?;
+            if chunks.len() == 1 {
+                // Single session (the common case, even for
+                // minutes-long clips): one continuous fMP4 stream —
+                // session header, then every fragment back-to-back —
+                // fed on stdin (`pipe:0`): the MP4 demuxer seeks
+                // between fragments, which a named-pipe file reports
+                // as seekable and then fails with EINVAL mid-stream.
+                // No playlist, no files.
+                let chunk = chunks.into_iter().next().expect("one chunk");
+                stdin_job = Some(Box::new(move |out| {
+                    out.write_all(&chunk.header)
                         .map_err(|error| error.to_string())?;
-                    inits.push((bundle.session_start, init_name));
+                    for bundle in &chunk.bundles {
+                        out.write_all(&bundle.data)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Ok(())
+                }));
+                Ok(PathBuf::from("pipe:0"))
+            } else {
+                // Sessions spliced together: the HLS demuxer resolves
+                // segment URIs against the playlist directory, so pipe
+                // paths in a playlist never reach the pipe. Multi-
+                // session clips therefore write one chunk file per
+                // session (one continuous buffered write each — a
+                // handful of files instead of one per bundle) plus a
+                // playlist referencing them by name.
+                let dir = Path::new(&config.ring_dir)
+                    .join(format!("assemble-{}-{unique}", std::process::id()));
+                std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                temp_dir = Some(dir.clone());
+                let mut inits: Vec<(u64, String)> = Vec::new();
+                let mut playlist_chunks: Vec<(u64, String, f64)> = Vec::new();
+                for chunk in &chunks {
+                    let init_name = format!("init-{}.mp4", chunk.session_start);
+                    std::fs::write(dir.join(&init_name), chunk.header.as_slice())
+                        .map_err(|error| error.to_string())?;
+                    let chunk_name = format!("chunk-{}.mp4", chunk.session_start);
+                    let mut file = BufWriter::with_capacity(
+                        ASSEMBLE_PIPE_BUFFER_BYTES as usize,
+                        std::fs::File::create(dir.join(&chunk_name))
+                            .map_err(|error| error.to_string())?,
+                    );
+                    file.write_all(&chunk.header)
+                        .map_err(|error| error.to_string())?;
+                    for bundle in &chunk.bundles {
+                        file.write_all(&bundle.data)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    file.flush().map_err(|error| error.to_string())?;
+                    inits.push((chunk.session_start, init_name));
+                    playlist_chunks.push((chunk.first_index, chunk_name, chunk.duration_secs));
                 }
+                let playlist_path =
+                    dir.join(format!("playlist-{}-{unique}.m3u8", std::process::id()));
+                std::fs::write(
+                    &playlist_path,
+                    clipcap::hls_playlist_chunk_text(&playlist_chunks, &inits),
+                )
+                .map_err(|error| error.to_string())?;
+                Ok(playlist_path)
             }
-            let picked_pairs: Vec<(u64, String)> = picked
-                .iter()
-                .map(|bundle| (bundle.index, format!("seg{:06}.mp4", bundle.index)))
-                .collect();
-            let playlist_path =
-                temp_dir.join(format!("playlist-{}-{unique}.m3u8", std::process::id()));
-            std::fs::write(
-                &playlist_path,
-                clipcap::hls_playlist_text(&picked_pairs, &inits),
-            )
-            .map_err(|error| error.to_string())?;
-            Ok(playlist_path)
         } else {
-            let concat_path = temp_dir.join(format!("concat-{}-{unique}.ts", std::process::id()));
-            let mut file = std::fs::File::create(&concat_path).map_err(|e| e.to_string())?;
-            for bundle in &picked {
-                file.write_all(&bundle.data)
-                    .map_err(|error| error.to_string())?;
-            }
-            Ok(concat_path)
+            let video_pipe = PipeServer::create("video", unique)?;
+            let path = video_pipe.path.clone();
+            let feed_bundles = picked.clone();
+            jobs.push((
+                video_pipe,
+                Box::new(move |out| {
+                    for bundle in &feed_bundles {
+                        out.write_all(&bundle.data)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Ok(())
+                }),
+            ));
+            Ok(PathBuf::from(path))
         }
     })();
     let input_path = match input_result {
         Ok(path) => path,
         Err(error) => {
-            cleanup_temp(&temp_dir);
-            fail(format!("materialise clip input: {error}"));
+            if let Some(dir) = &temp_dir {
+                cleanup_temp(dir);
+            }
+            fail(format!("prepare clip feed: {error}"));
             return;
         }
     };
-    // Render each role's in-RAM blocks onto the picked bundles'
-    // wall-clock windows, concatenated in bundle order. Raw tracks are
-    // always s16le; ffmpeg turns them into AAC while the video itself
-    // is stream-copied.
+    // One pipe feeder per audio role: the PCM blocks render onto the
+    // picked bundles' wall-clock windows (concatenated in bundle
+    // order) straight into the pipe — no raw track files. Raw tracks
+    // are always s16le; ffmpeg turns them into AAC while the video
+    // itself is stream-copied.
     let mut raw_tracks: Vec<RawAudioTrack> = Vec::new();
     let mut rendered_roles: Vec<(String, String)> = Vec::new();
-    let mut render_error: Option<String> = None;
     for (role, track_label) in &tracks {
         let all_blocks = shared.audio.lock().unwrap().blocks_snapshot(role);
         let blocks = clipcap::pcm_track_blocks(&all_blocks, union_start_us, union_end_us);
@@ -253,103 +804,111 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
         };
         let sample_rate = first.sample_rate;
         let channels = first.channels;
-        let index = raw_tracks.len();
-        let path = temp_dir.join(format!("track-{index}-{role}-{unique}.raw"));
-        let rendered = std::fs::File::create(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|mut file| {
-                clipcap::render_pcm_blocks_windows(
-                    &blocks,
-                    &windows,
-                    sample_rate,
-                    channels,
-                    &mut file,
-                )
-                .map_err(|error| error.to_string())
-            });
-        if let Err(error) = rendered {
-            render_error = Some(format!("render audio {role}: {error}"));
-            break;
-        }
+        let pipe = match PipeServer::create("audio", unique) {
+            Ok(pipe) => pipe,
+            Err(error) => {
+                if let Some(dir) = &temp_dir {
+                    cleanup_temp(dir);
+                }
+                fail(format!("audio pipe {role}: {error}"));
+                return;
+            }
+        };
         raw_tracks.push(RawAudioTrack {
-            path,
+            path: PathBuf::from(pipe.path.clone()),
             sample_rate,
             channels,
             title: track_label.clone(),
         });
         rendered_roles.push((role.clone(), track_label.clone()));
-    }
-    if let Some(error) = render_error {
-        cleanup_temp(&temp_dir);
-        fail(error);
-        return;
+        let windows_for_feed = windows.clone();
+        let role_for_feed = role.clone();
+        jobs.push((
+            pipe,
+            Box::new(move |out| {
+                clipcap::render_pcm_blocks_windows(
+                    &blocks,
+                    &windows_for_feed,
+                    sample_rate,
+                    channels,
+                    &mut *out,
+                )
+                .map_err(|error| format!("render audio {role_for_feed}: {error}"))
+            }),
+        ));
     }
     let args = clipcap::clip_assemble_args(&input_path, &part_path, &label, &raw_tracks);
     engine_log(&format!(
-        "clip window {union_start_us}..{union_end_us} us ({} audio track(s), {gaps} restart gap(s) skipped); {}",
+        "clip window {union_start_us}..{union_end_us} us ({} audio track(s), {gaps} restart gap(s) skipped, below-normal-priority pipe-fed mux); {}",
         raw_tracks.len(),
         args.join(" ")
     ));
-    let output = cutgut::ffmpeg::command(&config.ffmpeg_path)
-        .args(&args)
-        .output();
-    cleanup_temp(&temp_dir);
-    match output {
-        Ok(out) if out.status.success() && part_path.is_file() => {
-            if let Err(error) = std::fs::rename(&part_path, &final_path) {
-                fail(format!("finalize clip: {error}"));
-                let _ = std::fs::remove_file(&part_path);
-                return;
-            }
-            let ended = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0);
-            let manifest = ClipManifest {
-                label: label.clone(),
-                source_kind: source_kind.to_string(),
-                monitor_idx: current_monitor,
-                width: 0,
-                height: 0,
-                fps: config.effective_fps(),
-                encoder: codec,
-                seconds,
-                started_unix: ended - seconds as i64,
-                ended_unix: ended,
-                tracks: rendered_roles
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (role, track_label))| ClipTrack {
-                        role: role.clone(),
-                        label: track_label.clone(),
-                        stream_index: index,
-                    })
-                    .collect(),
-            };
-            let manifest_path = final_path.with_extension("cutgut.json");
-            if let Ok(text) = serde_json::to_string_pretty(&manifest) {
-                let _ = std::fs::write(&manifest_path, text);
-            }
-            emit(serde_json::json!({
-                "event": "clip_ready",
-                "path": final_path.to_string_lossy(),
-                "seconds": seconds,
-            }));
-        }
-        Ok(out) => {
+    let outcome = run_mux(&config.ffmpeg_path, &args, jobs, stdin_job);
+    if let Some(dir) = &temp_dir {
+        cleanup_temp(dir);
+    }
+    let mux_ok = outcome.error.is_none()
+        && outcome.writer_error.is_none()
+        && outcome.status.is_some_and(|status| status.success())
+        && part_path.is_file();
+    if mux_ok {
+        if let Err(error) = std::fs::rename(&part_path, &final_path) {
+            fail(format!("finalize clip: {error}"));
             let _ = std::fs::remove_file(&part_path);
-            fail(format!(
-                "clip assembly failed: {}",
-                String::from_utf8_lossy(&out.stderr)
-                    .lines()
-                    .last()
-                    .unwrap_or_default()
-            ));
+            return;
         }
-        Err(error) => {
-            let _ = std::fs::remove_file(&part_path);
-            fail(format!("clip assembly: {error}"));
+        let ended = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let manifest = ClipManifest {
+            label: label.clone(),
+            source_kind: source_kind.to_string(),
+            monitor_idx: current_monitor,
+            width: 0,
+            height: 0,
+            fps: config.effective_fps(),
+            encoder: codec,
+            seconds,
+            started_unix: ended - seconds as i64,
+            ended_unix: ended,
+            tracks: rendered_roles
+                .iter()
+                .enumerate()
+                .map(|(index, (role, track_label))| ClipTrack {
+                    role: role.clone(),
+                    label: track_label.clone(),
+                    stream_index: index,
+                })
+                .collect(),
+        };
+        let manifest_path = final_path.with_extension("cutgut.json");
+        if let Ok(text) = serde_json::to_string_pretty(&manifest) {
+            let _ = std::fs::write(&manifest_path, text);
         }
+        emit(serde_json::json!({
+            "event": "clip_ready",
+            "path": final_path.to_string_lossy(),
+            "seconds": seconds,
+        }));
+    } else {
+        let _ = std::fs::remove_file(&part_path);
+        // Report every signal: a feeder error alone ("cancelled")
+        // hides why FFmpeg exited, and its stderr says why.
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(error) = outcome.error {
+            parts.push(error);
+        }
+        if let Some(last) = outcome.stderr_tail.lines().last() {
+            if !last.is_empty() {
+                parts.push(last.to_string());
+            }
+        }
+        if let Some(writer_error) = outcome.writer_error {
+            parts.push(writer_error);
+        }
+        let detail = parts.join(" | ");
+        fail(format!("clip assembly failed: {detail}"));
     }
 }
 
@@ -434,5 +993,42 @@ mod tests {
         // Single session: no final-bundle drop, and H.264 bundles
         // need no session header to be picked.
         assert_eq!(indices, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn av1_chunks_group_by_session_with_real_durations() {
+        // A long clip must collapse to one chunk per capture session
+        // (one header + fragments), not one file/pipe per bundle.
+        let t0 = 1_000_000_000i64;
+        let mut bundles = Vec::new();
+        for index in 0..3u64 {
+            bundles.push(bundle(
+                index,
+                0,
+                t0 + index as i64 * clipcap::SEGMENT_US,
+                true,
+            ));
+        }
+        for index in 3..5u64 {
+            bundles.push(bundle(
+                index,
+                3,
+                t0 + 60_000_000 + (index - 3) as i64 * clipcap::SEGMENT_US,
+                true,
+            ));
+        }
+        let chunks = group_av1_chunks(&bundles).expect("grouped");
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].bundles.len(), 3);
+        assert_eq!(chunks[0].first_index, 0);
+        assert_eq!(chunks[0].duration_secs, 1.5);
+        assert!(chunks[0].header.iter().all(|byte| *byte == 0));
+        assert_eq!(chunks[1].bundles.len(), 2);
+        assert_eq!(chunks[1].first_index, 3);
+        assert_eq!(chunks[1].duration_secs, 1.0);
+        assert!(chunks[1].header.iter().all(|byte| *byte == 3));
+        // A bundle whose session header never arrived cannot form a chunk.
+        let headerless = vec![bundle(0, 0, t0, false)];
+        assert!(group_av1_chunks(&headerless).is_err());
     }
 }

@@ -13,6 +13,16 @@ use crate::i18n;
 use crate::plan::{self, AudioPlan, AudioTrackMode, CropBox, Plan, VideoCodec};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// `BELOW_NORMAL_PRIORITY_CLASS`: the process runs only on scheduler
+/// slack, so a game/encoder always wins the CPU first.
+pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// Creation flags for a background helper that must never compete
+/// with the foreground app (clip assembly during gameplay): no
+/// window, below-normal priority.
+pub fn below_normal_creation_flags() -> u32 {
+    CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+}
 
 /// Upper bound for a metadata probe; anything slower is a stuck filesystem.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -26,6 +36,18 @@ pub fn command(program: &str) -> Command {
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// [`command`] at below-normal priority (see
+/// [`below_normal_creation_flags`]).
+pub fn below_normal_command(program: &str) -> Command {
+    let mut cmd = command(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(below_normal_creation_flags());
     }
     cmd
 }
@@ -2400,6 +2422,19 @@ mod tests {
             assert!(tail.chars().count() <= max);
             assert!(line.ends_with(tail));
         }
+    }
+
+    #[test]
+    fn below_normal_creation_flags_keep_no_window() {
+        let flags = below_normal_creation_flags();
+        assert_eq!(flags & CREATE_NO_WINDOW, CREATE_NO_WINDOW);
+        assert_eq!(
+            flags & BELOW_NORMAL_PRIORITY_CLASS,
+            BELOW_NORMAL_PRIORITY_CLASS
+        );
+        // And the helper really is buildable (flags are set through
+        // the std CommandExt path on Windows).
+        let _ = below_normal_command("ffmpeg");
     }
 
     #[test]

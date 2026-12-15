@@ -534,6 +534,40 @@ pub fn init_name_for_index(inits: &[(u64, String)], index: u64) -> String {
         .to_string()
 }
 
+/// HLS playlist over session-length chunks instead of half-second
+/// segments: each entry is `(first_index, uri, duration_secs)` for one
+/// continuous fMP4 run (header written once, fragments appended).
+/// Long clips then need a handful of playlist entries — and a handful
+/// of feeders/temp files — instead of one entry (and file) per bundle.
+/// `#EXT-X-TARGETDURATION` covers the longest chunk, as HLS requires.
+pub fn hls_playlist_chunk_text(chunks: &[(u64, String, f64)], inits: &[(u64, String)]) -> String {
+    let init_for = |index: u64| init_name_for_index(inits, index);
+    let first_index = chunks.first().map(|(index, _, _)| *index).unwrap_or(0);
+    let target = chunks
+        .iter()
+        .map(|(_, _, duration)| duration.ceil() as u64)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let mut text = format!(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:{first_index}\n"
+    );
+    let mut current: Option<String> = None;
+    for (index, uri, duration) in chunks {
+        let init = init_for(*index);
+        if current.as_deref() != Some(init.as_str()) {
+            if current.is_some() {
+                text.push_str("#EXT-X-DISCONTINUITY\n");
+            }
+            text.push_str(&format!("#EXT-X-MAP:URI=\"{init}\"\n"));
+            current = Some(init);
+        }
+        text.push_str(&format!("#EXTINF:{duration:.6},\n{uri}\n"));
+    }
+    text.push_str("#EXT-X-ENDLIST\n");
+    text
+}
+
 pub fn hls_playlist_text(segments: &[(u64, String)], inits: &[(u64, String)]) -> String {
     let init_for = |index: u64| init_name_for_index(inits, index);
     let first_index = segments.first().map(|(index, _)| *index).unwrap_or(0);
@@ -1209,6 +1243,30 @@ mod tests {
             text.contains("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init-50.mp4\""),
             "{text}"
         );
+        assert!(text.ends_with("#EXT-X-ENDLIST\n"), "{text}");
+    }
+
+    #[test]
+    fn hls_chunk_playlist_covers_longest_chunk() {
+        // Two session chunks (180 s + 2.5 s): the target duration must
+        // cover the long chunk, each chunk carries its real duration,
+        // and the init switch emits MAP + DISCONTINUITY exactly once.
+        let text = hls_playlist_chunk_text(
+            &[
+                (0, "chunk-0.pipe".to_string(), 180.0),
+                (360, "chunk-1.pipe".to_string(), 2.5),
+            ],
+            &[
+                (0, "init-0.pipe".to_string()),
+                (360, "init-1.pipe".to_string()),
+            ],
+        );
+        assert!(text.contains("#EXT-X-TARGETDURATION:180"), "{text}");
+        assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:0"), "{text}");
+        assert!(text.contains("#EXTINF:180.000000,\nchunk-0.pipe"), "{text}");
+        assert!(text.contains("#EXTINF:2.500000,\nchunk-1.pipe"), "{text}");
+        assert_eq!(text.matches("#EXT-X-MAP:").count(), 2, "{text}");
+        assert_eq!(text.matches("#EXT-X-DISCONTINUITY").count(), 1, "{text}");
         assert!(text.ends_with("#EXT-X-ENDLIST\n"), "{text}");
     }
 
