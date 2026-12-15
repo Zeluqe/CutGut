@@ -18,6 +18,7 @@ use crate::widgets::{self, BtnKind};
 /// Pinned FFmpeg build (see `FFMPEG_SHA256`): the versioned essentials
 /// archive from the GyanD/codexffmpeg mirror, instead of the rolling
 /// `ffmpeg-release-essentials.zip` on gyan.dev.
+#[allow(dead_code)] // pinned version; tests assert URL embeds it
 const FFMPEG_VERSION: &str = "9.1";
 const URL: &str =
     "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip";
@@ -213,9 +214,7 @@ impl FfmpegSetup {
                 Err(None) => {}
             }
         }
-        if later {
-            self.state = State::Hidden;
-        } else if !downloading && modal.should_close() {
+        if later || (!downloading && modal.should_close()) {
             self.state = State::Hidden;
         }
         false

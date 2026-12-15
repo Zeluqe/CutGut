@@ -40,12 +40,6 @@ pub fn cache_path(name: &str) -> PathBuf {
     cache_dir().join(format!("{}.png", slug(name)))
 }
 
-/// The cached PNG for `name`, when one has been extracted already.
-pub fn cached_path(name: &str) -> Option<PathBuf> {
-    let path = cache_path(name);
-    path.is_file().then_some(path)
-}
-
 /// Extracts `exe`'s icon into the cache (once per name) and returns
 /// whether a PNG is available afterwards. Cheap when already cached:
 /// a single `is_file` check, which is what makes it safe to call from
@@ -56,7 +50,7 @@ pub fn ensure_cached(name: &str, exe: &Path) -> bool {
         return true;
     }
     static FAILED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    let failed = FAILED.get_or_init(|| Mutex::default());
+    let failed = FAILED.get_or_init(Mutex::default);
     let key = slug(name);
     if failed.lock().is_ok_and(|set| set.contains(&key)) {
         return false;
@@ -200,7 +194,7 @@ mod platform {
             // with colour bits is a legacy icon without an alpha
             // channel, so treat its colour as opaque.
             let mut rgba = Vec::with_capacity(bgra.len());
-            for px in bgra.chunks_exact(4) {
+            for px in bgra.as_chunks::<4>().0 {
                 let (b, g, r, a) = (px[0], px[1], px[2], px[3]);
                 let a = if a == 0 && (r | g | b) != 0 { 255 } else { a };
                 rgba.extend_from_slice(&[r, g, b, a]);

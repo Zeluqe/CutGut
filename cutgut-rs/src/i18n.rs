@@ -115,13 +115,7 @@ fn lookup(pl: bool, key: &str) -> &'static str {
                 "Cannot replace the output file"
             }
         }
-        "err_ffprobe" => {
-            if pl {
-                "ffprobe:"
-            } else {
-                "ffprobe:"
-            }
-        }
+        "err_ffprobe" => "ffprobe:",
         "err_probe_failed" => {
             if pl {
                 "Nie można odczytać informacji o pliku"

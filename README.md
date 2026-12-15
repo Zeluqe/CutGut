@@ -174,7 +174,7 @@ behind the 4% safety margin, is in
 
 ## Credits
 
-Fonts are Geist, Manrope, Instrument Serif and Redaction, all under the SIL Open Font License.
+Fonts are Geist and Geist Mono, both under the SIL Open Font License.
 Game icons are display-sized copies of official artwork; sources and owners are listed in
 [cutgut-gui/assets/games/SOURCES.md](cutgut-gui/assets/games/SOURCES.md). Encoding is done by
 [FFmpeg](https://ffmpeg.org/).

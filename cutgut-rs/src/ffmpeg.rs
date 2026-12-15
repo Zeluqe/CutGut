@@ -53,7 +53,7 @@ pub fn system32_command(program: &str) -> Command {
 pub fn curl_command() -> Command {
     #[cfg(windows)]
     {
-        return system32_command("curl.exe");
+        system32_command("curl.exe")
     }
     #[cfg(not(windows))]
     {
@@ -2008,7 +2008,7 @@ pub fn encode_video_with_game_mode(
                         &format!("{target_mb:.2}"),
                         &format!("{:.2}", hard_limit_bytes as f64 / 1_000_000.0),
                         &max_attempts.to_string(),
-                        &actual_codec.upper(),
+                        actual_codec.upper(),
                         i18n::t("err_encode_too_large"),
                     ],
                 ));

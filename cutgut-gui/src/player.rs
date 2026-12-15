@@ -370,7 +370,7 @@ impl Player {
         let want_audio = info.has_audio()
             && effective_tracks
                 .as_ref()
-                .map_or(true, |list| !list.is_empty());
+                .is_none_or(|list| !list.is_empty());
         let job_tracks = effective_tracks.clone();
         let audio_stop = Arc::new(AtomicBool::new(false));
         let audio_thread = want_audio.then(|| {

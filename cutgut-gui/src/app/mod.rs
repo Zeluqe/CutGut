@@ -62,7 +62,7 @@ const FORMATS: [&str; 5] = ["mp4", "mkv", "m4a", "opus", "mp3"];
 pub(crate) fn qa_env(name: &str) -> Option<String> {
     #[cfg(any(debug_assertions, feature = "qa"))]
     {
-        return std::env::var(name).ok();
+        std::env::var(name).ok()
     }
     #[cfg(not(any(debug_assertions, feature = "qa")))]
     {
@@ -73,15 +73,25 @@ pub(crate) fn qa_env(name: &str) -> Option<String> {
 
 // Update dialog metrics. Everything vertical lives here, so nudging the
 // spacing does not mean hunting through the layout code below.
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_TOP_GAP: f32 = 16.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_STAT_ROW: f32 = 17.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_HEADING_DROP: f32 = 10.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_NOTES_MAX: f32 = 300.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_FOOTER_GAP: f32 = 7.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_BUTTON_GAP: f32 = 6.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_CHECK_ROW: f32 = 13.0;
 /// Height of the frameless title bar; every control fills it edge to edge.
 const TOP_BAR_HEIGHT: f32 = 40.0;
+
+/// Pending still-snapshot render: loads a path, answers with its image.
+type SnapshotReceiver = Receiver<Result<(PathBuf, Option<egui::ColorImage>), String>>;
 
 struct VideoState {
     path: String,
@@ -126,7 +136,7 @@ pub struct CutGutApp {
     pending_video: Option<Receiver<(String, Result<VideoInfo, String>)>>,
     /// Position (seconds) a pending video should open on, from the gallery preview.
     pending_start: f64,
-    snapshot: Option<Receiver<Result<(PathBuf, Option<egui::ColorImage>), String>>>,
+    snapshot: Option<SnapshotReceiver>,
     ctx: egui::Context,
     player: Player,
     volume: Volume,
@@ -204,8 +214,10 @@ pub struct CutGutApp {
     keyboard: KeyboardEditor,
     update_install_error: Option<String>,
     /// Generated paper grain for the painted ribbon across the update dialog.
+    #[allow(dead_code)] // dormant update dialog textures
     ribbon_paper: Option<TextureHandle>,
     /// GitHub mark next to the newest version, decoded on first use.
+    #[allow(dead_code)] // dormant update dialog textures
     github_mark: Option<TextureHandle>,
     /// Storage section shows a pie chart instead of the bar.
     storage_pie: bool,

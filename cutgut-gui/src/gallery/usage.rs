@@ -150,7 +150,7 @@ impl Gallery {
                 game: None,
             });
         }
-        usage.sort_by(|a, b| b.size.cmp(&a.size));
+        usage.sort_by_key(|a| std::cmp::Reverse(a.size));
         usage
     }
 

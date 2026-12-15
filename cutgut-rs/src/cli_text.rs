@@ -203,13 +203,7 @@ pub fn t(key: &str) -> &'static str {
                 "Output file (Enter = next to the source)"
             }
         }
-        "prompt_format" => {
-            if pl {
-                "Format (m4a/opus/mp3)"
-            } else {
-                "Format (m4a/opus/mp3)"
-            }
-        }
+        "prompt_format" => "Format (m4a/opus/mp3)",
         "prompt_what" => {
             if pl {
                 "Co wygenerować? (t = miniatura, f = filmstrip)"
@@ -357,20 +351,8 @@ pub fn t(key: &str) -> &'static str {
                 "Codec"
             }
         }
-        "label_audio" => {
-            if pl {
-                "Audio"
-            } else {
-                "Audio"
-            }
-        }
-        "label_bitrate" => {
-            if pl {
-                "Bitrate"
-            } else {
-                "Bitrate"
-            }
-        }
+        "label_audio" => "Audio",
+        "label_bitrate" => "Bitrate",
         "none" => {
             if pl {
                 "brak"
@@ -427,20 +409,8 @@ pub fn t(key: &str) -> &'static str {
                 "Video"
             }
         }
-        "label_remux" => {
-            if pl {
-                "Remux"
-            } else {
-                "Remux"
-            }
-        }
-        "label_hdr" => {
-            if pl {
-                "HDR"
-            } else {
-                "HDR"
-            }
-        }
+        "label_remux" => "Remux",
+        "label_hdr" => "HDR",
         "hdr_tonemapped" => {
             if pl {
                 "tak (mapowanie na SDR / bt709)"
@@ -476,13 +446,7 @@ pub fn t(key: &str) -> &'static str {
                 "Quality"
             }
         }
-        "label_tip" => {
-            if pl {
-                "Tip"
-            } else {
-                "Tip"
-            }
-        }
+        "label_tip" => "Tip",
         "yes" => {
             if pl {
                 "tak"
@@ -511,13 +475,7 @@ pub fn t(key: &str) -> &'static str {
                 "Output"
             }
         }
-        "label_limit" => {
-            if pl {
-                "Limit"
-            } else {
-                "Limit"
-            }
-        }
+        "label_limit" => "Limit",
         "done" => {
             if pl {
                 "Gotowe"
@@ -532,13 +490,7 @@ pub fn t(key: &str) -> &'static str {
                 "Thumbnail"
             }
         }
-        "filmstrip" => {
-            if pl {
-                "Filmstrip"
-            } else {
-                "Filmstrip"
-            }
-        }
+        "filmstrip" => "Filmstrip",
         "folder_missing" => {
             if pl {
                 "Folder nie istnieje"

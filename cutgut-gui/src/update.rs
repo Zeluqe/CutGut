@@ -40,6 +40,7 @@ pub struct Release {
     pub asset_size: Option<u64>,
     /// Size of the unpacked `CutGut.exe`, so the dialog can show how much the
     /// installed app grows compared with the running build.
+    #[allow(dead_code)] // dormant update dialog
     pub app_size: Option<u64>,
     /// Pre-release build, offered only on the beta channel.
     pub prerelease: bool,
@@ -423,6 +424,7 @@ fn pick_asset(assets: &[Asset]) -> Option<&Asset> {
 
 /// Size of the running executable, so the dialog can show how much the
 /// installed app grows compared with this build.
+#[allow(dead_code)] // dormant update dialog UI
 pub fn installed_size() -> Option<u64> {
     std::env::current_exe()
         .ok()?
@@ -752,6 +754,7 @@ fn replace_exe(exe: &Path, downloaded: &Path) -> Result<(), String> {
 /// A deliberately small Markdown renderer for release notes: headings, bullet
 /// lists, **bold** and `inline code`. It is enough for the GitHub release body
 /// and avoids pulling a full Markdown/HTML stack into the binary.
+#[allow(dead_code)] // dormant update dialog UI
 pub fn release_notes_ui(ui: &mut egui::Ui, notes: &str) {
     let palette = Palette::get(ui);
     let mut lines = notes.lines().peekable();
@@ -837,6 +840,7 @@ fn bullet(line: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+#[allow(dead_code)] // dormant update dialog UI
 fn inline_job(text: &str, size: f32, palette: &Palette) -> LayoutJob {
     let normal = TextFormat {
         font_id: FontId::proportional(size),

@@ -521,7 +521,7 @@ fn apply_gain(samples: &mut [u8], gain: f32) {
     if (gain - 1.0).abs() < f32::EPSILON {
         return;
     }
-    for sample in samples.chunks_exact_mut(BYTES_PER_SAMPLE) {
+    for sample in samples.as_chunks_mut::<BYTES_PER_SAMPLE>().0 {
         let value = i16::from_le_bytes([sample[0], sample[1]]) as f32 * gain;
         let value = value.clamp(i16::MIN as f32, i16::MAX as f32) as i16;
         sample.copy_from_slice(&value.to_le_bytes());

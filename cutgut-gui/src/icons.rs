@@ -663,7 +663,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             for radius in [0.16_f32, 0.26] {
                 let wave: Vec<Pos2> = (0..=10)
                     .map(|step| {
-                        let angle = (-0.95 + 1.9 * step as f32 / 10.0) as f32;
+                        let angle = -0.95 + 1.9 * step as f32 / 10.0;
                         p(0.47 + radius * angle.cos(), 0.5 + radius * angle.sin())
                     })
                     .collect();

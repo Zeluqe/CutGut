@@ -239,18 +239,20 @@ impl Gallery {
         } else if self.autoscroll.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
+        // Drag scrolling stays off (`drag: false`): egui's native
+        // drag-to-scroll only engages on the empty background (cards win
+        // the drag over thumbnails), which made panning feel different
+        // there; our own pan + glide below behaves the same everywhere.
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("gallery_grid_scroll")
             .scroll_source(if scroll_locked {
                 egui::scroll_area::ScrollSource::NONE
             } else {
-                egui::scroll_area::ScrollSource::ALL
+                egui::scroll_area::ScrollSource {
+                    drag: false,
+                    ..egui::scroll_area::ScrollSource::ALL
+                }
             })
-            // egui's native drag-to-scroll only engages on the empty
-            // background (cards win the drag over thumbnails), which made
-            // panning feel different there; our own pan + glide below
-            // behaves the same everywhere.
-            .drag_to_scroll(false)
             .auto_shrink([false, false]);
         if self.reset_scroll {
             scroll = scroll.vertical_scroll_offset(0.0);
@@ -565,7 +567,7 @@ impl Gallery {
                                     row_ui.painter().rect_stroke(
                                         card_rect.expand(1.5),
                                         egui::CornerRadius::same(6),
-                                        Stroke::new(2.0, palette.accent),
+                                        Stroke::new(2.0_f32, palette.accent),
                                         egui::StrokeKind::Inside,
                                     );
                                 }

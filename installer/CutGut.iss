@@ -51,7 +51,7 @@ pl.CreateDesktopIcon=Utwórz skrót na &pulpicie
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
-Source: "..\cutgut-gui\target\release\cutgut-gui.exe"; DestDir: "{app}"; DestName: "CutGut.exe"; Flags: ignoreversion
+Source: "..\target\release\cutgut-gui.exe"; DestDir: "{app}"; DestName: "CutGut.exe"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\CutGut"; Filename: "{app}\{#MyAppExeName}"

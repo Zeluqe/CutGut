@@ -1431,7 +1431,9 @@ mod tests {
         let mut out = Vec::new();
         render_pcm_track(&picked, 1_000_000, 500, 1000, 1, &mut out).unwrap();
         let samples: Vec<i16> = out
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         assert_eq!(samples.len(), 500);
@@ -1513,7 +1515,9 @@ mod tests {
         let mut out = Vec::new();
         render_pcm_track_windows(&chunks, &windows, 10, 1, &mut out).unwrap();
         let samples: Vec<i16> = out
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         assert_eq!(samples.len(), 40);

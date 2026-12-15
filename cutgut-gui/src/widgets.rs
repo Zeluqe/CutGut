@@ -1639,13 +1639,16 @@ pub fn tab(
     finish(ui, response, rect, 0)
 }
 
+/// Optional icon painter callback for tab-like widgets.
+type PaintFn<'a> = &'a dyn Fn(&egui::Painter, Rect);
+
 pub fn filter_tab(
     ui: &mut Ui,
     label: &str,
     count: usize,
     digits: usize,
     selected: bool,
-    paint_icon: Option<&dyn Fn(&egui::Painter, Rect)>,
+    paint_icon: Option<PaintFn<'_>>,
 ) -> Response {
     filter_tab_impl(
         ui,
@@ -1668,7 +1671,7 @@ pub fn filter_tab_drag(
     count: usize,
     digits: usize,
     selected: bool,
-    paint_icon: Option<&dyn Fn(&egui::Painter, Rect)>,
+    paint_icon: Option<PaintFn<'_>>,
     hidden: bool,
 ) -> Response {
     filter_tab_impl(
@@ -1692,7 +1695,7 @@ pub fn paint_filter_tab(
     count: usize,
     digits: usize,
     selected: bool,
-    paint_icon: Option<&dyn Fn(&egui::Painter, Rect)>,
+    paint_icon: Option<PaintFn<'_>>,
 ) {
     let palette = Palette::get(ui);
     let color = if selected {
@@ -1725,7 +1728,7 @@ fn filter_tab_impl(
     count: usize,
     digits: usize,
     selected: bool,
-    paint_icon: Option<&dyn Fn(&egui::Painter, Rect)>,
+    paint_icon: Option<PaintFn<'_>>,
     sense: Sense,
     hidden: bool,
 ) -> Response {
@@ -1822,7 +1825,7 @@ fn paint_filter_tab_body(
     selected_amount: f32,
     hover: f32,
     color: Color32,
-    paint_icon: Option<&dyn Fn(&egui::Painter, Rect)>,
+    paint_icon: Option<PaintFn<'_>>,
 ) {
     let bg = icons::lerp_color(
         icons::lerp_color(palette.canvas, palette.raised, hover),

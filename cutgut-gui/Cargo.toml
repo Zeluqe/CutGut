@@ -50,7 +50,3 @@ windows = { version = "=0.62.2", features = [
 [build-dependencies]
 embed-resource = "3.0.12"
 
-[profile.release]
-opt-level = 2
-lto = "thin"
-strip = true
