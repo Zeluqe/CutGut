@@ -195,8 +195,16 @@ testing).
   pruning bundles older than the clip length (+5 s grace) as new ones
   arrive; WASAPI tracks keep matching one-second PCM blocks the same
   way. Recording therefore performs zero disk writes (0 B/s in Resource
-  Monitor); the `recorder-ring` dir under `%APPDATA%\CutGut` only holds
-  the transient scratch dir assembly materialises for the final mux.
+  Monitor). Clip assembly keeps it that way too: the final mux runs as
+  a below-normal-priority FFmpeg (very-low I/O priority) fed directly
+  from RAM — H.264 and single-session AV1/HEVC stream through named
+  pipes/stdin as one continuous buffer, each audio track renders its
+  PCM blocks straight into its pipe, and video is always `-c:v copy`.
+  Only a multi-session AV1/HEVC splice materialises anything (one
+  chunk file per session plus a playlist in a transient `assemble-*`
+  scratch dir under `%APPDATA%\CutGut`, removed right after the mux),
+  because the HLS demuxer resolves playlist URIs against the playlist
+  directory and never reaches a pipe path.
   The whole buffer is dropped on shutdown or a codec-family switch.
   With **Record only in games** on, the capture session does not even
   start while the bare desktop is focused — housekeeping launches it
@@ -270,5 +278,7 @@ Three layers prevent that:
   `{"cmd":"clip"}` on stdin, verify `clip_ready` and the resulting file with
   `ffprobe` (video stream, one AAC track per audio source, titles intact).
   While recording, the ring dir must stay empty and Resource Monitor
-  must show 0 B/s disk writes for the recorder; the `assemble-*` scratch
-  dir appears only during the clip mux and is removed right after.
+  must show 0 B/s disk writes for the recorder; during the clip mux the
+  assembly FFmpeg must sit at below-normal priority (16384) while the
+  capture FFmpeg stays at normal (32), and an `assemble-*` scratch dir
+  appears only for a multi-session AV1/HEVC splice.

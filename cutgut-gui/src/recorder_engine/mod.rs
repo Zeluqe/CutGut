@@ -181,7 +181,34 @@ unsafe extern "system" {
         initial: i32,
         name: *const u16,
     ) -> *mut c_void;
+    fn ResetEvent(handle: *mut c_void) -> i32;
     fn SetEvent(handle: *mut c_void) -> i32;
+    fn CreateNamedPipeW(
+        name: *const u16,
+        open_mode: u32,
+        pipe_mode: u32,
+        max_instances: u32,
+        out_buffer_size: u32,
+        in_buffer_size: u32,
+        default_timeout: u32,
+        security_attrs: *const c_void,
+    ) -> *mut c_void;
+    fn ConnectNamedPipe(handle: *mut c_void, overlapped: *mut c_void) -> i32;
+    fn DisconnectNamedPipe(handle: *mut c_void) -> i32;
+    fn WriteFile(
+        handle: *mut c_void,
+        buffer: *const c_void,
+        len: u32,
+        written: *mut u32,
+        overlapped: *mut c_void,
+    ) -> i32;
+    fn GetOverlappedResult(
+        handle: *mut c_void,
+        overlapped: *const c_void,
+        transferred: *mut u32,
+        wait: i32,
+    ) -> i32;
+    fn CancelIoEx(handle: *mut c_void, overlapped: *const c_void) -> i32;
     fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
     fn WaitForMultipleObjects(
         count: u32,
@@ -226,6 +253,12 @@ unsafe extern "system" {
         info: *mut c_void,
         len: u32,
         returned: *mut u32,
+    ) -> i32;
+    fn NtSetInformationProcess(
+        handle: *mut c_void,
+        class: u32,
+        info: *const c_void,
+        len: u32,
     ) -> i32;
 }
 
