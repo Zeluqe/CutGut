@@ -707,13 +707,14 @@ impl CutGutApp {
     /// signal sent while the window is hidden to the tray or a game
     /// has focus — this code never raises/focuses the window for it.
     pub(super) fn poll_clip_storage_limit(&mut self, ctx: &egui::Context) {
-        let (limit_gb, action, clips_dir) = (
+        let (limit_gb, action, enabled, clips_dir) = (
             self.settings.recorder.clip_storage_limit_gb,
             self.settings.recorder.clip_storage_limit_action,
+            self.settings.recorder.clip_storage_limit_active(),
             self.settings.recorder.clips_dir.clone(),
         );
         self.gallery
-            .set_clip_storage_limit(limit_gb, action, &clips_dir);
+            .set_clip_storage_limit(limit_gb, action, enabled, &clips_dir);
         let protected = self.video.as_ref().map(|video| PathBuf::from(&video.path));
         self.gallery
             .poll_storage_limit(ctx, self.lang, protected.as_deref());

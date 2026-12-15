@@ -321,7 +321,7 @@ pub fn settings_style(style: &egui::Style, accent: Accent) -> egui::Style {
     let mut style = style.clone();
     let palette = Palette::with_glass(style.visuals.dark_mode, false, accent);
     configure_visuals(&mut style, palette, 4);
-    style.visuals.menu_corner_radius = CornerRadius::same(4);
+    style.visuals.menu_corner_radius = CornerRadius::same(8);
     style.spacing.interact_size.y = 24.0;
     // The settings page is drawn on glass: no control wears a border and every
     // control surface is a translucent wash over whatever sits behind it.
@@ -373,14 +373,19 @@ fn configure_visuals(style: &mut egui::Style, palette: Palette, control_radius: 
     visuals.error_fg_color = palette.danger;
     visuals.selection.bg_fill = palette.accent_tint;
     visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
-    visuals.window_corner_radius = CornerRadius::same(6);
-    visuals.menu_corner_radius = CornerRadius::same(6);
-    visuals.window_stroke = Stroke::new(1.0_f32, palette.line);
+    visuals.window_corner_radius = CornerRadius::same(8);
+    visuals.menu_corner_radius = CornerRadius::same(8);
+    visuals.window_stroke = Stroke::NONE;
     visuals.window_shadow = shadow(palette);
     visuals.popup_shadow = shadow(palette);
     if palette.glass {
         // A deeper tint keeps text legible when a menu overlaps other controls.
         visuals.window_fill = Palette::new(dark).panel.gamma_multiply(0.86);
+    }
+    if dark {
+        // Tooltips and popup menus share the preview capsule's dark
+        // glass fill, borderless like the capsule and the cards.
+        visuals.window_fill = Color32::from_rgba_unmultiplied(18, 20, 26, 175);
     }
 
     for widget in [
@@ -424,7 +429,7 @@ pub fn opaque_window_fill(style: &egui::Style) -> Color32 {
 }
 
 pub fn dialog(style: &egui::Style) -> Frame {
-    Frame::window(style).inner_margin(5).corner_radius(6)
+    Frame::window(style).inner_margin(5).corner_radius(8)
 }
 
 /// Settings glass: the dialog is a translucent sheet over the blurred gallery,

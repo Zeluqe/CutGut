@@ -342,6 +342,7 @@ impl CutGutApp {
         gallery.set_clip_storage_limit(
             settings.recorder.clip_storage_limit_gb,
             settings.recorder.clip_storage_limit_action,
+            settings.recorder.clip_storage_limit_active(),
             &settings.recorder.clips_dir,
         );
         let mut volume = Volume::default();

@@ -318,16 +318,19 @@ impl Gallery {
         &mut self,
         limit_gb: u32,
         action: ClipStorageLimitAction,
+        enabled: bool,
         clips_dir: &str,
     ) {
         if self.storage_limit_gb == limit_gb
             && self.storage_limit_action == action
+            && self.storage_limit_enabled == enabled
             && self.storage_clips_dir == clips_dir
         {
             return;
         }
         self.storage_limit_gb = limit_gb;
         self.storage_limit_action = action;
+        self.storage_limit_enabled = enabled;
         self.storage_clips_dir = clips_dir.to_owned();
         self.storage_snapshot.clear();
         self.storage_snapshot_used = 0;
@@ -484,7 +487,9 @@ impl Gallery {
         lang: Lang,
         protected_path: Option<&Path>,
     ) {
-        if self.storage_limit_gb == 0 {
+        if !self.storage_limit_enabled || self.storage_limit_gb == 0 {
+            // Switched off (or no budget): no alert, no cleanup, and
+            // a raised alert flag drops at once.
             self.storage_alert_pending = false;
             self.storage_notify_pending = false;
             self.storage_silenced_at = None;

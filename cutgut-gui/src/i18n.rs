@@ -3287,6 +3287,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Clips folder: {used} of the {limit} GB limit"
             }
         }
+        "clip_storage_limit_budget" => {
+            if pl {
+                "Budżet miejsca"
+            } else {
+                "Storage budget"
+            }
+        }
+        "clip_storage_limit_usage_unlimited" => {
+            if pl {
+                "Folder klipów: {used} GB · bez limitu"
+            } else {
+                "Clips folder: {used} GB · no limit"
+            }
+        }
         "storage_limit_title" => {
             if pl {
                 "Przekroczono limit miejsca na klipy"

@@ -438,6 +438,14 @@ pub struct Gallery {
     /// Starts at the plain transport's reserve and converges within
     /// a frame.
     preview_reserve_below: f32,
+    /// Measured header-row height of the preview (title + buttons),
+    /// fed back into the next frame's media fit so the header can stick
+    /// directly above the picture.
+    preview_header_h: f32,
+    /// Bottom edge of the app's top bar in screen coordinates, recorded
+    /// by `top_bar` every frame so the preview area can start exactly
+    /// below it instead of covering it.
+    top_bar_bottom: f32,
     /// Media position (seconds) of the frame that is/should be on screen.
     position: f64,
     duration: f64,
@@ -500,6 +508,10 @@ pub struct Gallery {
     /// settings window apply without a restart.
     storage_limit_gb: u32,
     storage_limit_action: ClipStorageLimitAction,
+    /// The on/off switch behind the limit; while off the alert and
+    /// the automatic cleanup stay completely inert, whatever the
+    /// remembered budget is.
+    storage_limit_enabled: bool,
     storage_clips_dir: String,
     /// Last on-disk snapshot of the clips folder (video files only, with
     /// real sizes/mtimes from `media::scan_gallery`), taken independently
@@ -786,7 +798,9 @@ impl Gallery {
             zoom: None,
             card_rects: HashMap::new(),
             picture_rect: None,
-            preview_reserve_below: 104.0,
+            preview_reserve_below: 78.0,
+            preview_header_h: 48.0,
+            top_bar_bottom: 0.0,
             position: 0.0,
             duration: 0.0,
             seeking: false,
@@ -815,6 +829,7 @@ impl Gallery {
             volume_change: None,
             storage_limit_gb: 0,
             storage_limit_action: ClipStorageLimitAction::default(),
+            storage_limit_enabled: true,
             storage_clips_dir: String::new(),
             storage_snapshot: Vec::new(),
             storage_snapshot_used: 0,
@@ -1202,6 +1217,27 @@ impl Gallery {
         self.close_modal();
     }
 
+    /// Smoothly puts the preview away (fly-back into its card) from
+    /// outside the gallery — e.g. clicking the Gallery tab while a
+    /// preview is open. No-op when nothing is open or the fly-back is
+    /// already playing.
+    /// Records the top bar's bottom edge for this frame (see the
+    /// `top_bar_bottom` field); called from `top_bar` before the
+    /// gallery — and with it any open preview — is drawn.
+    pub(crate) fn set_top_bar_bottom(&mut self, bottom: f32) {
+        self.top_bar_bottom = bottom;
+    }
+
+    pub(crate) fn begin_close_preview(&mut self) {
+        let closing = self
+            .zoom
+            .as_ref()
+            .is_some_and(|zoom| zoom.closing.is_some());
+        if self.selected.is_some() && !closing {
+            self.begin_close();
+        }
+    }
+
     /// Draws the morphing thumbnail above the panel while it travels.
     fn paint_zoom(&mut self, ctx: &egui::Context, fullscreen: bool) {
         if fullscreen {
@@ -1215,8 +1251,19 @@ impl Gallery {
         };
         let target = self.picture_rect.unwrap_or(zoom.to);
         let now = ctx.input(|input| input.time);
+        // While closing, re-resolve the destination every frame from the
+        // grid's live card rects: the tile may only have scrolled into
+        // view after navigation, or the window may have been resized
+        // mid-animation. The captured `zoom.to` is only the fallback
+        // until the tile is on screen.
+        let closing_target = self
+            .selected
+            .as_ref()
+            .and_then(|clip| self.card_rects.get(&clip.path))
+            .copied()
+            .unwrap_or(zoom.to);
         let (started, from, to, fading_out) = match zoom.closing {
-            Some(at) => (at, target, zoom.to, false),
+            Some(at) => (at, target, closing_target, false),
             None => (zoom.opened_at, zoom.from, target, true),
         };
         let duration = if fading_out {
@@ -2031,6 +2078,20 @@ impl Gallery {
         self.start_playback(from);
         // Resumed: brief (>) feedback.
         self.flash = Some((false, Instant::now()));
+    }
+
+    /// Points the grid's keyboard focus at `path` and arms the one-shot
+    /// highlight scroll (the grid locates the tile's content Y from its
+    /// section/row layout over the next frames and jumps there), so the
+    /// tile is on screen even when it sits many screens away. Used when
+    /// the preview navigates to a neighbour: the grid behind the
+    /// preview must follow, or the closing fly-back has no tile to
+    /// land on.
+    fn focus_and_scroll_to(&mut self, path: &Path) {
+        self.focused_clip = Some(path.to_owned());
+        self.highlight = Some(path.to_owned());
+        self.highlight_y = None;
+        self.highlight_scroll = true;
     }
 
     fn neighbors(&self, path: &Path, lang: Lang) -> (Option<Clip>, Option<Clip>) {

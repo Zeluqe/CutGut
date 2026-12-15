@@ -332,8 +332,24 @@ pub fn playback_speed(ui: &mut Ui, speed: &mut PlaybackRate, lang: Lang) -> bool
         palette.text,
         Stroke::NONE,
     ));
+    // Compact popup fitted to the widest rate label ("0.25x") plus the
+    // check mark and compact padding, instead of the pill's full width.
+    let row_width = PlaybackRate::OPTIONS
+        .iter()
+        .map(|rate| {
+            ui.painter()
+                .layout_no_wrap(
+                    rate.label().to_string(),
+                    FontId::proportional(13.0),
+                    palette.text,
+                )
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max)
+        + 26.0;
     egui::Popup::menu(&response)
-        .width(WIDTH)
+        .width(row_width + 8.0)
         .gap(3.0)
         .frame(
             egui::Frame::popup(ui.style())
@@ -343,10 +359,10 @@ pub fn playback_speed(ui: &mut Ui, speed: &mut PlaybackRate, lang: Lang) -> bool
                 .stroke(Stroke::NONE),
         )
         .show(|ui| {
-            ui.set_width(WIDTH - 8.0);
+            ui.set_width(row_width);
             animate_menu(ui);
             for rate in PlaybackRate::OPTIONS {
-                if choice(ui, rate.label(), *speed == rate).clicked() {
+                if choice_sized(ui, rate.label(), *speed == rate, row_width).clicked() {
                     *speed = rate;
                     ui.close();
                 }
@@ -1967,15 +1983,26 @@ pub fn trim_point(ui: &mut Ui, icon: Icon, label: &str, time: &str, hint: &str) 
 }
 
 pub fn choice(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    choice_sized(ui, label, selected, 0.0)
+}
+
+/// Like [`choice`], but with a positive `min_width` the row is exactly
+/// that wide (never narrower than the label plus its padding and check
+/// mark) instead of filling the available width. For short, fixed
+/// vocabularies - the playback rates - where a full-width row leaves a
+/// large empty gap between the label and the check mark.
+pub fn choice_sized(ui: &mut Ui, label: &str, selected: bool, min_width: f32) -> Response {
     let palette = Palette::get(ui);
     let font = FontId::proportional(13.0);
     let galley = ui
         .painter()
         .layout_no_wrap(label.to_owned(), font, palette.text);
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(ui.available_width().max(galley.size().x + 42.0), 29.0),
-        Sense::click(),
-    );
+    let width = if min_width > 0.0 {
+        min_width.max(galley.size().x + 26.0)
+    } else {
+        ui.available_width().max(galley.size().x + 42.0)
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 29.0), Sense::click());
     response.widget_info(|| {
         WidgetInfo::selected(
             WidgetType::SelectableLabel,
@@ -2652,6 +2679,15 @@ impl Volume {
         }
     }
 
+    /// Toggles between silence and the last audible volume.
+    pub fn toggle_mute(&mut self) {
+        self.percent = if self.percent == 0.0 {
+            self.last_audible
+        } else {
+            0.0
+        };
+    }
+
     pub fn show(&mut self, ui: &mut Ui, lang: Lang, width: f32) -> Option<f32> {
         let palette = Palette::get(ui);
         let before = self.percent;
@@ -2666,7 +2702,7 @@ impl Volume {
                     let label = t(lang, if muted { "unmute" } else { "mute" });
                     let (rect, response) = ui.allocate_exact_size(vec2(24.0, 28.0), Sense::click());
                     if response.clicked() {
-                        self.percent = if muted { self.last_audible } else { 0.0 };
+                        self.toggle_mute();
                     }
                     response.widget_info(|| {
                         WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), muted, label)
@@ -2678,7 +2714,14 @@ impl Volume {
                     ui.painter()
                         .rect_filled(rect, 6, palette.raised.gamma_multiply(hovered));
                     let speaker = Rect::from_center_size(rect.center(), Vec2::splat(19.0));
-                    icons::speaker(ui.painter(), speaker, palette.text, 1.5, progress);
+                    icons::speaker(
+                        ui.painter(),
+                        speaker,
+                        palette.text,
+                        1.5,
+                        progress,
+                        icons::speaker_waves(self.percent),
+                    );
                     finish(ui, response, rect, 6).on_hover_text(label);
 
                     let label = t(lang, "volume");

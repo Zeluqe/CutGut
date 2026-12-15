@@ -1479,6 +1479,7 @@ impl CutGutApp {
                         &palette,
                         &mut self.settings.recorder.clip_storage_limit_gb,
                         &mut self.settings.recorder.clip_storage_limit_action,
+                        &mut self.settings.recorder.clip_storage_limit_enabled,
                         used,
                     );
                 }

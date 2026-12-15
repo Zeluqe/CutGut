@@ -240,13 +240,12 @@ impl CutGutApp {
     }
 
     pub(super) fn start_export(&mut self) {
-        self.start_export_with(false, None);
+        self.start_export_with(false);
     }
 
-    /// Starts an export; with `copy_after` the finished file lands on
-    /// the clipboard, and `target_override` (the Discord button's
-    /// 10 MB) replaces the configured size limit for this run only.
-    pub(super) fn start_export_with(&mut self, copy_after: bool, target_override: Option<f64>) {
+    /// Starts an export at the configured size limit; with
+    /// `copy_after` the finished file also lands on the clipboard.
+    pub(super) fn start_export_with(&mut self, copy_after: bool) {
         if self.encoding.is_some() || self.cleanup.is_some() {
             return;
         }
@@ -271,7 +270,7 @@ impl CutGutApp {
         let game = self.gallery.source_game(Path::new(&path));
         let start = self.in_s;
         let end = self.out_s;
-        let target = target_override.unwrap_or_else(|| self.target_mb());
+        let target = self.target_mb();
         let codec = self.settings.export.codec;
         let (speed, hw) = self.speed_hw();
         let speed = speed.to_string();
