@@ -1759,6 +1759,41 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Could not copy the file"
             }
         }
+        "export_copy" => {
+            if pl {
+                "Eksportuj i kopiuj do schowka"
+            } else {
+                "Export & copy to clipboard"
+            }
+        }
+        "export_discord_copy" => {
+            if pl {
+                "Eksportuj pod Discord (10 MB) i kopiuj"
+            } else {
+                "Export for Discord (10 MB) & copy"
+            }
+        }
+        "copied_ready_paste" => {
+            if pl {
+                "Skopiowano — gotowe do wklejenia (Ctrl+V)"
+            } else {
+                "Copied — ready to paste (Ctrl+V)"
+            }
+        }
+        "discord_exporting" => {
+            if pl {
+                "Eksportuję klip pod Discord (10 MB)…"
+            } else {
+                "Exporting clip for Discord (10 MB)…"
+            }
+        }
+        "discord_export_failed" => {
+            if pl {
+                "Eksport pod Discord nieudany"
+            } else {
+                "Discord export failed"
+            }
+        }
         "confirm_delete_many" => {
             if pl {
                 "Usunąć te klipy?"

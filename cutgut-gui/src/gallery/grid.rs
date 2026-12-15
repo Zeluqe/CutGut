@@ -27,6 +27,7 @@ impl Gallery {
         self.poll_probe(lang);
         self.poll_player(ctx);
         self.poll_audio_merge(lang);
+        self.poll_discord_export(lang);
         let palette = Palette::get(ui);
         let total = self.all_clips().count();
         let favorites = self

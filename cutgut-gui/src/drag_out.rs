@@ -36,18 +36,21 @@ mod imp {
     use windows::Win32::Foundation::{
         GlobalFree, DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP,
         DRAGDROP_S_USEDEFAULTCURSORS, DV_E_FORMATETC, DV_E_TYMED, E_INVALIDARG, E_NOTIMPL,
-        E_OUTOFMEMORY, HGLOBAL, LPARAM, S_OK, WPARAM,
+        E_OUTOFMEMORY, HANDLE, HGLOBAL, LPARAM, S_OK, WPARAM,
     };
     use windows::Win32::System::Com::{
         IAdviseSink, IDataObject, IDataObject_Impl, IEnumFORMATETC, IEnumSTATDATA, DATADIR_GET,
         DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL,
     };
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    };
     use windows::Win32::System::Memory::{
         GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
     };
     use windows::Win32::System::Ole::{
-        DoDragDrop, IDropSource, IDropSource_Impl, OleFlushClipboard, OleInitialize,
-        OleSetClipboard, OleUninitialize, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY,
+        DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize, OleUninitialize, CF_HDROP,
+        DROPEFFECT, DROPEFFECT_COPY,
     };
     use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -237,24 +240,37 @@ mod imp {
         if !path.is_file() {
             return false;
         }
-        // SAFETY: OleInitialize/OleUninitialize stay balanced — we uninit
-        // only when our init succeeded (S_OK/S_FALSE); on
-        // RPC_E_CHANGED_MODE the pre-existing apartment is left alone. The
-        // data object is a COM smart pointer whose reference
-        // OleSetClipboard retains; OleFlushClipboard renders the CF_HDROP
-        // data now, so it survives the balancing OleUninitialize below.
+        let Some(hdrop) = make_hdrop(&path) else {
+            return false;
+        };
+        // SAFETY: the clipboard is opened (with a few retries — another app
+        // may hold it briefly), emptied and handed the freshly built
+        // CF_HDROP block. On success the system owns the HGLOBAL and it
+        // must NOT be freed here; on any failure it is freed exactly once.
+        // CloseClipboard runs on every path past a successful open.
         unsafe {
-            // The window may already have OLE initialised in another apartment
-            // mode; the clipboard still works, so only the balancing call matters.
-            let initialised = OleInitialize(None).is_ok();
-            let data: IDataObject = FileDataObject { path }.into();
-            let copied = OleSetClipboard(&data).is_ok();
-            // Flush renders the data now, so it survives the OLE shutdown below.
-            let flushed = copied && OleFlushClipboard().is_ok();
-            if initialised {
-                OleUninitialize();
+            let window = GetActiveWindow();
+            let mut opened = false;
+            for _ in 0..5 {
+                if OpenClipboard(Some(window)).is_ok() {
+                    opened = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            copied && flushed
+            if !opened {
+                let _ = GlobalFree(Some(hdrop));
+                return false;
+            }
+            let placed = EmptyClipboard().is_ok()
+                && SetClipboardData(u32::from(CF_HDROP.0), Some(HANDLE(hdrop.0))).is_ok();
+            let _ = CloseClipboard();
+            if placed {
+                true
+            } else {
+                let _ = GlobalFree(Some(hdrop));
+                false
+            }
         }
     }
 

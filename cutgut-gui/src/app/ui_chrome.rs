@@ -1305,6 +1305,8 @@ impl CutGutApp {
                         && self.pending_video.is_none()
                         && self.cleanup.is_none();
                     let mut export_clicked = false;
+                    let mut export_copy_clicked = false;
+                    let mut export_discord_clicked = false;
                     ui.add_enabled_ui(enabled, |ui| {
                         if widgets::icon_button(
                             ui,
@@ -1317,11 +1319,43 @@ impl CutGutApp {
                         {
                             export_clicked = true;
                         }
+                        ui.add_space(4.0);
+                        // One click export + clipboard: Discord pastes the
+                        // file from Ctrl+V straight off the CF_HDROP.
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Copy,
+                            t(self.lang, "export_copy"),
+                            BtnKind::Secondary,
+                            ui.available_width(),
+                        )
+                        .clicked()
+                        {
+                            export_copy_clicked = true;
+                        }
+                        ui.add_space(4.0);
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Upload,
+                            t(self.lang, "export_discord_copy"),
+                            BtnKind::Secondary,
+                            ui.available_width(),
+                        )
+                        .clicked()
+                        {
+                            export_discord_clicked = true;
+                        }
                     });
                     if export_clicked {
                         self.start_export();
+                    } else if export_copy_clicked {
+                        self.start_export_with(true, None);
+                    } else if export_discord_clicked {
+                        // Discord's free upload cap, whatever limit the
+                        // export card is currently set to.
+                        self.start_export_with(true, Some(10.0));
                     }
-                    if let Some(output) = &self.last_output {
+                    if let Some(output) = self.last_output.clone() {
                         if widgets::icon_button(
                             ui,
                             Icon::Folder,
@@ -1333,6 +1367,25 @@ impl CutGutApp {
                         {
                             if let Some(parent) = output.parent() {
                                 let _ = std::process::Command::new("explorer").arg(parent).spawn();
+                            }
+                        }
+                        ui.add_space(4.0);
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Copy,
+                            t(self.lang, "copy_file"),
+                            BtnKind::Secondary,
+                            170.0,
+                        )
+                        .clicked()
+                        {
+                            if crate::drag_out::copy_file_to_clipboard(&output) {
+                                self.show_toast_kind(
+                                    ToastKind::Success,
+                                    t(self.lang, "copied_ready_paste"),
+                                );
+                            } else {
+                                self.show_toast_kind(ToastKind::Error, t(self.lang, "copy_failed"));
                             }
                         }
                     }

@@ -415,6 +415,10 @@ pub struct Gallery {
     /// Result of a quick audio merge running on its own thread.
     audio_merge_rx: Option<Receiver<Result<PathBuf, String>>>,
     audio_merging: bool,
+    /// Result of a Discord-fit (10 MB) export running on its own thread;
+    /// the finished file is copied to the clipboard when it lands.
+    discord_rx: Option<Receiver<Result<PathBuf, String>>>,
+    discord_exporting: bool,
     preview_press: widgets::PreviewPress,
     /// Speed badge that slides in from the top of the picture while it is held
     /// down (or right after the speed was picked from the menu).
@@ -745,6 +749,8 @@ impl Gallery {
             tracks_popover_rect: None,
             audio_merge_rx: None,
             audio_merging: false,
+            discord_rx: None,
+            discord_exporting: false,
             preview_press: widgets::PreviewPress::default(),
             rate_osd: None,
             rate_osd_held: false,
@@ -1389,6 +1395,114 @@ impl Gallery {
             Err(TryRecvError::Disconnected) => {
                 self.audio_merge_rx = None;
                 self.audio_merging = false;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    /// "Export for Discord (10 MB) & copy": a clip that already fits
+    /// the cap goes straight to the clipboard; a bigger video is
+    /// re-encoded to 10 MB on a side thread first (fast/hardware,
+    /// mixed-down audio so Discord plays it everywhere), and the
+    /// result is copied when the encode lands (`poll_discord_export`).
+    fn start_discord_export(&mut self, clip: &Clip, lang: Lang) {
+        if self.discord_exporting {
+            self.notice = Some(t(lang, "discord_exporting").to_owned());
+            return;
+        }
+        if clip.size <= DISCORD_LIMIT_BYTES || media::is_gallery_image(&clip.path) {
+            self.notice = Some(
+                if crate::drag_out::copy_file_to_clipboard(&clip.path) {
+                    t(lang, "copied_ready_paste")
+                } else {
+                    t(lang, "copy_failed")
+                }
+                .to_owned(),
+            );
+            return;
+        }
+        let source = clip.path.clone();
+        let stem = source
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "clip".to_owned());
+        let dir = source
+            .parent()
+            .map(|parent| parent.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let date = self.recording_day(&source);
+        let output = media::generate_output_filepath_dated(&dir, &stem, "mp4", &date);
+        let game = if clip.group.is_empty() || clip.group == OUTPUT_GROUP {
+            None
+        } else {
+            Some(clip.group.clone())
+        };
+        self.discord_exporting = true;
+        self.notice = Some(t(lang, "discord_exporting").to_owned());
+        let (tx, rx) = mpsc::channel();
+        self.discord_rx = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let input = source.to_string_lossy().into_owned();
+                let info = media::probe_video_strict(&input)?;
+                if info.duration <= 0.0 {
+                    return Err("clip duration unknown".to_string());
+                }
+                let mut progress = |_: &ffmpeg::ProgressUpdate| {};
+                let cancel = ffmpeg::CancellationToken::new();
+                ffmpeg::encode_video_with_game_mode(
+                    &input,
+                    &output.to_string_lossy(),
+                    0.0,
+                    info.duration,
+                    10.0,
+                    "auto",
+                    None,
+                    "fast",
+                    Some(true),
+                    None,
+                    game.as_deref(),
+                    None,
+                    None,
+                    cutgut::plan::AudioTrackMode::Mix,
+                    &mut progress,
+                    &cancel,
+                )
+            })();
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Lands a finished Discord-fit export: the 10 MB file goes to the
+    /// clipboard (ready to paste with Ctrl+V) and into the grid,
+    /// highlighted like any fresh export.
+    fn poll_discord_export(&mut self, lang: Lang) {
+        let Some(rx) = self.discord_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                self.discord_rx = None;
+                self.discord_exporting = false;
+                if crate::drag_out::copy_file_to_clipboard(&path) {
+                    self.notice = Some(t(lang, "copied_ready_paste").to_owned());
+                    self.highlight = Some(path);
+                    self.highlight_scroll = true;
+                    self.start_scan();
+                } else {
+                    self.notice = Some(t(lang, "copy_failed").to_owned());
+                }
+            }
+            Ok(Err(error)) => {
+                self.discord_rx = None;
+                self.discord_exporting = false;
+                self.notice = Some(format!("{}: {error}", t(lang, "discord_export_failed")));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.discord_rx = None;
+                self.discord_exporting = false;
             }
             Err(TryRecvError::Empty) => {}
         }
@@ -2110,9 +2224,15 @@ enum ClipCommand {
     ShowInFolder,
     CopyPath,
     CopyFile,
+    ExportDiscordCopy,
     ToggleFavorite,
     Delete,
 }
+
+/// Discord's free upload cap (decimal MB, matching the export size
+/// limits): a clip at or under it is copied as-is, a bigger one is
+/// re-encoded to fit before it reaches the clipboard.
+const DISCORD_LIMIT_BYTES: u64 = 10_000_000;
 
 fn file_name(path: &Path) -> String {
     path.file_name()
@@ -2294,6 +2414,12 @@ fn clip_menu_body(
             never,
         ),
         (
+            ClipCommand::ExportDiscordCopy,
+            Icon::Upload,
+            t(lang, "export_discord_copy"),
+            Some(palette.accent),
+        ),
+        (
             ClipCommand::ToggleFavorite,
             // A filled heart means "click to remove", an empty one "click to add".
             if favorite {
@@ -2363,6 +2489,9 @@ impl Gallery {
                 } else {
                     self.notice = Some(t(lang, "copy_failed").to_owned());
                 }
+            }
+            ClipCommand::ExportDiscordCopy => {
+                self.start_discord_export(clip, lang);
             }
             ClipCommand::ToggleFavorite => self.toggle_favorite(&clip.path, lang),
             ClipCommand::Delete => {

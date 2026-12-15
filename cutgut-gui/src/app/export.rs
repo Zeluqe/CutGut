@@ -20,6 +20,9 @@ pub(super) struct EncodeState {
     pub(super) cancel: CancellationToken,
     game: Option<String>,
     original: Option<OriginalFile>,
+    /// Copy the finished file to the clipboard as CF_HDROP (paste with
+    /// Ctrl+V), set by the "Export & copy" buttons.
+    copy_after: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -237,6 +240,13 @@ impl CutGutApp {
     }
 
     pub(super) fn start_export(&mut self) {
+        self.start_export_with(false, None);
+    }
+
+    /// Starts an export; with `copy_after` the finished file lands on
+    /// the clipboard, and `target_override` (the Discord button's
+    /// 10 MB) replaces the configured size limit for this run only.
+    pub(super) fn start_export_with(&mut self, copy_after: bool, target_override: Option<f64>) {
         if self.encoding.is_some() || self.cleanup.is_some() {
             return;
         }
@@ -261,7 +271,7 @@ impl CutGutApp {
         let game = self.gallery.source_game(Path::new(&path));
         let start = self.in_s;
         let end = self.out_s;
-        let target = self.target_mb();
+        let target = target_override.unwrap_or_else(|| self.target_mb());
         let codec = self.settings.export.codec;
         let (speed, hw) = self.speed_hw();
         let speed = speed.to_string();
@@ -288,10 +298,11 @@ impl CutGutApp {
         crate::log::write(
             "export",
             format!(
-                "{path} -> {} · {start:.3}-{end:.3} s · limit {target_label} MB · codec {codec:?} · {speed}{} · {}{crop_note}",
+                "{path} -> {} · {start:.3}-{end:.3} s · limit {target_label} MB · codec {codec:?} · {speed}{} · {}{}{crop_note}",
                 output.display(),
                 if hw { "GPU" } else { "CPU" },
                 if audio_only { "audio only" } else { "video" },
+                if copy_after { " · copy to clipboard" } else { "" },
             ),
         );
 
@@ -361,6 +372,7 @@ impl CutGutApp {
             cancel,
             game,
             original,
+            copy_after,
         });
         self.progress = 0.0;
         self.stage = t(self.lang, "exporting").to_string();
@@ -401,7 +413,7 @@ impl CutGutApp {
                         ),
                     );
                     let state = self.encoding.take();
-                    let (game, original) = state.map_or((None, None), |state| {
+                    let (game, original, copy_after) = state.map_or((None, None, false), |state| {
                         (
                             state.game,
                             if state.cancel.is_cancelled() {
@@ -409,6 +421,7 @@ impl CutGutApp {
                             } else {
                                 state.original
                             },
+                            state.copy_after,
                         )
                     });
                     let exported = cutgut::media::is_video_file(&path.to_string_lossy());
@@ -425,6 +438,21 @@ impl CutGutApp {
                     );
                     self.last_output = Some(path.clone());
                     self.show_toast_kind(ToastKind::Success, self.status.clone());
+                    if copy_after {
+                        // The editor's "Export & copy" flow: hand the fresh
+                        // file to the clipboard so Ctrl+V pastes it (Discord
+                        // and friends accept the CF_HDROP drop).
+                        if crate::drag_out::copy_file_to_clipboard(&path) {
+                            crate::log::write("export", "copied output to clipboard");
+                            self.show_toast_kind(
+                                ToastKind::Success,
+                                t(self.lang, "copied_ready_paste"),
+                            );
+                        } else {
+                            crate::log::write("export", "clipboard copy failed");
+                            self.show_toast_kind(ToastKind::Error, t(self.lang, "copy_failed"));
+                        }
+                    }
                     if exported {
                         // Show the fresh export in the gallery, highlighted
                         // until the user opens it.
