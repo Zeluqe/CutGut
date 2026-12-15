@@ -172,8 +172,7 @@ stays off instead of trying to bypass anything.
 
 During development the recorder was never pointed at games protected by
 kernel anti-cheats (Vanguard, EAC, BattlEye, VAC titles were not used for
-testing). See `docs/RIOT_SUPPORT_MESSAGE.md` for the compatibility inquiry
-sent to Riot Support regarding Vanguard.
+testing).
 
 ## Known limitations (v1)
 
@@ -195,10 +194,9 @@ sent to Riot Support regarding Vanguard.
   stay exact, but mid-stream resolution changes are handled unevenly
   by some players/editors (most cope; a same-resolution multi-monitor
   setup is unaffected).
-- With `dup_frames=0`, a completely static desktop produces sparse frames;
-  in games (changing frames) the buffer fills at the configured FPS.
-- The recorder runs only while CutGut is alive (tray mode is not part of v1).
-  The GUI starts it on launch when Clips are enabled in settings.
+- With `dup_frames=1`, a completely static desktop still produces frames at
+  the configured FPS (duplicated pictures), so the replay buffer fills evenly
+  whether the screen changes or not.
 
 ## Orphaned capture processes
 
