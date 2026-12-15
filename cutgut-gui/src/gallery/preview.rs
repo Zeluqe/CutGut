@@ -898,6 +898,39 @@ impl Gallery {
                             self.edit_request = Some(key.to_owned());
                             self.close_modal();
                         }
+                        // File to the clipboard (CF_HDROP): paste it with
+                        // Ctrl+V into Discord/chat without leaving the app.
+                        if action_button(
+                            ui,
+                            Icon::Copy,
+                            t(lang, "copy_file"),
+                            BtnKind::Secondary,
+                            compact,
+                        ) {
+                            self.notice = Some(
+                                if crate::drag_out::copy_file_to_clipboard(Path::new(key)) {
+                                    t(lang, "copied_ready_paste")
+                                } else {
+                                    t(lang, "copy_failed")
+                                }
+                                .to_owned(),
+                            );
+                        }
+                        // Re-encoded to Discord's 10 MB cap, then copied.
+                        if !is_image
+                            && !is_audio
+                            && action_button(
+                                ui,
+                                Icon::Upload,
+                                t(lang, "export_discord_copy"),
+                                BtnKind::Secondary,
+                                compact,
+                            )
+                        {
+                            if let Some(clip) = self.selected.clone() {
+                                self.start_discord_export(&clip, lang);
+                            }
+                        }
                     });
                 });
             });
