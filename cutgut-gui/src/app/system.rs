@@ -671,6 +671,10 @@ impl CutGutApp {
                 }
                 RecorderEvent::ClipReady { .. } => {
                     self.gallery.reload();
+                    // A fresh clip also moves the storage-limit needle:
+                    // retake the folder snapshot (and, in auto-delete
+                    // mode, trim) on the next storage poll.
+                    self.gallery.invalidate_storage_snapshot();
                     self.show_toast_kind(
                         ToastKind::Success,
                         t(self.lang, "recorder_clip_saved").to_string(),
@@ -692,6 +696,42 @@ impl CutGutApp {
             self.recorder_restart_pending = false;
             if let Err(error) = self.recorder.start(&self.settings, &ctx) {
                 self.show_toast_kind(ToastKind::Error, error);
+            }
+        }
+    }
+
+    /// The clips-folder storage-limit heartbeat: pushes the current
+    /// settings into the gallery, polls it (snapshot refresh, auto-
+    /// delete trimming, alert-flag edge detection), and turns a fresh
+    /// crossing into exactly one tray balloon. The balloon is the only
+    /// signal sent while the window is hidden to the tray or a game
+    /// has focus — this code never raises/focuses the window for it.
+    pub(super) fn poll_clip_storage_limit(&mut self, ctx: &egui::Context) {
+        let (limit_gb, action, clips_dir) = (
+            self.settings.recorder.clip_storage_limit_gb,
+            self.settings.recorder.clip_storage_limit_action,
+            self.settings.recorder.clips_dir.clone(),
+        );
+        self.gallery
+            .set_clip_storage_limit(limit_gb, action, &clips_dir);
+        let protected = self.video.as_ref().map(|video| PathBuf::from(&video.path));
+        self.gallery
+            .poll_storage_limit(ctx, self.lang, protected.as_deref());
+        if let Some((used, limit_gb)) = self.gallery.take_storage_alert_notification() {
+            let gb = |bytes: u64| format!("{:.2} GB", bytes as f64 / 1_000_000_000.0);
+            let title = t(self.lang, "storage_limit_title").to_owned();
+            let body = t(self.lang, "storage_limit_tray_body")
+                .replace("{used}", &gb(used))
+                .replace("{limit}", &limit_gb.to_string());
+            match &mut self.tray {
+                Some(tray) => tray.notify(&title, &body),
+                // No tray icon (recorder off and window open): the
+                // in-window alert is already on its way, so there is
+                // nobody to notify and nothing to wake.
+                None => crate::log::write(
+                    "app",
+                    format!("storage limit exceeded ({body}); no tray icon to notify"),
+                ),
             }
         }
     }

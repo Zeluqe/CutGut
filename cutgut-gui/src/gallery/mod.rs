@@ -26,6 +26,7 @@ use crate::keybinds::{Action, Keybinds};
 use crate::library::Library;
 use crate::player::{self, PlaybackRate, Player, PreviewSize, TrackMix};
 use crate::scrub::ScrubCache;
+use crate::settings::ClipStorageLimitAction;
 use crate::still_preview::StillPreview;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, BtnKind, Volume};
@@ -47,7 +48,7 @@ use scan::{
 };
 #[allow(unused_imports)] // category_color is exercised via this path by tests
 pub use usage::{category_color, CategoryUsage};
-use usage::{format_bytes, usage_menu};
+use usage::{clip_effective_size, format_bytes, storage_limit_bytes, usage_menu};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Filter {
@@ -494,6 +495,34 @@ pub struct Gallery {
     volume: Volume,
     /// Volume just changed by the user; the app persists it in the settings file.
     volume_change: Option<f32>,
+    /// Clips-folder storage limit pushed from settings (`0` = off); see
+    /// `usage.rs`. Kept in sync by the app every frame, so edits in the
+    /// settings window apply without a restart.
+    storage_limit_gb: u32,
+    storage_limit_action: ClipStorageLimitAction,
+    storage_clips_dir: String,
+    /// Last on-disk snapshot of the clips folder (video files only, with
+    /// real sizes/mtimes from `media::scan_gallery`), taken independently
+    /// of the gallery scan so the limit also works while the window is in
+    /// the tray and the gallery view was never opened.
+    storage_snapshot: Vec<Clip>,
+    /// Bytes the snapshot occupies, sidecars (`.cutgut.json`) included.
+    storage_snapshot_used: u64,
+    storage_snapshot_at: Option<Instant>,
+    storage_snapshot_dirty: bool,
+    /// The red alert should be on screen (over the limit and not
+    /// silenced). It is only painted while the window is open and not
+    /// minimized; otherwise the tray notification carries the news.
+    storage_alert_pending: bool,
+    /// Set once per crossing into the over-limit state; the app drains it
+    /// to send a single tray balloon instead of one per frame.
+    storage_notify_pending: bool,
+    /// Snapshot usage at the moment the user pressed "Ignore"; the alert
+    /// stays hidden until usage grows another 5 GB past it (or the app
+    /// restarts, which clears this in-memory silence).
+    storage_silenced_at: Option<u64>,
+    /// Clips ticked in the alert's quick-pick lists.
+    storage_selected: HashSet<PathBuf>,
 }
 
 /// The recorder's system safety track carries this exact title. It is
@@ -784,6 +813,17 @@ impl Gallery {
             fullscreen_bar_shown: None,
             volume: Volume::default(),
             volume_change: None,
+            storage_limit_gb: 0,
+            storage_limit_action: ClipStorageLimitAction::default(),
+            storage_clips_dir: String::new(),
+            storage_snapshot: Vec::new(),
+            storage_snapshot_used: 0,
+            storage_snapshot_at: None,
+            storage_snapshot_dirty: true,
+            storage_alert_pending: false,
+            storage_notify_pending: false,
+            storage_silenced_at: None,
+            storage_selected: HashSet::new(),
         }
     }
 
@@ -1045,6 +1085,9 @@ impl Gallery {
             || self.rename.is_some()
             || self.delete.is_some()
             || self.assign.is_some()
+            // The storage alert is a modal too: grid scrolling/keyboard
+            // navigation stays out of the way while it is up.
+            || self.storage_alert_pending
     }
 
     pub fn stop_all(&mut self) {

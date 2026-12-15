@@ -1468,6 +1468,21 @@ impl CutGutApp {
                         .color(palette.muted),
                 );
                 ui.add_space(4.0);
+                // Storage budget for this very folder and what happens
+                // when a clip pushes it over (GUI-side enforcement, so
+                // no recorder restart on change).
+                {
+                    let used = self.gallery.clip_storage_used_bytes();
+                    changed |= super::recording::clip_storage_limit_settings(
+                        ui,
+                        lang,
+                        &palette,
+                        &mut self.settings.recorder.clip_storage_limit_gb,
+                        &mut self.settings.recorder.clip_storage_limit_action,
+                        used,
+                    );
+                }
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if widgets::icon_button(
                         ui,

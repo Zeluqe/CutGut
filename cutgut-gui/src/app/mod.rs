@@ -339,6 +339,11 @@ impl CutGutApp {
             crate::gallery::CardSize::from_index(settings.gallery_card),
         );
         gallery.set_sort(settings.gallery_sort, settings.gallery_desc);
+        gallery.set_clip_storage_limit(
+            settings.recorder.clip_storage_limit_gb,
+            settings.recorder.clip_storage_limit_action,
+            &settings.recorder.clips_dir,
+        );
         let mut volume = Volume::default();
         volume.set_percent(settings.volume);
         let icon = crate::app_icon();
@@ -928,6 +933,7 @@ impl eframe::App for CutGutApp {
         self.poll_recorder();
         self.sync_tray();
         self.poll_tray_events();
+        self.poll_clip_storage_limit(ctx);
         // eframe force-shows the window after the first painted frame
         // (`post_rendering`), whatever the builder asked for, so a
         // tray-hidden window (close-to-tray, `--autostart`) re-asserts
@@ -1068,6 +1074,27 @@ impl eframe::App for CutGutApp {
         self.cleanup_window(ctx);
         self.error_window(ctx);
         self.toast_window(ctx);
+        // The storage-limit alert paints last (above everything else),
+        // but only while the window is actually open on screen: hidden
+        // in the tray or minimized it must never wake/raise the window
+        // (a game may own the focus); the tray balloon already told
+        // the user, and the pending flag brings the alert back the
+        // moment the window is shown again.
+        let window_active = !self.window_hidden_to_tray
+            && !ctx.input(|input| input.viewport().minimized.unwrap_or(false));
+        let storage_deleted = self
+            .gallery
+            .storage_limit_alert(ctx, self.lang, window_active);
+        let editor_clip_deleted = !storage_deleted.is_empty()
+            && self
+                .video
+                .as_ref()
+                .is_some_and(|video| storage_deleted.contains(&PathBuf::from(&video.path)));
+        if editor_clip_deleted {
+            // The clip open in the editor was just deleted from under
+            // it by the alert: unload it instead of leaving a ghost.
+            self.unload_video();
+        }
 
         if let Some(reveal) = &self.theme_reveal {
             if !reveal.paint(ctx) {
