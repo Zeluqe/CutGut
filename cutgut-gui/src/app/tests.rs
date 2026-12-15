@@ -284,3 +284,16 @@ fn trim_preview_always_starts_at_in_and_ends_at_out() {
         assert_eq!(Playback::Trim.start_at(position, trim), 3.0);
     }
 }
+
+/// The autostart Run value carries the quoted exe path plus
+/// `--autostart`: spaces in the path must not split the command line,
+/// and the flag is what keeps the login launch hidden in the tray.
+#[cfg(windows)]
+#[test]
+fn autostart_command_quotes_the_exe_path() {
+    let exe = std::path::Path::new(r"C:\Program Files\CutGut\cutgut-gui.exe");
+    assert_eq!(
+        super::system::autostart_command(exe),
+        "\"C:\\Program Files\\CutGut\\cutgut-gui.exe\" --autostart"
+    );
+}

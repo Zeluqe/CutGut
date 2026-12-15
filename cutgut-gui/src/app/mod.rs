@@ -29,7 +29,7 @@ mod export;
 mod keyboard;
 mod playback;
 mod settings_ui;
-mod system;
+pub(crate) mod system;
 mod ui_chrome;
 #[cfg(test)]
 mod tests;
@@ -580,6 +580,24 @@ impl CutGutApp {
         {
             app.start_update_check(false);
         }
+        // Autostart: while the option is on, keep the HKCU Run entry
+        // pointed at the exe that is actually running, so moving or
+        // updating the binary never strands a stale path. The entry
+        // launches with `--autostart`, which starts hidden in the tray
+        // (the window itself is created invisible by `main.rs`).
+        if app.settings.launch_on_startup {
+            system::sync_autostart(true);
+        }
+        if args.iter().any(|arg| arg == "--autostart") {
+            app.window_hidden_to_tray = true;
+            // eframe force-shows the window after the first painted
+            // frame; schedule one more frame shortly after so the
+            // per-frame `Visible(false)` in `update` lands and the
+            // autostart launch really stays in the tray.
+            app.ctx
+                .request_repaint_after(std::time::Duration::from_millis(50));
+            crate::log::write("app", "started hidden in tray (--autostart)");
+        }
         app
     }
 
@@ -898,6 +916,19 @@ impl eframe::App for CutGutApp {
         self.poll_recorder();
         self.sync_tray();
         self.poll_tray_events();
+        // eframe force-shows the window after the first painted frame
+        // (`post_rendering`), whatever the builder asked for, so a
+        // tray-hidden window (close-to-tray, `--autostart`) re-asserts
+        // its invisibility every frame until it is opened from the tray.
+        // During the first second of uptime also keep frames coming:
+        // the event loop would otherwise go to sleep right after the
+        // forced show, before a later frame could hide the window.
+        if self.window_hidden_to_tray {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if ctx.input(|input| input.time) < 1.0 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
         self.handle_close_request(ctx);
         self.handle_minimize_pause(ctx);
         if let Some(image) = self.still.poll() {

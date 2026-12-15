@@ -68,6 +68,7 @@ const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "pause_overlay" },
     SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "pause_on_minimize" },
     SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "gallery_startup" },
+    SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "launch_on_startup" },
     SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "original_cleanup" },
     SearchEntry { page: SettingsPage::General, section: "storage", group: "storage", label: "storage" },
     SearchEntry { page: SettingsPage::Folders, section: "output", group: "output_dir", label: "output_dir" },
