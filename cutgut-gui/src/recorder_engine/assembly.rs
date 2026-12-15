@@ -1,42 +1,16 @@
-//! Clip assembly for the recorder: sealing per-segment wall-clock
-//! timings (`SegmentTiming`), mapping each picked segment to its own
-//! audio window, rendering one AAC track per audio role, and writing
-//! the `.cutgut.json` manifest.
+//! Clip assembly for the recorder: picking sealed bundles out of the
+//! in-RAM replay buffer, cutting each audio track per bundle against
+//! its sealed wall-clock span (`segment_windows`), and writing the
+//! `.cutgut.json` manifest. The picked bundles and rendered audio are
+//! materialised into temp files under the ring dir only for the final
+//! mux, then deleted — recording itself stays disk-free.
 
 use super::video_capture::process_name;
 use super::*;
 
-/// Seals wall-clock timings for every closed segment in `segments`
-/// (all but the newest, still being written) from its file mtime —
-/// the moment the segment muxer finished that segment. Segments keep
-/// their first sealing; entries for segments that have left the ring
-/// listing are pruned.
-pub(super) fn record_segment_timings(shared: &Shared, segments: &[(u64, PathBuf)]) {
-    if segments.len() < 2 {
-        return;
-    }
-    let mut timings = shared.segment_timings.lock().unwrap();
-    for (index, path) in &segments[..segments.len() - 1] {
-        if timings.iter().any(|timing| timing.index == *index) {
-            continue;
-        }
-        if let Ok(meta) = std::fs::metadata(path) {
-            if let Ok(modified) = meta.modified() {
-                timings.push(clipcap::SegmentTiming::from_end_us(
-                    *index,
-                    unix_micros(modified),
-                ));
-            }
-        }
-    }
-    timings.sort_by_key(|timing| timing.index);
-    let first = segments[0].0;
-    timings.retain(|timing| timing.index >= first);
-}
-
 pub(super) fn assemble_clip(shared: Arc<Shared>) {
     // Track (role, label) pairs come from the audio manager registry:
-    // it also remembers tracks that stopped recently, whose chunks are
+    // it also remembers tracks that stopped recently, whose blocks are
     // still inside the clip window.
     let known_tracks = shared.audio.lock().unwrap().known.clone();
     let snapshot = {
@@ -55,87 +29,81 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
         warn("clip requested before the recorder was ready");
         return;
     };
-    let ring_dir = Path::new(&config.ring_dir);
-    let mut segments = clipcap::list_segment_files(ring_dir);
-    // Let the segment containing the press moment finish writing (at most
-    // ~0.5 s), so the clip really ends at the press instead of up to a
-    // segment early. The newest file in the listing is always the
-    // still-open one; wait until a newer index appears.
-    if let Some(&(max_index, _)) = segments.last() {
+    // Let the bundle containing the press moment seal (at most ~0.5 s),
+    // so the clip really ends at the press instead of up to a bundle
+    // early. Bundles only enter the buffer sealed; wait until a newer
+    // index appears than the newest seen at the press.
+    let counter_at_press = shared.next_video_index.load(Ordering::SeqCst);
+    if counter_at_press > 0 {
         let deadline = std::time::Instant::now() + Duration::from_millis(750);
         while std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));
-            let current = clipcap::list_segment_files(ring_dir);
-            if current.last().map(|(index, _)| *index).unwrap_or(0) > max_index {
-                segments = current;
+            if shared.next_video_index.load(Ordering::SeqCst) > counter_at_press {
                 break;
             }
         }
     }
-    // A finished session's final segment may hold its flushed audio
+    // Snapshot the sealed bundles (Arc payloads — the snapshot stays
+    // valid even while the reader prunes the live buffer) and pick the
+    // newest `clip_seconds` worth of indices.
+    let bundles: Vec<VideoBundle> = shared
+        .video_bundles
+        .lock()
+        .unwrap()
+        .iter()
+        .cloned()
+        .collect();
+    // A finished session's final bundle may hold its flushed audio
     // backlog (tens of seconds queued while video was starved in
     // exclusive fullscreen); including it stretches the clip's audio
     // timeline past its video and desyncs everything after the splice.
     let session_starts = shared.session_starts.lock().unwrap().clone();
-    let segments = clipcap::drop_session_final_segments(&segments, &session_starts);
-    // Seal timings for segments closed since the last housekeeping pass
-    // so every picked segment below has a wall-clock span to cut to.
-    record_segment_timings(&shared, &segments);
-    let mut picked = clipcap::select_clip_segments(&segments, config.effective_clip_seconds());
-    if clipcap::is_av1_codec(&codec) {
-        // Segments whose owning init segment never landed (session died
-        // before writing it) would fail the whole assembly inside
-        // ffmpeg; drop those groups and clip what remains instead.
-        let inits = shared.ring_inits.lock().unwrap().clone();
-        picked = clipcap::drop_segments_missing_inits(picked, &inits, |name| {
-            ring_dir.join(name).is_file()
-        });
+    let available: Vec<u64> = bundles.iter().map(|bundle| bundle.index).collect();
+    let available = clipcap::drop_session_final_indices(&available, &session_starts);
+    let picked_set = clipcap::select_clip_indices(&available, config.effective_clip_seconds());
+    let av1 = clipcap::is_av1_codec(&codec);
+    let mut picked: Vec<VideoBundle> = bundles
+        .into_iter()
+        .filter(|bundle| picked_set.contains(&bundle.index))
+        .collect();
+    if av1 {
+        // Bundles whose session header never arrived (the session died
+        // mid-init) cannot be rebuilt into standalone segment files;
+        // drop those groups and clip what remains instead.
+        picked.retain(|bundle| bundle.header.is_some());
     }
     if picked.is_empty() {
         warn("not enough buffered footage yet — let the buffer fill for a few seconds");
         return;
     }
+    let picked_indices: Vec<u64> = picked.iter().map(|bundle| bundle.index).collect();
     let seconds = ((picked.len() as u32) / clipcap::SEGMENTS_PER_SECOND).max(1);
-    // The last closed segment's mtime is when its final frame was written,
-    // i.e. the wall-clock end of the clip. It anchors the fallback
-    // window instead of an arbitrary "now" sampled by the assembly thread.
+    // The last picked bundle's sealed end is the wall-clock end of the
+    // clip. It anchors the fallback window instead of an arbitrary
+    // "now" sampled by the assembly thread.
     let end_us = picked
         .last()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .and_then(|meta| meta.modified().ok())
-        .map(unix_micros)
+        .map(|bundle| bundle.end_us)
         .unwrap_or_else(unix_micros_now);
-    let window_us = picked.len() as i64 * clipcap::SEGMENT_US;
-    let start_us = end_us - window_us;
-    // Audio is cut per picked segment against its sealed wall-clock
+    let fallback_start_us = picked
+        .first()
+        .map(|bundle| bundle.start_us)
+        .unwrap_or_else(|| end_us - picked.len() as i64 * clipcap::SEGMENT_US);
+    // Audio is cut per picked bundle against its sealed wall-clock
     // span: a restart gap inside the picked range (the capture session
-    // died and respawned seconds later, so the segments cover more
+    // died and respawned seconds later, so the bundles cover more
     // wall time than their summed duration) is skipped instead of
     // shifting the sound ahead of the picture by the gap's length.
-    // The contiguous window above remains the fallback anchor for any
-    // segment whose timing never sealed.
-    let picked_indices: Vec<u64> = picked
-        .iter()
-        .filter_map(|path| clipcap::segment_index(path))
-        .collect();
-    let windows = if picked_indices.len() == picked.len() {
-        let timings = shared.segment_timings.lock().unwrap().clone();
-        clipcap::segment_windows(&picked_indices, &timings, start_us)
-    } else {
-        (0..picked.len())
-            .map(|i| {
-                let start = start_us + i as i64 * clipcap::SEGMENT_US;
-                (start, start + clipcap::SEGMENT_US)
-            })
-            .collect()
-    };
+    // The first picked bundle's start remains the fallback anchor for
+    // any bundle whose timing never sealed.
+    let timings = shared.segment_timings.lock().unwrap().clone();
+    let windows = clipcap::segment_windows(&picked_indices, &timings, fallback_start_us);
     let gaps = windows
         .windows(2)
         .filter(|pair| pair[1].0 > pair[0].1)
         .count();
-    let union_start_us = windows.first().map(|w| w.0).unwrap_or(start_us);
+    let union_start_us = windows.first().map(|w| w.0).unwrap_or(fallback_start_us);
     let union_end_us = windows.last().map(|w| w.1).unwrap_or(end_us);
-    let pcm_chunks = clipcap::list_pcm_chunks(ring_dir);
 
     let (fg_pid, fg_name) = foreground_label();
     let own_name = process_name(std::process::id()).unwrap_or_default();
@@ -180,70 +148,100 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let part_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.mkv.part"));
-    // Build the assembly input. H.264 ring: byte-concatenate the TS
-    // segments into one temp stream — their timestamps are continuous by
-    // construction, so the assembly remux is a plain stream copy with no
-    // per-segment offset math (which is what used to stretch clips past
-    // their length and judder every second). AV1 ring (TS cannot carry
-    // AV1): generate a playlist over the picked fMP4 segments and let
-    // the HLS demuxer walk their continuous timeline instead — still a
-    // pure stream copy.
-    let input_path = if clipcap::is_av1_codec(&codec) {
-        let picked_idx: Vec<(u64, String)> = picked
-            .iter()
-            .filter_map(|path| {
-                Some((
-                    clipcap::segment_index(path)?,
-                    path.file_name()?.to_string_lossy().into_owned(),
-                ))
-            })
-            .collect();
-        let inits = shared.ring_inits.lock().unwrap().clone();
-        let playlist_path = ring_dir.join(format!("playlist-{}-{unique}.m3u8", std::process::id()));
-        let text = clipcap::hls_playlist_text(&picked_idx, &inits);
-        if let Err(error) = std::fs::write(&playlist_path, text) {
-            fail(format!("write playlist: {error}"));
-            return;
-        }
-        playlist_path
-    } else {
-        let concat_path = ring_dir.join(format!("concat-{}-{unique}.ts", std::process::id()));
-        let concat_result = (|| -> std::io::Result<()> {
-            let mut out_file = std::fs::File::create(&concat_path)?;
-            for segment in &picked {
-                let mut in_file = std::fs::File::open(segment)?;
-                std::io::copy(&mut in_file, &mut out_file)?;
-            }
-            Ok(())
-        })();
-        if let Err(error) = concat_result {
-            let _ = std::fs::remove_file(&concat_path);
-            fail(format!("concat segments: {error}"));
-            return;
-        }
-        concat_path
+    // Scratch dir for the files the mux needs: materialised from RAM
+    // only now, deleted wholesale right after the mux.
+    let temp_dir =
+        Path::new(&config.ring_dir).join(format!("assemble-{}-{unique}", std::process::id()));
+    if let Err(error) = std::fs::create_dir_all(&temp_dir) {
+        fail(format!("assembly temp dir: {error}"));
+        return;
+    }
+    let cleanup_temp = |dir: &Path| {
+        let _ = std::fs::remove_dir_all(dir);
     };
-    // Render each role's PCM chunks onto the picked segments' wall-clock
-    // windows, concatenated in segment order. Raw tracks are always
-    // s16le; ffmpeg turns them into AAC while the video itself is
-    // stream-copied.
+    // Build the assembly input. H.264 buffer: write the picked TS
+    // bundles back-to-back into one temp stream — their timestamps are
+    // continuous by construction, so the assembly remux is a plain
+    // stream copy with no per-bundle offset math (which is what used
+    // to stretch clips past their length and judder every second).
+    // AV1 buffer (TS cannot carry AV1): rebuild each bundle as a
+    // standalone fMP4 segment file (session header + fragment), write
+    // the per-session init files, and generate a playlist over them so
+    // the HLS demuxer walks their continuous timeline — still a pure
+    // stream copy.
+    let input_result: Result<PathBuf, String> = (|| {
+        if av1 {
+            let mut inits: Vec<(u64, String)> = Vec::new();
+            for bundle in &picked {
+                let header = bundle.header.as_deref().ok_or("missing session header")?;
+                let seg_name = format!("seg{:06}.mp4", bundle.index);
+                let mut file = std::fs::File::create(temp_dir.join(&seg_name))
+                    .map_err(|error| error.to_string())?;
+                file.write_all(header).map_err(|error| error.to_string())?;
+                file.write_all(&bundle.data)
+                    .map_err(|error| error.to_string())?;
+                if !inits
+                    .iter()
+                    .any(|(start, _)| *start == bundle.session_start)
+                {
+                    let init_name = format!("init-{}.mp4", bundle.session_start);
+                    std::fs::write(temp_dir.join(&init_name), header)
+                        .map_err(|error| error.to_string())?;
+                    inits.push((bundle.session_start, init_name));
+                }
+            }
+            let picked_pairs: Vec<(u64, String)> = picked
+                .iter()
+                .map(|bundle| (bundle.index, format!("seg{:06}.mp4", bundle.index)))
+                .collect();
+            let playlist_path =
+                temp_dir.join(format!("playlist-{}-{unique}.m3u8", std::process::id()));
+            std::fs::write(
+                &playlist_path,
+                clipcap::hls_playlist_text(&picked_pairs, &inits),
+            )
+            .map_err(|error| error.to_string())?;
+            Ok(playlist_path)
+        } else {
+            let concat_path = temp_dir.join(format!("concat-{}-{unique}.ts", std::process::id()));
+            let mut file = std::fs::File::create(&concat_path).map_err(|e| e.to_string())?;
+            for bundle in &picked {
+                file.write_all(&bundle.data)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(concat_path)
+        }
+    })();
+    let input_path = match input_result {
+        Ok(path) => path,
+        Err(error) => {
+            cleanup_temp(&temp_dir);
+            fail(format!("materialise clip input: {error}"));
+            return;
+        }
+    };
+    // Render each role's in-RAM blocks onto the picked bundles'
+    // wall-clock windows, concatenated in bundle order. Raw tracks are
+    // always s16le; ffmpeg turns them into AAC while the video itself
+    // is stream-copied.
     let mut raw_tracks: Vec<RawAudioTrack> = Vec::new();
     let mut rendered_roles: Vec<(String, String)> = Vec::new();
     let mut render_error: Option<String> = None;
     for (role, track_label) in &tracks {
-        let chunks = clipcap::pcm_track_chunks(&pcm_chunks, role, union_start_us, union_end_us);
-        let Some(first) = chunks.first() else {
+        let all_blocks = shared.audio.lock().unwrap().blocks_snapshot(role);
+        let blocks = clipcap::pcm_track_blocks(&all_blocks, union_start_us, union_end_us);
+        let Some(first) = blocks.first() else {
             continue;
         };
         let sample_rate = first.sample_rate;
         let channels = first.channels;
         let index = raw_tracks.len();
-        let path = ring_dir.join(format!("track-{index}-{role}-{unique}.raw"));
+        let path = temp_dir.join(format!("track-{index}-{role}-{unique}.raw"));
         let rendered = std::fs::File::create(&path)
             .map_err(|error| error.to_string())
             .and_then(|mut file| {
-                clipcap::render_pcm_track_windows(
-                    &chunks,
+                clipcap::render_pcm_blocks_windows(
+                    &blocks,
                     &windows,
                     sample_rate,
                     channels,
@@ -253,7 +251,6 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
             });
         if let Err(error) = rendered {
             render_error = Some(format!("render audio {role}: {error}"));
-            let _ = std::fs::remove_file(&path);
             break;
         }
         raw_tracks.push(RawAudioTrack {
@@ -265,26 +262,20 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
         rendered_roles.push((role.clone(), track_label.clone()));
     }
     if let Some(error) = render_error {
-        for track in &raw_tracks {
-            let _ = std::fs::remove_file(&track.path);
-        }
-        let _ = std::fs::remove_file(&input_path);
+        cleanup_temp(&temp_dir);
         fail(error);
         return;
     }
     let args = clipcap::clip_assemble_args(&input_path, &part_path, &label, &raw_tracks);
     engine_log(&format!(
-        "clip window {start_us}..{end_us} us ({} audio track(s), {gaps} restart gap(s) skipped); {}",
+        "clip window {union_start_us}..{union_end_us} us ({} audio track(s), {gaps} restart gap(s) skipped); {}",
         raw_tracks.len(),
         args.join(" ")
     ));
     let output = cutgut::ffmpeg::command(&config.ffmpeg_path)
         .args(&args)
         .output();
-    let _ = std::fs::remove_file(&input_path);
-    for track in &raw_tracks {
-        let _ = std::fs::remove_file(&track.path);
-    }
+    cleanup_temp(&temp_dir);
     match output {
         Ok(out) if out.status.success() && part_path.is_file() => {
             if let Err(error) = std::fs::rename(&part_path, &final_path) {

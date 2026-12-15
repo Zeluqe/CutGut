@@ -54,9 +54,9 @@ boundary). Clips are filed under the game/app that was in the foreground
   in DXGI output numbering (the numbering `ddagrab` and the settings
   picker use) by matching the GDI device name (`\\.\DISPLAYn`), not
   by enumeration position, whose order differs between GDI and DXGI.
-- **Audio:** WASAPI event-driven capture threads write one-second,
-  timestamped PCM chunk files (`pcm-<role>-<rate>-<channels>-<start_us>.raw`)
-  straight into the ring directory, never into the video process. Every
+- **Audio:** WASAPI event-driven capture threads accumulate one-second
+  s16le PCM blocks in RAM (each stamped with the wall-clock time of its
+  first sample), never into the video process and never onto disk. Every
   source stays its own track in the clip. Which sources exist is driven
   by the audio mode plus a live scan of WASAPI render sessions on the
   default output (process id + peak meter per session), re-run every
@@ -84,14 +84,15 @@ boundary). Clips are filed under the game/app that was in the foreground
   respawns no longer gap or restart them.
   
   WASAPI mix formats (float32, signed 16-bit and unsigned 8-bit) are
-  converted to s16le on capture. Chunks are named by the wall-clock time of
-  their first sample; idle endpoints are padded with silence and bursts
-  more than 40 ms ahead of the clock are dropped, so a track neither drifts
-  nor runs away. A reconnect starts a fresh chunk timeline.
-- **Clip assembly** cuts each selected video segment's audio over that
-  segment's own sealed wall-clock window (`SegmentTiming`;
-  `clipcap::segment_windows`), rendering every role's chunks overlapping
-  each window (silence-filled where a window has no surviving chunks) and
+  converted to s16le on capture. Blocks are stamped with the wall-clock
+  time of their first sample; idle endpoints are padded with silence and
+  bursts more than 40 ms ahead of the clock are dropped, so a track neither
+  drifts nor runs away. A reconnect starts a fresh block timeline on the
+  same in-RAM deque.
+- **Clip assembly** cuts each selected video bundle's audio over that
+  bundle's own sealed wall-clock window (`SegmentTiming`;
+  `clipcap::segment_windows`), rendering every role's blocks overlapping
+  each window (silence-filled where a window has no surviving blocks) and
   concatenating the per-segment renders, so restart gaps in the ring are
   skipped rather than played and audio never drifts off its picture.
   The rendered tracks are encoded to AAC while the video is
@@ -142,10 +143,10 @@ capture graph can change cleanly.
 
 - No polling loops anywhere: the engine waits on window messages, WASAPI
   event handles and process handles only. A 5 s housekeeping tick prunes
-  old ring segments/PCM chunks, re-reads the foreground window for the
+  old RAM bundles/blocks, re-reads the foreground window for the
   next clip's label, and runs the auto-monitor follow check. Between
   passes the thread blocks on the session event (no polling), and a
-  pass is a directory scan plus a few Win32 queries, so its cost is
+  pass is a few deque pops plus Win32 queries, so its cost is
   unmeasurable next to capture/encode and it does no per-frame work;
   the only expensive housekeeping-triggered event is a monitor-switch
   capture restart, throttled to at most once per 15 s.
@@ -166,7 +167,7 @@ uses only documented, user-mode Windows APIs, in its own process:
 | `RegisterHotKey` | global clip hotkey |
 | DXGI Desktop Duplication (`ddagrab`) | screen capture — the same mechanism OBS and ShareX use |
 | WASAPI loopback / process loopback | per-application audio capture |
-| ordinary file I/O | PCM chunk ring + assembled clips (same machine, same user) |
+| ordinary file I/O | assembled clips, manifests, logs (same machine, same user); the replay buffer itself is RAM-only and writes nothing while recording |
 
 It never does any of the following: inject code into other processes, hook
 Present/DXGI functions, install drivers, read other processes' memory,
@@ -187,20 +188,28 @@ testing).
   the *set of base tracks* (system safety mix, chosen microphone) and
   the mode/threshold/lists themselves are recorder-start settings:
   changing them in the GUI restarts the recorder.
-- The replay ring is half-second video segment files plus one-second raw
-  PCM chunks on disk (default clips folder's sibling `recorder-ring` under
-  `%APPDATA%\CutGut`), not a RAM arena yet; old files are deleted as they age
-  out and the whole ring is cleared on shutdown.
-- Audio is anchored per segment, not per clip. Housekeeping seals each
-  closed segment's wall-clock span (`SegmentTiming`, derived from the
-  segment file's mtime) as segments close, and clip assembly cuts every
-  track's audio per selected segment window (`clipcap::segment_windows`),
-  skipping the wall-clock gaps a session restart leaves in the ring
-  instead of playing them — a window with no surviving chunks renders
-  as silence, so audio stays glued to the video segment it was cut for
-  across respawns, with no A/V offset after a splice. Device reconnects
-  still leave a short silent gap inside their chunks instead of
-  stretching/drifting.
+- The replay buffer is entirely in RAM: the capture FFmpeg streams to a
+  pipe (`pipe:1` — fragmented MP4 for AV1/HEVC, MPEG-TS for H.264) and a
+  reader thread seals ~0.5 s bundles into a deque, each paired with its
+  fMP4 session header (`ftyp`+`moov`) or cut at TS packet boundaries,
+  pruning bundles older than the clip length (+5 s grace) as new ones
+  arrive; WASAPI tracks keep matching one-second PCM blocks the same
+  way. Recording therefore performs zero disk writes (0 B/s in Resource
+  Monitor); the `recorder-ring` dir under `%APPDATA%\CutGut` only holds
+  the transient scratch dir assembly materialises for the final mux.
+  The whole buffer is dropped on shutdown or a codec-family switch.
+  With **Record only in games** on, the capture session does not even
+  start while the bare desktop is focused — housekeeping launches it
+  automatically once a game/app window takes the foreground.
+- Audio is anchored per bundle, not per clip. The reader thread seals
+  each bundle's wall-clock span (`SegmentTiming`) the moment it completes
+  on the pipe, and clip assembly cuts every track's audio per selected
+  bundle window (`clipcap::segment_windows`), skipping the wall-clock
+  gaps a session restart leaves in the buffer instead of playing them —
+  a window with no surviving blocks renders as silence, so audio stays
+  glued to the video bundle it was cut for across respawns, with no A/V
+  offset after a splice. Device reconnects still leave a short silent
+  gap inside their blocks instead of stretching/drifting.
 - An auto-monitor switch splices segments captured at possibly
   different resolutions into one clip. The segment grid and timestamps
   stay exact, but mid-stream resolution changes are handled unevenly
@@ -213,21 +222,22 @@ testing).
 ## Orphaned capture processes
 
 If the recorder process dies without its graceful teardown (crash,
-force-kill), its capture FFmpeg can survive as an orphan: it keeps
-writing segments into the shared ring and holds a DXGI duplication
-session, so every new capture then dies instantly ("Too many open
-duplication sessions" / "Device or resource busy") and clip assembly
-used to fail on missing init segments. Three layers prevent that:
+force-kill), its capture FFmpeg can survive as an orphan: it still
+holds a DXGI duplication session, so every new capture then dies
+instantly ("Too many open duplication sessions" / "Device or resource
+busy"). (Its pipe output goes nowhere once the recorder is gone.)
+Three layers prevent that:
 
 - capture FFmpeg processes are assigned to a job object with
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` where the OS allows setting it,
   so they die with the recorder even on force-kill;
 - at startup the recorder sweeps for leftover capture FFmpeg processes
   (ffmpeg image whose command line contains `ddagrab` and this ring's
-  path) from previous incarnations and terminates them before clearing
-  the ring;
-- clip assembly drops segments whose owning init segment file never
-  landed, degrading to a shorter clip instead of failing outright.
+  path — carried as the `recorder_ring_dir=` global-metadata marker,
+  since the stream itself now goes to a pipe) from previous
+  incarnations and terminates them before clearing the ring;
+- clip assembly drops bundles whose session header (`ftyp`+`moov`)
+  never arrived, degrading to a shorter clip instead of failing outright.
 
 ## Files and logs
 
@@ -245,3 +255,6 @@ used to fail on missing init segments. Three layers prevent that:
 - Manual smoke: run `CutGut.exe --recorder <config.json>`, send
   `{"cmd":"clip"}` on stdin, verify `clip_ready` and the resulting file with
   `ffprobe` (video stream, one AAC track per audio source, titles intact).
+  While recording, the ring dir must stay empty and Resource Monitor
+  must show 0 B/s disk writes for the recorder; the `assemble-*` scratch
+  dir appears only during the clip mux and is removed right after.

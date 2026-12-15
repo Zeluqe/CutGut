@@ -493,7 +493,9 @@ pub(super) fn spawn_capture_ffmpeg(
     command
         .args(args)
         .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null());
+        // The encoded stream is read from the pipe by the capture reader
+        // thread and buffered in RAM — recording writes nothing to disk.
+        .stdout(std::process::Stdio::piped());
     if let Ok(file) = ffmpeg_stderr {
         command.stderr(std::process::Stdio::from(file));
     }
@@ -522,6 +524,256 @@ pub(super) fn spawn_capture_ffmpeg(
         }
     };
     Some(child)
+}
+
+/// One sealed unit of the in-RAM replay buffer: a fragmented-MP4
+/// fragment (`moof`+`mdat`, AV1/HEVC) or a ~0.5 s MPEG-TS bundle
+/// (H.264), with the wall-clock span `[start_us, end_us)` it covers.
+/// AV1 bundles also carry their capture session's header (`ftyp` +
+/// `moov`, shared via `Arc`) so assembly can rebuild standalone
+/// segment files at clip time; `session_start` is the ring index of
+/// the session's first bundle (its `init-<session_start>.mp4` name).
+#[derive(Clone)]
+pub(super) struct VideoBundle {
+    pub(super) index: u64,
+    pub(super) session_start: u64,
+    pub(super) start_us: i64,
+    pub(super) end_us: i64,
+    pub(super) header: Option<Arc<Vec<u8>>>,
+    pub(super) data: Arc<Vec<u8>>,
+}
+
+/// Boxes the capture pipe in order: session header (`ftyp`, `moov`, plus
+/// anything else before the first fragment) is collected once, then every
+/// `moof`+`mdat` pair is emitted as one fragment tagged with a clone of
+/// the header. Feeds may split boxes anywhere; an incomplete tail box
+/// waits for the next feed (and is dropped at EOF). The 64-bit largesize
+/// form is understood; a corrupt size resyncs by dropping one byte.
+/// One emitted fMP4 fragment: the session header to pair with it (if
+/// the init segment arrived) and the `moof`+`mdat` bytes.
+type Fmp4Fragment = (Option<Arc<Vec<u8>>>, Vec<u8>);
+
+struct Fmp4Parser {
+    buf: Vec<u8>,
+    header_bytes: Vec<u8>,
+    header: Option<Arc<Vec<u8>>>,
+    fragment: Vec<u8>,
+    in_fragment: bool,
+}
+
+impl Fmp4Parser {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            header_bytes: Vec::new(),
+            header: None,
+            fragment: Vec::new(),
+            in_fragment: false,
+        }
+    }
+
+    fn feed(&mut self, data: &[u8]) -> Vec<Fmp4Fragment> {
+        self.buf.extend_from_slice(data);
+        let mut emitted = Vec::new();
+        loop {
+            if self.buf.len() < 8 {
+                break;
+            }
+            let size32 = u32::from_be_bytes([self.buf[0], self.buf[1], self.buf[2], self.buf[3]]);
+            let (size, header_len) = if size32 == 1 {
+                if self.buf.len() < 16 {
+                    break;
+                }
+                let large = u64::from_be_bytes(self.buf[8..16].try_into().unwrap());
+                (large as usize, 16usize)
+            } else if size32 == 0 {
+                // Box extends to EOF — never in a live fragment stream;
+                // wait for more (it will be dropped at EOF).
+                break;
+            } else {
+                (size32 as usize, 8usize)
+            };
+            if size < header_len {
+                // Corrupt size: resync by one byte rather than wedging.
+                self.buf.drain(..1);
+                continue;
+            }
+            if self.buf.len() < size {
+                break;
+            }
+            let ty = [self.buf[4], self.buf[5], self.buf[6], self.buf[7]];
+            let body: Vec<u8> = self.buf.drain(..size).collect();
+            match &ty {
+                b"ftyp" => {
+                    if self.in_fragment {
+                        self.fragment.extend_from_slice(&body);
+                    } else {
+                        // A fresh init segment: any earlier header is stale.
+                        self.header_bytes.clear();
+                        self.header = None;
+                        self.header_bytes.extend_from_slice(&body);
+                    }
+                }
+                b"moov" => {
+                    if self.in_fragment {
+                        self.fragment.extend_from_slice(&body);
+                    } else {
+                        self.header_bytes.extend_from_slice(&body);
+                        self.header = Some(Arc::new(std::mem::take(&mut self.header_bytes)));
+                    }
+                }
+                b"moof" => {
+                    self.in_fragment = true;
+                    self.fragment.extend_from_slice(&body);
+                }
+                b"mdat" => {
+                    self.fragment.extend_from_slice(&body);
+                    if self.in_fragment {
+                        emitted.push((self.header.clone(), std::mem::take(&mut self.fragment)));
+                    } else {
+                        self.fragment.clear();
+                    }
+                    self.in_fragment = false;
+                }
+                _ => {
+                    if self.in_fragment || self.header.is_some() {
+                        self.fragment.extend_from_slice(&body);
+                    } else {
+                        self.header_bytes.extend_from_slice(&body);
+                    }
+                }
+            }
+        }
+        emitted
+    }
+}
+
+/// Cuts the H.264 MPEG-TS pipe into ~0.5 s bundles at packet boundaries.
+/// Timestamps inside the TS stream are continuous (no reset), so the
+/// bundles reassemble byte-for-byte at clip time; bundles only need
+/// wall-clock spans for audio cutting. A partial packet at EOF is
+/// dropped.
+struct TsBundler {
+    buf: Vec<u8>,
+    since_us: Option<i64>,
+}
+
+const TS_PACKET_BYTES: usize = 188;
+
+impl TsBundler {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            since_us: None,
+        }
+    }
+
+    fn feed(&mut self, data: &[u8], now_us: i64) -> Vec<Vec<u8>> {
+        if self.buf.is_empty() {
+            self.since_us = Some(now_us);
+        }
+        self.buf.extend_from_slice(data);
+        let mut sealed = Vec::new();
+        while self.buf.len() >= TS_PACKET_BYTES {
+            let started = self.since_us.unwrap_or(now_us);
+            if now_us - started < clipcap::SEGMENT_US {
+                break;
+            }
+            let whole = self.buf.len() / TS_PACKET_BYTES * TS_PACKET_BYTES;
+            sealed.push(self.buf.drain(..whole).collect());
+            self.since_us = if self.buf.is_empty() {
+                None
+            } else {
+                Some(now_us)
+            };
+        }
+        sealed
+    }
+}
+
+/// Drains one capture session's stdout pipe into the shared RAM buffer:
+/// seals each fragment/bundle with its wall-clock span, records the
+/// matching `SegmentTiming`, and prunes bundles older than the keep
+/// window. Runs until the pipe closes (ffmpeg exit or teardown); the
+/// death watcher owns restart decisions.
+pub(super) fn spawn_capture_reader(
+    shared: Arc<Shared>,
+    mut stdout: std::process::ChildStdout,
+    av1: bool,
+    keep_us: i64,
+) {
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut parser = Fmp4Parser::new();
+        let mut bundler = TsBundler::new();
+        let mut session_start: Option<u64> = None;
+        let mut prev_end_us: Option<i64> = None;
+        let mut chunk = vec![0u8; 64 * 1024];
+        loop {
+            let read = match stdout.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(error) => {
+                    engine_log(&format!("capture reader: pipe read failed: {error}"));
+                    break;
+                }
+            };
+            let now_us = unix_micros_now();
+            let sealed: Vec<Fmp4Fragment> = if av1 {
+                parser.feed(&chunk[..read])
+            } else {
+                bundler
+                    .feed(&chunk[..read], now_us)
+                    .into_iter()
+                    .map(|bytes| (None, bytes))
+                    .collect()
+            };
+            for (header, data) in sealed {
+                let end_us = unix_micros_now();
+                let index = shared.next_video_index.fetch_add(1, Ordering::SeqCst);
+                let start_of_session = *session_start.get_or_insert(index);
+                let start_us = prev_end_us.unwrap_or(end_us - clipcap::SEGMENT_US);
+                prev_end_us = Some(end_us);
+                let bundle = VideoBundle {
+                    index,
+                    session_start: start_of_session,
+                    start_us,
+                    end_us,
+                    header,
+                    data: Arc::new(data),
+                };
+                shared
+                    .segment_timings
+                    .lock()
+                    .unwrap()
+                    .push(clipcap::SegmentTiming {
+                        index,
+                        start_us,
+                        end_us,
+                    });
+                let mut bundles = shared.video_bundles.lock().unwrap();
+                bundles.push_back(bundle);
+                let cutoff = unix_micros_now() - keep_us;
+                while bundles.front().is_some_and(|front| front.end_us < cutoff) {
+                    bundles.pop_front();
+                }
+            }
+        }
+        engine_log("capture reader: pipe closed");
+    });
+}
+
+/// Whether a foreground window counts as "the desktop" for games-only
+/// recording: no foreground window, the shell itself, or an
+/// unidentified pid. Pure, so the table is unit-testable.
+fn is_desktop_label(pid: u32, stem: &str) -> bool {
+    pid == 0 || stem.is_empty() || stem.eq_ignore_ascii_case("explorer")
+}
+
+/// True while nothing a user would call a game/app is in the foreground.
+pub(super) fn foreground_is_desktop() -> bool {
+    let (pid, stem) = foreground_label();
+    is_desktop_label(pid, &stem)
 }
 
 /// Watches one capture ffmpeg process handle: a genuine death (the
@@ -618,16 +870,22 @@ fn monitor_follow_decision(
 }
 
 pub(super) fn maybe_follow_monitor(shared: &Shared) {
-    let (auto, current) = {
+    let (auto, current, has_child) = {
         let guard = shared.engine.lock().unwrap();
         match &*guard {
             Some(engine) => (
                 engine.config.monitor_idx == u32::MAX && engine.config.monitor_follow_focus,
                 engine.monitor_idx,
+                engine.ffmpeg_child.is_some(),
             ),
             None => return,
         }
     };
+    // A gated games-only session has no capture to move yet; following
+    // now would only churn restarts before the first game appears.
+    if !has_child {
+        return;
+    }
     let fg_pid = foreground_pid();
     let stem_of = |pid: u32| {
         process_name(pid)
@@ -714,7 +972,114 @@ pub(super) fn teardown_session(shared: &Shared) {
 
 #[cfg(test)]
 mod tests {
-    use super::{dxgi_index_for_device, monitor_follow_decision};
+    use super::{
+        dxgi_index_for_device, is_desktop_label, monitor_follow_decision, Fmp4Parser, TsBundler,
+        TS_PACKET_BYTES,
+    };
+
+    fn bx(ty: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut out = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
+        out.extend_from_slice(ty);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn fmp4_parser_pairs_fragments_with_session_header_across_splits() {
+        let ftyp = bx(b"ftyp", b"isomiso2");
+        let moov = bx(b"moov", b"mvhd\0\0\0\0");
+        let frag1 = [bx(b"moof", b"\x01\x02"), bx(b"mdat", b"AAAA")].concat();
+        let frag2 = [bx(b"moof", b"\x03"), bx(b"mdat", b"BBBBBB")].concat();
+        let mut stream = ftyp.clone();
+        stream.extend_from_slice(&moov);
+        stream.extend_from_slice(&frag1);
+        stream.extend_from_slice(&frag2);
+        // Feed in awkward 7-byte chunks: boxes split mid-header and
+        // mid-payload must still parse into exactly header+fragment.
+        let mut parser = Fmp4Parser::new();
+        let mut emitted = Vec::new();
+        for chunk in stream.chunks(7) {
+            emitted.extend(parser.feed(chunk));
+        }
+        assert_eq!(emitted.len(), 2);
+        let mut expect_header = ftyp;
+        expect_header.extend_from_slice(&moov);
+        assert_eq!(
+            emitted[0].0.as_deref().map(|v| v.as_slice()),
+            Some(expect_header.as_slice())
+        );
+        assert_eq!(emitted[0].1, frag1);
+        assert_eq!(emitted[1].1, frag2);
+        assert_eq!(
+            emitted[1].0.as_deref().map(|v| v.as_slice()),
+            Some(expect_header.as_slice())
+        );
+    }
+
+    #[test]
+    fn fmp4_parser_holds_incomplete_tail_until_completed() {
+        let mut parser = Fmp4Parser::new();
+        let moof = bx(b"moof", b"x");
+        let mdat = bx(b"mdat", b"yy");
+        let mut stream = bx(b"ftyp", b"f");
+        stream.extend_from_slice(&bx(b"moov", b"m"));
+        stream.extend_from_slice(&moof);
+        stream.extend_from_slice(&mdat[..5]);
+        // Partial mdat: nothing emitted yet (the stream stays open).
+        assert!(parser.feed(&stream).is_empty());
+        let emitted = parser.feed(&mdat[5..]);
+        assert_eq!(emitted.len(), 1);
+        let mut expect_frag = moof;
+        expect_frag.extend_from_slice(&mdat);
+        assert_eq!(emitted[0].1, expect_frag);
+    }
+
+    #[test]
+    fn ts_bundler_seals_whole_packets_after_half_a_second() {
+        let packet = |tag: u8| {
+            let mut p = vec![0x47u8; TS_PACKET_BYTES];
+            p[1] = tag;
+            p
+        };
+        let mut bundler = TsBundler::new();
+        assert!(bundler.feed(&packet(1), 0).is_empty());
+        assert!(bundler.feed(&packet(2), 400_000).is_empty());
+        // Past the 0.5 s mark the buffered whole packets seal as one
+        // bundle, partial trailing packet excluded.
+        let partial = &packet(4)[..100];
+        let sealed = bundler.feed(&[packet(3), partial.to_vec()].concat(), 600_000);
+        assert_eq!(sealed.len(), 1);
+        assert_eq!(sealed[0].len(), 3 * TS_PACKET_BYTES);
+        assert_eq!(sealed[0][1], 1);
+        assert_eq!(sealed[0][TS_PACKET_BYTES + 1], 2);
+        assert_eq!(sealed[0][2 * TS_PACKET_BYTES + 1], 3);
+        // The remainder (100 bytes of packet 4 plus packet 5) seals
+        // once another half second has passed, at a packet boundary
+        // measured from the original stream start: only whole packets
+        // come out, so the 100-byte stub delays packet 5's sealing
+        // until it is completed by a later feed.
+        assert!(bundler.feed(&packet(5), 800_000).is_empty());
+        let sealed = bundler.feed(&packet(6), 1_200_000);
+        assert_eq!(sealed.len(), 1);
+        // Bundles cut at 188-byte multiples of the buffered bytes, so
+        // concatenated bundles reproduce the exact TS stream even
+        // though a bundle boundary can fall mid-packet. Packet 4's
+        // sync+tag lead this bundle.
+        assert_eq!(sealed[0].len(), TS_PACKET_BYTES * 2);
+        assert_eq!(sealed[0][0], 0x47);
+        assert_eq!(sealed[0][1], 4);
+    }
+
+    #[test]
+    fn desktop_label_table() {
+        assert!(is_desktop_label(0, ""));
+        assert!(is_desktop_label(0, "game"));
+        assert!(is_desktop_label(1234, ""));
+        assert!(is_desktop_label(1234, "explorer"));
+        assert!(is_desktop_label(1234, "Explorer"));
+        assert!(!is_desktop_label(1234, "Counter-Strike 2"));
+        assert!(!is_desktop_label(1234, "explorer.exe"));
+    }
 
     #[test]
     fn monitor_follow_decision_table() {

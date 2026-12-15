@@ -3,23 +3,25 @@
 //! A hidden-window process that owns the whole capture session:
 //!
 //! * video comes from FFmpeg's `ddagrab` (DXGI Desktop Duplication — an OS
-//!   API, no injection into any game) encoded by a hardware encoder into
-//!   half-second segments in a ring folder;
+//!   API, no injection into any game) encoded by a hardware encoder and
+//!   streamed to a pipe, where a reader thread seals it into half-second
+//!   bundles in an in-RAM replay buffer — recording never touches the disk;
 //! * audio comes from WASAPI threads owned here, managed for the whole
 //!   process lifetime — the microphone, the system safety mix (output
 //!   loopback), and per-application process-loopback tracks for every
 //!   app that is actually sounding (live session scan), Discord, and
-//!   the always/never lists — each writing one-second s16le PCM chunks
-//!   with a wall-clock timestamp in their file name;
+//!   the always/never lists — each accumulating one-second s16le PCM
+//!   blocks in RAM, stamped with their wall-clock start time;
 //! * the global hotkey (`RegisterHotKey`, no keyboard hook) and stdin IPC
 //!   commands arrive on a message-only window and simply trigger the clip
-//!   assembly: video segments are stream-copied, and the audio chunks that
-//!   overlap the same wall-clock window are rendered into AAC tracks.
+//!   assembly: the picked RAM bundles/blocks are materialised into temp
+//!   files only for the final mux (video stream-copied, audio rendered
+//!   into AAC tracks) and deleted right after.
 //!
 //! Everything waits on OS events (window messages, WASAPI event handles,
 //! pipe/process handles). There are no polling loops; the only timed wait is
-//! the ring housekeeping, which wakes a few times a minute to delete expired
-//! segments on a lowest-priority thread.
+//! the buffer housekeeping, which wakes a few times a minute to prune
+//! expired bundles/blocks from RAM.
 //!
 //! Anticheat stance: official user-mode APIs only, no DLL injection, no
 //! hooks, no driver, no process-memory access, no elevation. Process
@@ -31,6 +33,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -63,15 +66,15 @@ mod assembly;
 mod audio_capture;
 mod video_capture;
 
-use assembly::{assemble_clip, record_segment_timings};
+use assembly::assemble_clip;
 pub use audio_capture::{
     list_audio_session_apps, list_capture_devices, AudioSessionApp, CaptureDevice,
 };
 use audio_capture::{stop_all_audio_tracks, sync_audio_tracks, AudioManager};
 use video_capture::{
-    create_capture_job, foreground_label, maybe_follow_monitor, resolve_monitor, run_ffmpeg_probe,
-    spawn_capture_ffmpeg, spawn_capture_watcher, sweep_orphan_captures, teardown_session,
-    ProcessEntry32W,
+    create_capture_job, foreground_is_desktop, foreground_label, maybe_follow_monitor,
+    resolve_monitor, run_ffmpeg_probe, spawn_capture_ffmpeg, spawn_capture_reader,
+    spawn_capture_watcher, sweep_orphan_captures, teardown_session, ProcessEntry32W, VideoBundle,
 };
 
 const WM_APP: u32 = 0x8000;
@@ -376,22 +379,33 @@ struct Shared {
     /// Unix time of the last auto-monitor switch; throttles follow
     /// restarts when the foreground hops between monitors.
     last_monitor_switch_unix: AtomicI64,
-    /// AV1 init segment per ring session: (first segment index, file name).
-    /// The ring survives respawns (numbering continues), so clips can span
-    /// sessions; pruned together with the segments referencing them.
+    /// AV1 init segment per ring session: (first bundle index, file
+    /// name). The buffer survives respawns (numbering continues), so
+    /// clips can span sessions; pruned together with the bundles
+    /// referencing them. Only the names live here — the header bytes
+    /// travel inside the bundles themselves.
     ring_inits: Mutex<Vec<(u64, String)>>,
-    /// First segment index of every capture session this process has
-    /// spawned (both ring formats). A finished session's final segment is
-    /// excluded from clips (see `clipcap::drop_session_final_segments`).
+    /// First bundle index of every capture session this process has
+    /// spawned (both formats). A finished session's final bundle is
+    /// excluded from clips (see `clipcap::drop_session_final_indices`).
     session_starts: Mutex<Vec<u64>>,
-    /// Sealed wall-clock spans of closed ring segments, ascending by
-    /// index. Housekeeping (and assembly, for segments closed since the
-    /// last pass) records each segment's span from its file mtime, so
-    /// assembly can cut every track's audio per selected segment and
-    /// skip the wall-clock gaps a session restart leaves in the ring,
-    /// instead of anchoring one window to the last segment (which
-    /// shifted audio forward by every gap inside the clip).
+    /// Sealed wall-clock spans of closed ring bundles, ascending by
+    /// index. The reader thread seals each bundle's span the moment it
+    /// completes on the capture pipe, so assembly can cut every track's
+    /// audio per selected bundle and skip the wall-clock gaps a
+    /// session restart leaves in the buffer, instead of anchoring one
+    /// window to the last bundle (which shifted audio forward by every
+    /// gap inside the clip).
     segment_timings: Mutex<Vec<clipcap::SegmentTiming>>,
+    /// In-RAM replay buffer of sealed video bundles, ascending by
+    /// index (front = oldest). The reader thread appends and prunes;
+    /// assembly snapshots the `Arc` payloads it needs. Nothing here
+    /// ever touches the disk while recording.
+    video_bundles: Mutex<VecDeque<VideoBundle>>,
+    /// Next ring index to assign (monotonic across session respawns,
+    /// like the old segment file numbering; reset only on a
+    /// codec-family switch or engine stop).
+    next_video_index: AtomicU64,
     /// Delay before the next respawn after a capture-ffmpeg death; backs
     /// off when sessions die within seconds (exclusive-fullscreen loop).
     respawn_delay_ms: AtomicU64,
@@ -508,11 +522,12 @@ fn start_engine_inner(shared: Arc<Shared>) {
     // stall capture; later respawns leave them untouched.
     sync_audio_tracks(&shared);
 
-    // The ring survives session restarts: segment numbering continues
-    // where the previous session stopped, so buffered footage is kept
-    // across respawns (retarget, watchdog, access-lost recovery) and
-    // assembly splices over the restart. Only a codec-family switch
-    // (AV1 <-> H.264 containers differ) clears it.
+    // The RAM buffer survives session restarts: bundle numbering
+    // continues where the previous session stopped, so buffered
+    // footage is kept across respawns (retarget, watchdog,
+    // access-lost recovery) and assembly splices over the restart.
+    // Only a codec-family switch (AV1 <-> H.264 containers differ)
+    // clears it.
     let ring_path = Path::new(&resolved.ring_dir);
     let family_av1 = clipcap::is_av1_codec(&codec);
     {
@@ -522,13 +537,15 @@ fn start_engine_inner(shared: Arc<Shared>) {
             shared.ring_inits.lock().unwrap().clear();
             shared.session_starts.lock().unwrap().clear();
             shared.segment_timings.lock().unwrap().clear();
+            shared.video_bundles.lock().unwrap().clear();
+            shared.next_video_index.store(0, Ordering::SeqCst);
         }
         *family = Some(family_av1);
     }
-    let segment_start = clipcap::list_segment_files(ring_path)
-        .last()
-        .map(|(index, _)| *index + 1)
-        .unwrap_or(0);
+    // Numbering continues where the previous session stopped (the
+    // in-RAM counter), so this session's bundles splice onto the
+    // buffered footage instead of restarting at zero.
+    let segment_start = shared.next_video_index.load(Ordering::SeqCst);
     {
         let mut starts = shared.session_starts.lock().unwrap();
         if !starts.contains(&segment_start) {
@@ -542,31 +559,54 @@ fn start_engine_inner(shared: Arc<Shared>) {
             inits.push((segment_start, name));
         }
     }
-    let args = clipcap::capture_args(&resolved, &codec, segment_start);
+    let args = clipcap::capture_args(&resolved, &codec);
     engine_log(&format!(
         "ffmpeg capture: {} {}",
         config.ffmpeg_path,
         args.join(" ")
     ));
-    let Some(mut child) = spawn_capture_ffmpeg(&shared, &config.ffmpeg_path, &args, session_stop)
-    else {
-        return;
+    // Games-only mode: while the bare desktop (or no window) is in the
+    // foreground the capture session does not start at all — no
+    // ddagrab, no encoder. The engine record and housekeeping thread
+    // still come up (below), and housekeeping posts a restart the
+    // moment a game/app window takes the foreground.
+    let gated = resolved.only_in_games && foreground_is_desktop();
+    let (ffmpeg_child, ffmpeg_stdin, ffmpeg_handle) = if gated {
+        engine_log("only in games: desktop in foreground, capture session waiting");
+        (None, None, 0)
+    } else {
+        let Some(mut child) =
+            spawn_capture_ffmpeg(&shared, &config.ffmpeg_path, &args, session_stop)
+        else {
+            return;
+        };
+        shared.spawned_at_unix.store(unix_now(), Ordering::SeqCst);
+        shared.respawn_delay_ms.store(3_000, Ordering::SeqCst);
+        let ffmpeg_stdin = child.stdin.take();
+        let ffmpeg_handle = {
+            use std::os::windows::io::AsRawHandle;
+            child.as_raw_handle() as usize
+        };
+        if let Some(stdout) = child.stdout.take() {
+            spawn_capture_reader(
+                Arc::clone(&shared),
+                stdout,
+                family_av1,
+                (resolved.effective_clip_seconds() as i64 + 5) * 1_000_000,
+            );
+        }
+        spawn_capture_watcher(Arc::clone(&shared), ffmpeg_handle, session_stop);
+        (Some(child), ffmpeg_stdin, ffmpeg_handle)
     };
-    shared.spawned_at_unix.store(unix_now(), Ordering::SeqCst);
-    shared.respawn_delay_ms.store(3_000, Ordering::SeqCst);
-    let ffmpeg_stdin = child.stdin.take();
-    let ffmpeg_handle = {
-        use std::os::windows::io::AsRawHandle;
-        child.as_raw_handle() as usize
-    };
-    spawn_capture_watcher(Arc::clone(&shared), ffmpeg_handle, session_stop);
 
     let shared_house = Arc::clone(&shared);
     let house_session_stop = session_stop;
     let _housekeeping = std::thread::spawn(move || {
-        // Housekeeping on a slow cadence: prune ring segments beyond the
-        // configured window, report how much buffer is filled, and notice
-        // when per-app audio should retarget to a newly focused game.
+        // Housekeeping on a slow cadence: prune RAM bundles/blocks
+        // beyond the configured window, report how much buffer is
+        // filled, and notice when per-app audio should retarget to a
+        // newly focused game (or a gated games-only session should
+        // finally start capturing).
         // Waits on the session event, so idle cost is zero between passes
         // and the thread ends with its capture session.
         loop {
@@ -579,45 +619,54 @@ fn start_engine_inner(shared: Arc<Shared>) {
             if waited == WAIT_OBJECT_0 {
                 break;
             }
-            let segments = clipcap::list_segment_files(&ring_dir);
-            record_segment_timings(&shared_house, &segments);
-            let keep = shared_house
+            let clip_seconds = shared_house
                 .engine
                 .lock()
                 .unwrap()
                 .as_ref()
-                .map_or(130, |e| {
-                    e.config.effective_clip_seconds() as usize
-                        * clipcap::SEGMENTS_PER_SECOND as usize
-                        + 10
-                });
-            if segments.len() > keep {
-                let remove_up_to = segments.len() - keep;
-                for (_, file) in &segments[..remove_up_to] {
-                    let _ = std::fs::remove_file(file);
+                .map_or(60, |e| e.config.effective_clip_seconds());
+            // Prune sealed video bundles older than the keep window
+            // (clip length + 5 s grace, so a clip requested right after
+            // a long idle still finds its oldest footage). The reader
+            // thread prunes on every seal too; this pass also covers a
+            // dead session whose reader is gone.
+            let now_us = unix_micros_now();
+            let video_cutoff = now_us - (clip_seconds as i64 + 5) * 1_000_000;
+            let oldest_index = {
+                let mut bundles = shared_house.video_bundles.lock().unwrap();
+                while bundles
+                    .front()
+                    .is_some_and(|front| front.end_us < video_cutoff)
+                {
+                    bundles.pop_front();
                 }
-            }
-            // PCM chunks live on the same wall-clock window. Keep a little
-            // extra so a clip requested right after a long idle still finds
-            // the audio for the oldest surviving segment.
-            let audio_keep_us = shared_house
-                .engine
+                bundles.front().map(|front| front.index)
+            };
+            // Audio blocks live on the same wall-clock window. Live
+            // writers prune on seal; retired tracks only get pruned here.
+            let audio_cutoff = now_us - (clip_seconds as i64 + 5) * 1_000_000;
+            shared_house
+                .audio
                 .lock()
                 .unwrap()
-                .as_ref()
-                .map_or(70, |e| e.config.effective_clip_seconds() as i64 + 10)
-                * 1_000_000;
-            let pcm_cutoff = unix_micros_now() - audio_keep_us;
-            for chunk in clipcap::list_pcm_chunks(&ring_dir) {
-                if chunk.start_us < pcm_cutoff {
-                    let _ = std::fs::remove_file(&chunk.path);
-                }
-            }
-            // Prune init segments no surviving segment references: keep the
-            // init covering the oldest surviving segment and all later ones.
-            if !segments.is_empty() {
-                let oldest =
-                    segments[segments.len().saturating_sub(keep).min(segments.len() - 1)].0;
+                .prune_blocks(audio_cutoff);
+            // Prune session bookkeeping no surviving bundle references.
+            if let Some(oldest) = oldest_index {
+                shared_house
+                    .segment_timings
+                    .lock()
+                    .unwrap()
+                    .retain(|timing| timing.index >= oldest);
+                // A session start only matters while its predecessor
+                // bundle may survive.
+                shared_house
+                    .session_starts
+                    .lock()
+                    .unwrap()
+                    .retain(|start| *start > oldest);
+                // Keep the init covering the oldest surviving bundle and
+                // all later ones (the header bytes live in the bundles;
+                // these names only label playlist groups at mux time).
                 let mut inits = shared_house.ring_inits.lock().unwrap();
                 let cover = inits
                     .iter()
@@ -625,25 +674,19 @@ fn start_engine_inner(shared: Arc<Shared>) {
                     .filter(|start| *start <= oldest)
                     .max();
                 if let Some(cover) = cover {
-                    let mut kept = Vec::new();
-                    for (start, name) in inits.drain(..) {
-                        if start >= cover {
-                            kept.push((start, name));
-                        } else {
-                            let _ = std::fs::remove_file(ring_dir.join(&name));
-                        }
-                    }
-                    *inits = kept;
+                    inits.retain(|(start, _)| *start >= cover);
                 }
-                // Same lifetime rule for session starts: a start only
-                // matters while its predecessor segment may survive.
-                shared_house
-                    .session_starts
-                    .lock()
-                    .unwrap()
-                    .retain(|start| *start > oldest);
+            } else {
+                shared_house.segment_timings.lock().unwrap().clear();
+                shared_house.session_starts.lock().unwrap().clear();
             }
-            let max_index = segments.last().map(|(index, _)| *index).unwrap_or(0);
+            // A gated games-only session (no child yet) is waiting, not
+            // starving: the watchdog below must not warn/restart it.
+            let gated_now = {
+                let guard = shared_house.engine.lock().unwrap();
+                matches!(&*guard, Some(engine) if engine.ffmpeg_child.is_none() && engine.config.only_in_games)
+            };
+            let max_index = shared_house.next_video_index.load(Ordering::SeqCst);
             let now = unix_now();
             if max_index
                 > shared_house
@@ -654,7 +697,8 @@ fn start_engine_inner(shared: Arc<Shared>) {
                 shared_house.last_growth_unix.store(now, Ordering::SeqCst);
                 shared_house.fail_streak.store(0, Ordering::SeqCst);
                 shared_house.starve_warned.store(false, Ordering::SeqCst);
-            } else if shared_house.engine.lock().unwrap().is_some()
+            } else if !gated_now
+                && shared_house.engine.lock().unwrap().is_some()
                 && now - shared_house.last_growth_unix.load(Ordering::SeqCst) > 15
             {
                 // ffmpeg is alive but producing no segments: Desktop
@@ -684,8 +728,15 @@ fn start_engine_inner(shared: Arc<Shared>) {
                     post_action(Action::RestartCapture);
                 }
             }
-            let buffered =
-                (segments.len().saturating_sub(1) / clipcap::SEGMENTS_PER_SECOND as usize) as u32;
+            // Games-only gate release: post one restart as soon as a
+            // game/app window holds the foreground. Teardown signals
+            // this thread's session event, so it cannot post twice.
+            if gated_now && !foreground_is_desktop() {
+                engine_log("only in games: foreground is a game/app, starting capture");
+                post_action(Action::RestartCapture);
+            }
+            let buffered = (shared_house.video_bundles.lock().unwrap().len()
+                / clipcap::SEGMENTS_PER_SECOND as usize) as u32;
             emit(serde_json::json!({ "event": "buffering", "seconds": buffered }));
             sync_audio_tracks(&shared_house);
             maybe_follow_monitor(&shared_house);
@@ -697,7 +748,7 @@ fn start_engine_inner(shared: Arc<Shared>) {
         if let Some(engine) = guard.as_mut() {
             engine.codec = codec.clone();
             engine.ffmpeg_stdin = ffmpeg_stdin;
-            engine.ffmpeg_child = Some(child);
+            engine.ffmpeg_child = ffmpeg_child;
             engine.ffmpeg_handle = ffmpeg_handle;
             engine.first_segment_at = Some(SystemTime::now());
             let mut stored = resolved.clone();
@@ -721,24 +772,35 @@ fn start_engine_inner(shared: Arc<Shared>) {
     }));
 }
 
-/// Empties the ring: segment files, AV1 HLS extras (init segments and the
-/// muxer playlist), the raw PCM chunks and temporary rendered tracks.
+/// Empties the ring directory of leftovers: legacy segment files and
+/// AV1 HLS extras from older builds, raw PCM chunk files, transient
+/// assembly scratch dirs, rendered tracks. Recording itself is
+/// disk-free now (in-RAM buffers); this only sweeps files a previous
+/// process incarnation may have left behind.
 fn clear_ring(dir: &Path) {
-    for (_, file) in clipcap::list_segment_files(dir) {
-        let _ = std::fs::remove_file(file);
-    }
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let temporary = (name.starts_with("init") && name.ends_with(".mp4"))
-                || (name.starts_with("pcm-") && name.ends_with(".raw"))
-                || (name.starts_with("track-") && name.ends_with(".raw"));
-            if temporary {
-                let _ = std::fs::remove_file(entry.path());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if path.is_dir() {
+            if name.starts_with("assemble-") {
+                let _ = std::fs::remove_dir_all(&path);
             }
+            continue;
+        }
+        let legacy = (name.starts_with("seg") && (name.ends_with(".ts") || name.ends_with(".mp4")))
+            || (name.starts_with("init") && name.ends_with(".mp4"))
+            || (name.starts_with("pcm-") && name.ends_with(".raw"))
+            || (name.starts_with("track-") && name.ends_with(".raw"))
+            || (name.starts_with("concat-") && name.ends_with(".ts"))
+            || (name.starts_with("playlist-") && name.ends_with(".m3u8"))
+            || name == "ring.m3u8";
+        if legacy {
+            let _ = std::fs::remove_file(&path);
         }
     }
-    let _ = std::fs::remove_file(dir.join("ring.m3u8"));
 }
 
 fn register_current_hotkey(hwnd: *mut c_void, shared: &Shared) {
@@ -816,6 +878,8 @@ fn stop_engine(shared: &Shared) {
     shared.ring_inits.lock().unwrap().clear();
     shared.session_starts.lock().unwrap().clear();
     shared.segment_timings.lock().unwrap().clear();
+    shared.video_bundles.lock().unwrap().clear();
+    shared.next_video_index.store(0, Ordering::SeqCst);
 }
 
 pub fn run(config_path: &Path) -> i32 {
@@ -878,6 +942,8 @@ pub fn run(config_path: &Path) -> i32 {
         ring_inits: Mutex::new(Vec::new()),
         session_starts: Mutex::new(Vec::new()),
         segment_timings: Mutex::new(Vec::new()),
+        video_bundles: Mutex::new(VecDeque::new()),
+        next_video_index: AtomicU64::new(0),
         respawn_delay_ms: AtomicU64::new(3_000),
         spawned_at_unix: AtomicI64::new(0),
         codec_family_av1: Mutex::new(None),

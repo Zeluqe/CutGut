@@ -841,6 +841,31 @@ impl CutGutApp {
                         ui.add_space(2.0);
                     }
                 }
+                // Games-only mode: while the bare desktop is focused the
+                // capture session (ddagrab/NVENC) does not start at all;
+                // it begins automatically when a game/app is focused.
+                {
+                    let mut only_in_games = self.settings.recorder.only_in_games;
+                    if widgets::switch_row(
+                        ui,
+                        &mut only_in_games,
+                        t(lang, "recorder_only_in_games"),
+                    )
+                    .changed()
+                    {
+                        self.settings.recorder.only_in_games = only_in_games;
+                        changed = true;
+                        restart = true;
+                    }
+                    if self.settings.recorder.only_in_games {
+                        ui.label(
+                            RichText::new(t(lang, "recorder_only_in_games_hint"))
+                                .size(11.0)
+                                .color(palette.muted),
+                        );
+                        ui.add_space(2.0);
+                    }
+                }
                 ui.add_space(14.0);
                 group_heading(ui, t(lang, "recorder_group_audio"));
                 ui.add_space(6.0);

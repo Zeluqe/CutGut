@@ -104,6 +104,7 @@ impl RecorderService {
                 recorder.monitor as u32
             },
             monitor_follow_focus: recorder.monitor_follow_focus,
+            only_in_games: recorder.only_in_games,
             encoder: recorder.encoder_name().to_string(),
             video_format: recorder.format_name().to_string(),
             bitrate_mbps: recorder.bitrate_mbps,
