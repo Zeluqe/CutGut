@@ -406,6 +406,14 @@ pub struct Gallery {
     /// Per-track preview gains in percent (100 = recorded level),
     /// parallel to `preview_tracks`; reset for each opened clip.
     preview_track_gains: Option<Vec<f32>>,
+    /// Whether the audio-track popover above the transport bar is open.
+    tracks_popover_open: bool,
+    /// Live rect of the tracks pill button in the transport bar; the
+    /// popover anchors its right edge to this rect's right edge.
+    tracks_button_rect: Option<Rect>,
+    /// Rect the tracks popover occupied in the last frame; presses
+    /// inside it never close the popover (or the modal).
+    tracks_popover_rect: Option<Rect>,
     /// Result of a quick audio merge running on its own thread.
     audio_merge_rx: Option<Receiver<Result<PathBuf, String>>>,
     audio_merging: bool,
@@ -422,6 +430,11 @@ pub struct Gallery {
     card_rects: HashMap<PathBuf, Rect>,
     /// Rect the preview picture occupied in the last frame.
     picture_rect: Option<Rect>,
+    /// Space reserved below the preview picture, measured from the
+    /// last frame's control card: card height + trailing gap + slack.
+    /// Starts at the plain transport's reserve and converges within
+    /// a frame.
+    preview_reserve_below: f32,
     /// Media position (seconds) of the frame that is/should be on screen.
     position: f64,
     duration: f64,
@@ -588,23 +601,58 @@ impl Gallery {
         }
     }
 
-    /// The app's tile inside `rect`: real game art where there is any,
-    /// the brand glyph for the known apps, a source glyph otherwise.
-    pub(crate) fn paint_track_icon(
+    /// The icon faces used outside the gallery (recording settings):
+    /// the same cache the recorder fills with native exe icons.
+    pub(crate) fn game_icons(&self) -> &GameIcons {
+        &self.game_icons
+    }
+
+    /// The app's native exe icon, when the recorder has cached one.
+    /// Returns whether anything was painted.
+    pub(crate) fn paint_app_icon(&self, painter: &egui::Painter, name: &str, rect: Rect) -> bool {
+        self.game_icons.paint_app_if_present(painter, name, rect)
+    }
+
+    /// Same tile, but the stroke glyphs (mic / system output / generic)
+    /// are drawn in `glyph_color` instead of the track's dominant
+    /// colour; brand logos and game art keep their own colours. The
+    /// recorder's native exe icon wins over every glyph/art variant.
+    pub(crate) fn paint_track_icon_styled(
         &self,
         painter: &egui::Painter,
         stream: &AudioStreamInfo,
         rect: Rect,
+        glyph_color: Color32,
     ) {
-        let color = self.track_dominant_color(stream);
         match track_kind(stream) {
-            TrackKind::System => icons::paint(painter, Icon::Speaker, rect, color, 1.6),
-            TrackKind::Microphone => icons::paint(painter, Icon::Mic, rect, color, 1.6),
-            TrackKind::Discord => icons::paint(painter, Icon::Discord, rect, color, 1.6),
-            TrackKind::Chrome => icons::paint(painter, Icon::Chrome, rect, color, 1.6),
-            TrackKind::Spotify => icons::paint(painter, Icon::Spotify, rect, color, 1.6),
-            TrackKind::App(name) => self.game_icons.paint(painter, &name, rect),
-            TrackKind::Generic => icons::paint(painter, Icon::Audio, rect, color, 1.6),
+            TrackKind::System => icons::paint(painter, Icon::Speaker, rect, glyph_color, 1.6),
+            TrackKind::Microphone => icons::paint(painter, Icon::Mic, rect, glyph_color, 1.6),
+            TrackKind::Discord => {
+                if !self.paint_app_icon(painter, "Discord", rect) {
+                    icons::paint(painter, Icon::Discord, rect, glyph_color, 1.6);
+                }
+            }
+            TrackKind::Chrome => {
+                if !self.paint_app_icon(painter, "Chrome", rect) {
+                    icons::paint(painter, Icon::Chrome, rect, glyph_color, 1.6);
+                }
+            }
+            TrackKind::Spotify => {
+                if !self.paint_app_icon(painter, "Spotify", rect) {
+                    icons::paint(painter, Icon::Spotify, rect, glyph_color, 1.6);
+                }
+            }
+            TrackKind::App(name) => {
+                // The cache is keyed by exe stem, which the raw track
+                // title carries even when `game_name` renamed the app.
+                if !self.paint_app_icon(painter, &name, rect)
+                    && !self.game_icons
+                        .paint_app_if_present(painter, stream.title.trim(), rect)
+                {
+                    self.game_icons.paint(painter, &name, rect);
+                }
+            }
+            TrackKind::Generic => icons::paint(painter, Icon::Audio, rect, glyph_color, 1.6),
         }
     }
 }
@@ -693,6 +741,9 @@ impl Gallery {
             playback_rate: PlaybackRate::default(),
             preview_tracks: None,
             preview_track_gains: None,
+            tracks_popover_open: false,
+            tracks_button_rect: None,
+            tracks_popover_rect: None,
             audio_merge_rx: None,
             audio_merging: false,
             preview_press: widgets::PreviewPress::default(),
@@ -701,6 +752,7 @@ impl Gallery {
             zoom: None,
             card_rects: HashMap::new(),
             picture_rect: None,
+            preview_reserve_below: 104.0,
             position: 0.0,
             duration: 0.0,
             seeking: false,
@@ -1038,6 +1090,9 @@ impl Gallery {
         self.flash = None;
         self.rate_osd = None;
         self.rate_osd_held = false;
+        self.tracks_popover_open = false;
+        self.tracks_button_rect = None;
+        self.tracks_popover_rect = None;
         self.probe = None;
         self.still.clear();
         self.scrub.clear();
@@ -1171,6 +1226,14 @@ impl Gallery {
         self.playing = false;
         self.seeking = false;
         self.seek_resume = false;
+    }
+
+    /// Stops the preview's playback in place (the position is kept, so
+    /// playback can resume from the same spot): used when the window
+    /// hides to the tray or minimizes, so no clip keeps playing —
+    /// audibly — in the background.
+    pub(crate) fn stop_preview(&mut self) {
+        self.stop_playback();
     }
 
     /// Position of the frame that is currently on screen.

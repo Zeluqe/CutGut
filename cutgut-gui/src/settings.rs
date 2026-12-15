@@ -364,6 +364,8 @@ pub struct Settings {
     /// instead of in `output_dir`.
     pub output_same_as_source: bool,
     pub pause_overlay: bool,
+    /// Pause editor and gallery playback when the window is minimized.
+    pub pause_on_minimize: bool,
     pub gallery_on_startup: bool,
     /// Every recording folder the gallery scans, with the primary folder first.
     pub gallery_dirs: Vec<String>,
@@ -401,6 +403,7 @@ impl Default for Settings {
                 .to_string(),
             output_same_as_source: false,
             pause_overlay: true,
+            pause_on_minimize: true,
             gallery_on_startup: true,
             gallery_dirs: vec![cutgut::media::default_gallery_dir()
                 .to_string_lossy()
@@ -474,6 +477,9 @@ impl Settings {
                     settings.output_same_as_source = parse_bool(value, false);
                 }
                 "pause_overlay" => settings.pause_overlay = parse_bool(value, true),
+                "pause_on_minimize" => {
+                    settings.pause_on_minimize = parse_bool(value, true)
+                }
                 "gallery_on_startup" => settings.gallery_on_startup = parse_bool(value, false),
                 "gallery_show_output" => settings.gallery_show_output = parse_bool(value, true),
                 "gallery_folders" => {
@@ -578,13 +584,14 @@ impl Settings {
     /// The settings file contents, so tests can check every key without disk.
     fn encode(&self) -> String {
         let mut text = format!(
-            "version={}\nlang={}\ndark_theme={}\noutput_dir={}\noutput_same_as_source={}\npause_overlay={}\ngallery_on_startup={}\ngallery_folders={}\ngallery_show_output={}\nvolume={:.0}\noriginal_cleanup={}\n",
+            "version={}\nlang={}\ndark_theme={}\noutput_dir={}\noutput_same_as_source={}\npause_overlay={}\npause_on_minimize={}\ngallery_on_startup={}\ngallery_folders={}\ngallery_show_output={}\nvolume={:.0}\noriginal_cleanup={}\n",
             self.version,
             self.lang.code(),
             self.dark_theme,
             self.output_dir,
             self.output_same_as_source,
             self.pause_overlay,
+            self.pause_on_minimize,
             self.gallery_on_startup,
             serde_json::json!(self.gallery_dirs),
             self.gallery_show_output,
@@ -696,6 +703,17 @@ mod tests {
         assert_eq!(restored.gallery_sort, 3);
         assert!(!restored.gallery_desc);
         assert_eq!(restored.lang, Lang::En);
+    }
+
+    #[test]
+    fn pause_on_minimize_round_trips_and_defaults_on() {
+        // Files without the key (older builds) keep the default: on.
+        assert!(Settings::parse("version=2\n").pause_on_minimize);
+        let mut settings = Settings::default();
+        settings.pause_on_minimize = false;
+        let encoded = settings.encode();
+        assert!(encoded.contains("pause_on_minimize=false"));
+        assert!(!Settings::parse(&encoded).pause_on_minimize);
     }
 
     #[test]

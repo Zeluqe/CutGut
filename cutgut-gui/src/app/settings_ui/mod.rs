@@ -44,7 +44,7 @@ impl SettingsPage {
         (Self::Folders, Icon::Folder, "settings_folders"),
         (Self::Updates, Icon::Refresh, "updates"),
         (Self::Keybinds, Icon::Keyboard, "keybinds"),
-        (Self::Clips, Icon::Film, "recorder_clips"),
+        (Self::Clips, Icon::Clapper, "recorder_clips"),
     ];
 }
 
@@ -66,6 +66,7 @@ const SEARCH_INDEX: &[SearchEntry] = &[
     SearchEntry { page: SettingsPage::General, section: "appearance", group: "settings_appearance", label: "language" },
     SearchEntry { page: SettingsPage::General, section: "appearance", group: "settings_appearance", label: "settings_background" },
     SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "pause_overlay" },
+    SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "pause_on_minimize" },
     SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "gallery_startup" },
     SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "original_cleanup" },
     SearchEntry { page: SettingsPage::General, section: "storage", group: "storage", label: "storage" },

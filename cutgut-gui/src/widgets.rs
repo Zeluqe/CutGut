@@ -19,6 +19,9 @@ pub enum BtnKind {
     Secondary,
     Ghost,
     Danger,
+    /// Borderless glass button: a faint white wash that brightens on
+    /// hover (used by the audio popover header).
+    Glass,
 }
 
 pub fn heading(ui: &mut Ui, icon: Icon, label: &str) {
@@ -731,6 +734,7 @@ pub fn icon_button_sized(
             Stroke::new(1.0_f32, palette.line),
         ),
         BtnKind::Ghost => (Color32::TRANSPARENT, palette.muted, Stroke::NONE),
+        BtnKind::Glass => (Color32::from_white_alpha(20), palette.text, Stroke::NONE),
         _ => (
             palette.raised,
             palette.text,
@@ -752,7 +756,7 @@ pub fn icon_button_sized(
     };
     // In the settings dialog every control is glass: a translucent wash and
     // no border at all - except the primary, which is painted solid.
-    let fill = if in_settings && kind != BtnKind::Ghost {
+    let fill = if in_settings && kind != BtnKind::Ghost && kind != BtnKind::Glass {
         let lit = if response.is_pointer_button_down_on() {
             1.0
         } else {
@@ -1349,7 +1353,7 @@ pub(crate) fn opaque_menu<R>(
         };
         egui::Frame::new()
             .fill(fill)
-            .stroke(Stroke::new(1.0_f32, palette.line))
+            .stroke(Stroke::NONE)
             .corner_radius(2)
             .inner_margin(4)
             .shadow(egui::epaint::Shadow {
@@ -1415,6 +1419,83 @@ pub(crate) fn settings_combo(
         });
         finish(ui, response, rect, 2);
     });
+}
+
+/// Borderless dropdown for the chrome outside the settings dialog
+/// (the editor's export fields): a glass button — accent tint while
+/// open, a brighter wash on hover — with vertically centred text
+/// and chevron, and a popup exactly as wide as the button and with
+/// no grey outline.
+pub fn combo(
+    ui: &mut Ui,
+    id: &str,
+    current: &str,
+    width: f32,
+    height: f32,
+    menu: impl FnOnce(&mut Ui),
+) -> Response {
+    ui.push_id(id, |ui| {
+        let palette = Palette::get(ui);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(width, height), Sense::click());
+        response.widget_info(|| {
+            let mut info =
+                WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), current);
+            info.current_text_value = Some(current.into());
+            info
+        });
+        let popup = egui::Popup::menu(&response).width(width).gap(3.0);
+        let open = popup.is_open();
+        let painter = ui.painter();
+        let radius: u8 = 7;
+        let fill = if open {
+            palette.accent.gamma_multiply(0.20)
+        } else {
+            settings_glass(palette, f32::from(response.hovered()))
+        };
+        painter.rect_filled(rect, radius, fill);
+        let text_rect = rect
+            .with_min_x(rect.left() + 10.0)
+            .with_max_x(rect.right() - 24.0);
+        painter.with_clip_rect(text_rect).text(
+            pos2(text_rect.left(), rect.center().y),
+            Align2::LEFT_CENTER,
+            current,
+            FontId::proportional(13.0),
+            palette.text,
+        );
+        let center = pos2(rect.right() - 13.0, rect.center().y);
+        let direction = if open { -1.0 } else { 1.0 };
+        painter.add(Shape::line(
+            vec![
+                center + vec2(-4.0, -2.0 * direction),
+                center + vec2(0.0, 2.0 * direction),
+                center + vec2(4.0, -2.0 * direction),
+            ],
+            Stroke::new(1.4_f32, palette.muted),
+        ));
+        popup
+            .frame(
+                egui::Frame::popup(ui.style())
+                    .inner_margin(4)
+                    .corner_radius(radius)
+                    .fill(opaque(palette.panel))
+                    .stroke(Stroke::NONE)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 6],
+                        blur: 16,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if palette.dark { 100 } else { 45 }),
+                    }),
+            )
+            .show(|ui| {
+                ui.set_width((width - 8.0).max(1.0));
+                animate_menu(ui);
+                menu(ui);
+            });
+        finish(ui, response, rect, radius)
+    })
+    .inner
 }
 
 fn settings_dropdown_frame(ui: &Ui, rect: Rect, response: &Response, open: bool) {
@@ -1899,55 +1980,118 @@ pub fn choice(ui: &mut Ui, label: &str, selected: bool) -> Response {
     finish(ui, response, rect, 6)
 }
 
-/// A checkbox with no box border: checked fills the square with the
-/// accent and a cut-out tick, unchecked is simply empty (a faint fill
-/// on hover only). Returns true when the click toggled `checked`.
-pub fn borderless_check(ui: &mut Ui, checked: &mut bool, label: &str) -> bool {
-    let palette = Palette::get(ui);
-    let font = FontId::proportional(13.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), palette.text);
-    let box_size = 15.0;
-    let gap = 7.0;
-    let height = galley.size().y.max(box_size);
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(box_size + gap + galley.size().x, height),
-        Sense::click(),
+/// The coloured square checkbox shared by the gallery audio popover
+/// and the editor's audio card: 18×18, radius 5, filled with the
+/// track's dominant colour and a white tick while checked, a quiet
+/// raised square (full strength on hover) while not.
+pub fn paint_colored_check(
+    painter: &egui::Painter,
+    rect: Rect,
+    checked: bool,
+    fill: Color32,
+    hovered: bool,
+    palette: &Palette,
+) {
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(5),
+        if checked {
+            fill
+        } else {
+            palette.raised.gamma_multiply(if hovered { 1.0 } else { 0.85 })
+        },
     );
-    if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    if checked {
+        let center = rect.center();
+        painter.add(Shape::line(
+            vec![
+                pos2(center.x - 4.2, center.y + 0.4),
+                pos2(center.x - 1.2, center.y + 3.2),
+                pos2(center.x + 4.4, center.y - 3.4),
+            ],
+            Stroke::new(2.0_f32, Color32::WHITE),
+        ));
     }
+}
+
+/// A standalone `paint_colored_check` with its own click target.
+/// Returns true when the click toggled `checked`.
+pub fn colored_check(
+    ui: &mut Ui,
+    checked: &mut bool,
+    fill: Color32,
+    label: &str,
+) -> bool {
+    let palette = Palette::get(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
     let changed = response.clicked();
     if changed {
         *checked = !*checked;
     }
-    let box_rect = Rect::from_center_size(
-        pos2(rect.left() + box_size * 0.5, rect.center().y),
-        Vec2::splat(box_size),
-    );
-    let radius = CornerRadius::same(5);
-    if *checked {
-        ui.painter().rect_filled(box_rect, radius, palette.control_accent);
-        let center = box_rect.center();
-        ui.painter().add(Shape::line(
-            vec![
-                pos2(center.x - 3.6, center.y + 0.3),
-                pos2(center.x - 1.0, center.y + 2.8),
-                pos2(center.x + 3.9, center.y - 3.0),
-            ],
-            Stroke::new(1.7_f32, Color32::WHITE),
-        ));
-    } else if response.hovered() || response.has_focus() {
-        ui.painter()
-            .rect_filled(box_rect, radius, Color32::WHITE.gamma_multiply(0.10));
-    }
-    let position = pos2(
-        rect.left() + box_size + gap,
-        rect.center().y - galley.size().y * 0.5,
-    );
-    ui.painter().galley(position, galley, palette.text);
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), *checked, label)
+    });
+    paint_colored_check(ui.painter(), rect, *checked, fill, response.hovered(), &palette);
+    finish(ui, response, rect, 5).on_hover_text(label.to_owned());
     changed
+}
+
+/// A one-row segmented switch: equal segments on a quiet raised
+/// track, the selected one filled with the accent. Returns the
+/// clicked segment index, when the click landed inside.
+pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize) -> Option<usize> {
+    if options.is_empty() {
+        return None;
+    }
+    let palette = Palette::get(ui);
+    let width = ui.available_width();
+    let height = 28.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(
+            WidgetType::ComboBox,
+            response.enabled(),
+            options[selected.min(options.len() - 1)],
+        );
+        info.current_text_value = Some(options[selected.min(options.len() - 1)].to_owned());
+        info
+    });
+    let painter = ui.painter();
+    painter.rect_filled(rect, 7, palette.raised.gamma_multiply(0.55));
+    let seg_w = width / options.len() as f32;
+    for (index, label) in options.iter().enumerate() {
+        let seg = Rect::from_min_size(
+            pos2(rect.left() + index as f32 * seg_w, rect.top()),
+            vec2(seg_w, height),
+        );
+        let is_selected = index == selected;
+        if is_selected {
+            painter.rect_filled(seg.expand(-2.0), 5, palette.control_accent);
+        }
+        let color = if is_selected {
+            Color32::WHITE
+        } else if ui.rect_contains_pointer(seg) {
+            palette.text
+        } else {
+            palette.muted
+        };
+        painter.text(
+            seg.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            FontId::proportional(12.5),
+            color,
+        );
+    }
+    let clicked = (response.clicked() && response.enabled())
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+        .map(|pos| {
+            (((pos.x - rect.left()) / seg_w.max(1.0)).floor() as i32)
+                .clamp(0, options.len() as i32 - 1) as usize
+        });
+    finish(ui, response, rect, 7);
+    clicked
 }
 
 /// Settings row: the label sits on the left and the switch is pushed to the right
@@ -2006,26 +2150,17 @@ fn switch_impl(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
     let progress = ui
         .ctx()
         .animate_bool_with_time(response.id.with("switch"), *value, 0.16);
-    let track = Rect::from_center_size(rect.center(), vec2(36.0, 18.0));
+    // 36×20 track with a clean accent fill when on (no outline); the
+    // 15 px knob slides between the ends with a soft shadow under it.
+    let track = Rect::from_center_size(rect.center(), vec2(36.0, 20.0));
     let painter = ui.painter();
     let fill = icons::lerp_color(palette.raised, palette.control_accent, progress);
-    let border = icons::lerp_color(palette.line, palette.control_accent, progress);
-    if settings_controls(ui) {
-        // Glass switch: the track carries the state, no outline.
-        painter.rect_filled(track, 9, fill);
-    } else {
-        painter.rect(
-            track,
-            9,
-            fill,
-            Stroke::new(1.0_f32, border),
-            StrokeKind::Inside,
-        );
-    }
-    let center = pos2(track.left() + 9.0 + 18.0 * progress, track.center().y);
+    painter.rect_filled(track, 10, fill);
+    let center = pos2(track.left() + 9.5 + 17.0 * progress, track.center().y);
+    painter.circle_filled(center + vec2(0.0, 1.5), 7.5, Color32::from_black_alpha(55));
     painter.circle_filled(
         center,
-        5.5,
+        7.5,
         icons::lerp_color(palette.muted, Color32::WHITE, progress),
     );
     finish(ui, response, rect, 6)
@@ -2301,92 +2436,169 @@ pub fn upload_zone(ui: &mut Ui, label: &str, hint: &str, max_width: f32, height:
     finish(ui, response, rect, 6)
 }
 
-/// A rail slider with a pill handle, painted over egui's own slider: the
-/// stock handle nearly vanishes on raised surfaces, while this keeps a
-/// thick contrasting rail, an accent fill and a grip that grows on hover.
-pub fn rail_slider(
+/// Shortens the longest word-like token of `text` (usually a file
+/// path) in the middle with an ellipsis, so a toast carrying
+/// `C:\very\long\path\file.png` stays one readable line instead of
+/// ballooning: label prefixes and the file name survive, the middle
+/// directories give way.
+pub fn elide_middle(text: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= max_chars || max_chars < 8 {
+        return text.to_owned();
+    }
+    // The longest whitespace-separated token (the path, usually).
+    let mut best = (0usize, 0usize);
+    let mut start = 0usize;
+    for (i, ch) in chars.iter().enumerate() {
+        if *ch == ' ' || i + 1 == chars.len() {
+            let end = if *ch == ' ' { i } else { i + 1 };
+            if end - start > best.1 {
+                best = (start, end - start);
+            }
+            start = i + 1;
+        }
+    }
+    let (tok_start, tok_len) = best;
+    let others = chars.len() - tok_len;
+    if tok_len <= 8 || others + 8 > max_chars {
+        // No single token dominates: elide the whole string centrally.
+        let keep = (max_chars - 1) / 2;
+        let head: String = chars[..keep].iter().collect();
+        let tail: String = chars[chars.len() - (max_chars - 1 - keep)..].iter().collect();
+        return format!("{head}…{tail}");
+    }
+    let budget = max_chars - others - 1;
+    let head_len = budget / 2 + budget % 2;
+    let tail_len = budget - head_len;
+    let head: String = chars[tok_start..tok_start + head_len].iter().collect();
+    let tail: String =
+        chars[tok_start + tok_len - tail_len..tok_start + tok_len].iter().collect();
+    let pre: String = chars[..tok_start].iter().collect();
+    let post: String = chars[tok_start + tok_len..].iter().collect();
+    format!("{pre}{head}…{tail}{post}")
+}
+
+/// Paints the one shared thin-slider look: a 4 px track in `groove`,
+/// the filled part up to `fraction` in `fill_color`, and a round white
+/// knob (12 px, growing to 14 px at `knob_t` 1) with a subtle shadow.
+/// Used by `track_slider` (and through it the volume controls) and by
+/// the seek bars, so every slider in the app reads the same.
+pub fn thin_track(
+    painter: &egui::Painter,
+    track: Rect,
+    fraction: f32,
+    fill_color: Color32,
+    groove: Color32,
+    knob_t: f32,
+) {
+    let fraction = fraction.clamp(0.0, 1.0);
+    painter.rect_filled(track, 2, groove);
+    let knob_x = egui::lerp(track.left()..=track.right(), fraction);
+    if fraction > 0.0 {
+        painter.rect_filled(
+            Rect::from_min_max(track.left_top(), pos2(knob_x, track.bottom())),
+            2,
+            fill_color,
+        );
+    }
+    let radius = 6.0 + knob_t;
+    let center = pos2(knob_x, track.center().y);
+    painter.circle_filled(
+        center + vec2(0.0, 1.5),
+        radius,
+        Color32::from_black_alpha(70),
+    );
+    painter.circle_filled(center, radius, Color32::WHITE);
+}
+
+/// The shared thin slider as a widget (see `thin_track`): click or
+/// drag anywhere on the track; `fill_color` paints the active part.
+pub fn thin_slider(
     ui: &mut Ui,
     value: &mut f32,
     min: f32,
     max: f32,
     width: f32,
-    integer: bool,
+    fill_color: Color32,
+) -> Response {
+    track_slider(ui, value, min, max, width, fill_color, false)
+}
+
+/// A slim custom slider for the audio-track popover: a 4 px track, the
+/// filled part and a round knob (12 px, growing to 14 px on hover/drag)
+/// in `fill_color`, with a subtle shadow under the knob. With `muted`
+/// set, every slider shape is a fully opaque shade of grey instead —
+/// alpha is reserved for text and icons, so the knob never shows the
+/// track through it at the seam.
+pub fn track_slider(
+    ui: &mut Ui,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    width: f32,
+    fill_color: Color32,
+    muted: bool,
 ) -> Response {
     let palette = Palette::get(ui);
-    ui.scope(|ui| {
-        ui.spacing_mut().slider_width = width;
-        ui.spacing_mut().slider_rail_height = 6.0;
-        ui.spacing_mut().interact_size.y = 20.0;
-        let visuals = ui.visuals_mut();
-        visuals.selection.bg_fill = Color32::TRANSPARENT;
-        for widget in [
-            &mut visuals.widgets.inactive,
-            &mut visuals.widgets.hovered,
-            &mut visuals.widgets.active,
-        ] {
-            widget.fg_stroke = Stroke::NONE;
-            widget.bg_fill = Color32::TRANSPARENT;
+    let (rect, mut response) =
+        ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+    if response.enabled() && response.is_pointer_button_down_on() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let fraction = ((pos.x - rect.left()) / width.max(1.0)).clamp(0.0, 1.0);
+            *value = min + fraction * (max - min);
+            response.mark_changed();
         }
-        let mut slider = egui::Slider::new(value, min..=max)
-            .trailing_fill(false)
-            .handle_shape(egui::style::HandleShape::Rect { aspect_ratio: 0.6 })
-            .show_value(false);
-        if integer {
-            slider = slider.integer();
-        }
-        let slider = ui.add(slider);
-        let enabled = slider.enabled();
-        let fraction = ((*value - min) / (max - min).max(f32::EPSILON)).clamp(0.0, 1.0);
-        let rail = Rect::from_center_size(slider.rect.center(), vec2(slider.rect.width(), 6.0));
-        let track = if palette.dark {
-            Color32::from_gray(96)
+    }
+    let fraction = ((*value - min) / (max - min).max(f32::EPSILON)).clamp(0.0, 1.0);
+    let center_y = rect.center().y;
+    let track =
+        Rect::from_center_size(pos2(rect.center().x, center_y), vec2(width, 4.0));
+    let hover = ui.ctx().animate_bool(
+        response.id.with("track_knob"),
+        response.hovered() || response.dragged(),
+    );
+    let painter = ui.painter();
+    if muted {
+        let (track_color, filled, knob_color) = if palette.dark {
+            (
+                Color32::from_gray(72),
+                Color32::from_gray(105),
+                Color32::from_gray(140),
+            )
         } else {
-            Color32::from_gray(168)
+            (
+                Color32::from_gray(185),
+                Color32::from_gray(160),
+                Color32::from_gray(135),
+            )
         };
-        let painter = ui.painter();
-        painter.rect_filled(rail, 3, track);
-        let handle_w = 12.0;
-        let marker = egui::lerp(
-            (rail.left() + handle_w / 2.0)..=(rail.right() - handle_w / 2.0),
-            fraction,
-        );
+        painter.rect_filled(track, 2, track_color);
+        let knob_x = egui::lerp(track.left()..=track.right(), fraction);
         if fraction > 0.0 {
             painter.rect_filled(
-                rail.with_max_x(marker),
-                3,
-                if enabled { palette.control_accent } else { track },
+                Rect::from_min_max(track.left_top(), pos2(knob_x, track.bottom())),
+                2,
+                filled,
             );
         }
-        let hover = ui.ctx().animate_bool(
-            slider.id.with("rail_handle"),
-            slider.hovered() || slider.dragged(),
-        );
-        let handle_h = 17.0 + 3.0 * hover;
-        let handle =
-            Rect::from_center_size(pos2(marker, rail.center().y), vec2(handle_w, handle_h));
-        let radius = CornerRadius::same((handle_h / 2.0) as u8);
-        painter.rect_filled(
-            handle,
-            radius,
-            if enabled { palette.accent } else { palette.muted },
-        );
+        painter.circle_filled(pos2(knob_x, center_y), 6.0 + hover, knob_color);
+    } else {
+        let groove = if palette.dark {
+            Color32::from_gray(96)
+        } else {
+            Color32::from_gray(175)
+        };
+        thin_track(painter, track, fraction, fill_color, groove, hover);
+    }
+    if response.has_focus() {
         painter.rect_stroke(
-            handle,
-            radius,
-            Stroke::new(1.0_f32, palette.panel),
+            rect,
+            4,
+            Stroke::new(1.0_f32, palette.control_accent),
             StrokeKind::Inside,
         );
-        if slider.has_focus() {
-            painter.rect_stroke(
-                slider.rect,
-                3,
-                Stroke::new(1.0_f32, palette.control_accent),
-                StrokeKind::Inside,
-            );
-        }
-        slider
-    })
-    .inner
+    }
+    response
 }
 
 pub struct Volume {
@@ -2446,7 +2658,8 @@ impl Volume {
                     finish(ui, response, rect, 6).on_hover_text(label);
 
                     let label = t(lang, "volume");
-                    let slider = rail_slider(ui, &mut self.percent, 0.0, 100.0, width, true);
+                    let slider =
+                        thin_slider(ui, &mut self.percent, 0.0, 100.0, width, palette.control_accent);
                     slider.widget_info(|| {
                         WidgetInfo::slider(slider.enabled(), f64::from(self.percent), label)
                     });

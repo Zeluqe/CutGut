@@ -415,7 +415,7 @@ impl CutGutApp {
                         size as f64 / 1_000_000.0
                     );
                     self.last_output = Some(path.clone());
-                    self.show_toast(self.status.clone());
+                    self.show_toast_kind(ToastKind::Success, self.status.clone());
                     if exported {
                         // Show the fresh export in the gallery, highlighted
                         // until the user opens it.
@@ -488,7 +488,7 @@ impl CutGutApp {
             if let Some(video) = self.video.as_ref().filter(|video| video.path == source) {
                 self.scrub.open(&self.ctx, &video.path, &video.info);
             }
-            self.show_toast(t(self.lang, "original_cleanup_failed"));
+            self.show_toast_kind(ToastKind::Error, t(self.lang, "original_cleanup_failed"));
             return;
         }
         self.gallery.clip_removed(Path::new(&source), self.lang);
@@ -508,6 +508,6 @@ impl CutGutApp {
             self.plan_error = None;
             self.plan_rx = None;
         }
-        self.show_toast(t(self.lang, "original_recycled"));
+        self.show_toast_kind(ToastKind::Success, t(self.lang, "original_recycled"));
     }
 }

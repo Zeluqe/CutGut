@@ -560,6 +560,13 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Brief play/pause icon on preview"
             }
         }
+        "pause_on_minimize" => {
+            if pl {
+                "Wstrzymuj odtwarzanie po zminimalizowaniu okna"
+            } else {
+                "Pause playback when minimized"
+            }
+        }
         "volume" => {
             if pl {
                 "Głośność"
@@ -3039,16 +3046,37 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
         }
         "preview_audio_tracks" => {
             if pl {
-                "Dźwięk:"
+                "Dźwięk"
             } else {
-                "Audio:"
+                "Audio"
             }
         }
         "preview_tracks_hint" => {
             if pl {
-                "podgląd miksuje zaznaczone ścieżki z ich głośnością"
+                "miks zaznaczonych ścieżek"
             } else {
-                "preview mixes the checked tracks at their volumes"
+                "mix of checked tracks"
+            }
+        }
+        "preview_tracks_hint_long" => {
+            if pl {
+                "Podgląd miksuje zaznaczone ścieżki z ich głośnością — tak samo zabrzmi po połączeniu / eksporcie. Podwójne kliknięcie suwaka wraca do 100%."
+            } else {
+                "The preview mixes the checked tracks at their volumes — the merged/exported clip sounds the same. Double-click a slider to reset it to 100%."
+            }
+        }
+        "preview_gain_reset_hint" => {
+            if pl {
+                "Podwójne kliknięcie wraca do 100%"
+            } else {
+                "Double-click resets to 100%"
+            }
+        }
+        "preview_tracks_count" => {
+            if pl {
+                "{on}/{total} ścieżek"
+            } else {
+                "{on}/{total} tracks"
             }
         }
         "tracks_system_double" => {

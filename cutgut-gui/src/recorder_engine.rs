@@ -498,7 +498,9 @@ fn post_action(action: Action) {
 // ---------------------------------------------------------------------------
 // Process / window identity (limited-information queries only).
 
-fn process_name(pid: u32) -> Option<String> {
+/// Full image path of `pid` (limited-information query), or `None`
+/// when the process is gone or not accessible to us.
+fn process_exe_path(pid: u32) -> Option<PathBuf> {
     if pid == 0 {
         return None;
     }
@@ -517,14 +519,17 @@ fn process_name(pid: u32) -> Option<String> {
             return None;
         }
         buffer.truncate(size as usize);
-        let full = String::from_utf16_lossy(&buffer);
-        Some(
-            Path::new(&full)
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or(full),
-        )
+        Some(PathBuf::from(String::from_utf16_lossy(&buffer)))
     }
+}
+
+fn process_name(pid: u32) -> Option<String> {
+    let full = process_exe_path(pid)?;
+    Some(
+        full.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| full.to_string_lossy().into_owned()),
+    )
 }
 
 fn foreground_pid() -> u32 {
@@ -543,12 +548,23 @@ fn foreground_pid() -> u32 {
 
 fn foreground_label() -> (u32, String) {
     let pid = foreground_pid();
-    let name = process_name(pid).unwrap_or_default();
+    let exe = process_exe_path(pid);
+    let name = exe
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let stem = name
         .strip_suffix(".exe")
         .unwrap_or(&name)
         .trim()
         .to_string();
+    // First sight of an app: cache its native exe icon for the GUI.
+    if !stem.is_empty() {
+        if let Some(exe) = &exe {
+            crate::app_icons::ensure_cached(&stem, exe);
+        }
+    }
     (pid, stem)
 }
 
@@ -793,11 +809,15 @@ pub fn list_audio_session_apps() -> Vec<AudioSessionApp> {
         let mut apps: Vec<AudioSessionApp> = peaks
             .into_iter()
             .filter_map(|(pid, peak)| {
-                let name = process_name(pid)?;
+                let exe = process_exe_path(pid)?;
+                let name = exe.file_name()?.to_string_lossy().into_owned();
                 let stem_orig = name.strip_suffix(".exe").unwrap_or(&name).trim();
                 if stem_orig.is_empty() {
                     return None;
                 }
+                // First sight of a sounding app: cache its native
+                // exe icon (`ensure_cached` is a file check afterwards).
+                crate::app_icons::ensure_cached(stem_orig, &exe);
                 Some(AudioSessionApp {
                     pid,
                     stem: stem_orig.to_ascii_lowercase(),

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, Align2, Color32, FontId, Rect, Stroke, TextureHandle, Vec2};
 
@@ -60,6 +61,10 @@ pub struct GameIcons {
     /// Icons chosen by the user for custom games/categories.
     custom_textures: HashMap<String, GameArt>,
     steam_textures: HashMap<String, GameArt>,
+    /// Native exe icons extracted by the recorder and cached as PNGs
+    /// (`crate::app_icons`), keyed by file stem (the slug itself).
+    app_textures: HashMap<String, GameArt>,
+    last_app_scan: Instant,
     pending: HashSet<String>,
     requests: Sender<String>,
     results: Receiver<(String, Option<egui::ColorImage>)>,
@@ -94,6 +99,8 @@ impl GameIcons {
             .collect();
         let (requests, queued) = mpsc::channel::<String>();
         let (completed, results) = mpsc::channel();
+        let mut app_textures = HashMap::new();
+        scan_app_icons(ctx, &mut app_textures);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let cache = settings::config_dir().join("steam-icons");
@@ -109,6 +116,8 @@ impl GameIcons {
             textures,
             custom_textures: HashMap::new(),
             steam_textures: HashMap::new(),
+            app_textures,
+            last_app_scan: Instant::now(),
             pending: HashSet::new(),
             requests,
             results,
@@ -135,6 +144,13 @@ impl GameIcons {
                 let art = GameArt::new(ctx, &name, icon);
                 self.steam_textures.insert(name, art);
             }
+        }
+        // The recorder keeps extracting icons for apps it hears for
+        // the first time; pick new cache files up within a few seconds
+        // without rescanning the directory every frame.
+        if self.last_app_scan.elapsed() >= Duration::from_secs(2) {
+            self.last_app_scan = Instant::now();
+            scan_app_icons(ctx, &mut self.app_textures);
         }
     }
 
@@ -165,8 +181,24 @@ impl GameIcons {
     fn art(&self, name: &str) -> Option<&GameArt> {
         self.custom_textures
             .get(name)
+            .or_else(|| self.game_art(name))
+            .or_else(|| self.app_textures.get(&crate::app_icons::slug(name)))
+    }
+
+    /// Embedded game icons first, then the Steam cache, matched by
+    /// exact name, canonical game name (`overwatch` becomes
+    /// `Overwatch 2`), or a slug-prefix hit (the same pair in slug
+    /// form). The icon extracted from the `.exe` is only the fallback,
+    /// so `Overwatch.exe` wears the Overwatch logo, not Battle.net's.
+    fn game_art(&self, name: &str) -> Option<&GameArt> {
+        let canonical = game_name(name);
+        self.textures
+            .get(name)
+            .or_else(|| self.textures.get(canonical))
             .or_else(|| self.steam_textures.get(name))
-            .or_else(|| self.textures.get(name))
+            .or_else(|| self.steam_textures.get(canonical))
+            .or_else(|| by_slug_prefix(&self.textures, name))
+            .or_else(|| by_slug_prefix(&self.steam_textures, name))
     }
 
     pub fn color(&self, name: &str) -> Option<Color32> {
@@ -193,6 +225,66 @@ impl GameIcons {
             );
         } else {
             fallback(painter, name, rect);
+        }
+    }
+
+    /// Paints the best available app icon and reports whether it did:
+    /// embedded game art / Steam first, the native exe icon (when the
+    /// recorder has cached one) as the fallback, so callers can fall
+    /// back to their glyph instead of the letter tile `paint` draws.
+    pub fn paint_app_if_present(&self, painter: &egui::Painter, name: &str, rect: Rect) -> bool {
+        match self
+            .game_art(name)
+            .or_else(|| self.app_textures.get(&crate::app_icons::slug(name)))
+        {
+            Some(art) => {
+                theme::rounded_image(
+                    painter,
+                    rect,
+                    egui::CornerRadius::same(4),
+                    art.texture.id(),
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                );
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// Finds art whose key slug equals `name`'s slug or extends it
+/// (`overwatch` -> key `overwatch-2`): exe stems rarely carry the
+/// sequel suffix the game art is filed under.
+fn by_slug_prefix<'a>(map: &'a HashMap<String, GameArt>, name: &str) -> Option<&'a GameArt> {
+    let slug = crate::app_icons::slug(name);
+    if slug.len() < 4 {
+        return None;
+    }
+    map.iter().find_map(|(key, art)| {
+        let key_slug = crate::app_icons::slug(key);
+        (key_slug == slug || key_slug.starts_with(&format!("{slug}-"))).then_some(art)
+    })
+}
+
+/// Loads every cached native app icon not already in `into`, keyed by
+/// file stem. Missing cache directory is fine (nothing extracted yet).
+fn scan_app_icons(ctx: &egui::Context, into: &mut HashMap<String, GameArt>) {
+    let Ok(entries) = std::fs::read_dir(crate::app_icons::cache_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("png")) {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if into.contains_key(stem) {
+            continue;
+        }
+        if let Some(art) = custom_art(ctx, &format!("native:{stem}"), &path) {
+            into.insert(stem.to_owned(), art);
         }
     }
 }

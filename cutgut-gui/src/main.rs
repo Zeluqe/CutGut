@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod app_icons;
 #[cfg(windows)]
 mod audio;
 mod background_loops;
@@ -78,9 +79,21 @@ fn main() -> eframe::Result<()> {
     // playback or scrubbing is active; keeping it for the whole process
     // would add wakeups even when the app is idle in the tray.
     log::startup();
+    // QA hook: CUTGUT_QA_SIZE=WxH picks the startup window size so
+    // tall modals fit the screenshot frame.
+    let mut qa_inner_size = [1240.0, 860.0];
+    #[cfg(any(debug_assertions, feature = "qa"))]
+    if let Some(size) = std::env::var("CUTGUT_QA_SIZE").ok() {
+        let mut parts = size.split('x');
+        let w = parts.next().and_then(|v| v.parse().ok());
+        let h = parts.next().and_then(|v| v.parse().ok());
+        if let (Some(w), Some(h)) = (w, h) {
+            qa_inner_size = [w, h];
+        }
+    }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1240.0, 860.0])
+            .with_inner_size(qa_inner_size)
             .with_min_inner_size([900.0, 620.0])
             .with_decorations(false)
             .with_icon(app_icon())

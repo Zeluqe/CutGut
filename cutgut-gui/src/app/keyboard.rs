@@ -1689,19 +1689,21 @@ fn paint_keycap(
         Vec2::new(w, chip_h),
     );
     painter.rect_filled(chip, radius, fill);
-    painter.rect_stroke(
-        chip,
-        radius,
+    // Keycap bottom edge instead of an outline: a soft shadow line
+    // along the inside of the lower edge (in the normal state the
+    // fill stays transparent, so the row background shows through
+    // and only the edge reads as the cap).
+    painter.line_segment(
+        [
+            egui::pos2(chip.left() + 3.0, chip.bottom() - 1.5),
+            egui::pos2(chip.right() - 3.0, chip.bottom() - 1.5),
+        ],
         Stroke::new(
             2.0_f32,
-            if palette.dark {
-                Color32::from_white_alpha(if danger { 46 } else { 20 })
-            } else {
-                Color32::from_black_alpha(if danger { 36 } else { 18 })
-            },
+            Color32::from_black_alpha(if danger { 60 } else { 45 }),
         ),
-        StrokeKind::Inside,
     );
+    top_light(painter, chip, radius as f32, if palette.dark { 28 } else { 110 });
     painter.galley(chip.center() - galley.size() * 0.5, galley, ink);
     (chip, w)
 }

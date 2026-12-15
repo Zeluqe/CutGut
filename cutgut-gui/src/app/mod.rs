@@ -85,6 +85,15 @@ struct VideoState {
     info: VideoInfo,
 }
 
+/// What a toast reports, driving the colour of its status icon in
+/// `toast_window` (red error, green success, blue info).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ToastKind {
+    Info,
+    Success,
+    Error,
+}
+
 struct PendingTheme {
     capture: egui::UserData,
     origin: egui::Pos2,
@@ -218,6 +227,9 @@ pub struct CutGutApp {
     /// clips stayed enabled: the app keeps running (and recording) in the
     /// background until the user reopens it or exits from the tray menu.
     window_hidden_to_tray: bool,
+    /// Previous frame's minimized state, for detecting the transition
+    /// into minimized (`handle_minimize_pause`).
+    window_minimized: bool,
     /// A real quit was requested from the tray menu: the next close
     /// request must not hide to the tray again.
     exit_requested: bool,
@@ -257,7 +269,7 @@ pub struct CutGutApp {
     /// or kept as separate streams. Session-only, like the selection
     /// itself; audio-only formats always mix (see `effective_audio_mode`).
     audio_track_mode: AudioTrackMode,
-    toast: Option<(String, Instant)>,
+    toast: Option<(String, Instant, ToastKind)>,
     /// Screenshot-QA hook (`CUTGUT_EDITOR_SCROLL`, pixels): pins the editor
     /// scroll area at this offset so below-the-fold cards can be shot.
     editor_qa_scroll: Option<f32>,
@@ -396,6 +408,7 @@ impl CutGutApp {
             tray_rx,
             tray_menu_labels: None,
             window_hidden_to_tray: false,
+            window_minimized: false,
             exit_requested: false,
             tray_failed: false,
             recorder_hotkey_listening: false,
@@ -525,6 +538,14 @@ impl CutGutApp {
                     app.load_video(video);
                 }
             }
+            // Screenshot hook: open a specific clip's preview modal.
+            if let Some(path) = qa_env("CUTGUT_QA_OPEN") {
+                app.gallery.open_path(std::path::Path::new(&path));
+            }
+            // Screenshot hook: also open the audio-tracks popover.
+            if qa_env("CUTGUT_QA_POPOVER").is_some() {
+                app.gallery.qa_open_tracks_popover();
+            }
             if let Some(position) = args.iter().position(|arg| arg == "--crop") {
                 if let Some(value) = args.get(position + 1) {
                     app.settings.export.crop = match value.as_str() {
@@ -599,7 +620,10 @@ impl CutGutApp {
         };
         self.pending_video = None;
         let Ok(info) = result else {
-            self.show_toast(format!("{} · {path}", t(self.lang, "media_missing")));
+            self.show_toast_kind(
+                ToastKind::Error,
+                format!("{} · {path}", t(self.lang, "media_missing")),
+            );
             return;
         };
         if !Path::new(&path).is_file() {
@@ -675,7 +699,11 @@ impl CutGutApp {
         self.drag_mode = DragMode::None;
         self.seek_resume = None;
         self.status = t(self.lang, "no_file").to_string();
-        self.toast = Some((t(self.lang, "video_unloaded").to_string(), Instant::now()));
+        self.toast = Some((
+            t(self.lang, "video_unloaded").to_string(),
+            Instant::now(),
+            ToastKind::Info,
+        ));
     }
 
     /// Marks the settings file as stale. Writing is deferred: a slider drag
@@ -710,7 +738,11 @@ impl CutGutApp {
     }
 
     fn show_toast(&mut self, text: impl Into<String>) {
-        self.toast = Some((text.into(), Instant::now()));
+        self.show_toast_kind(ToastKind::Info, text);
+    }
+
+    fn show_toast_kind(&mut self, kind: ToastKind, text: impl Into<String>) {
+        self.toast = Some((text.into(), Instant::now(), kind));
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
@@ -856,6 +888,7 @@ impl eframe::App for CutGutApp {
         self.sync_tray();
         self.poll_tray_events();
         self.handle_close_request(ctx);
+        self.handle_minimize_pause(ctx);
         if let Some(image) = self.still.poll() {
             self.preview_cached = None;
             player::upload(ctx, &mut self.preview_tex, "preview", image);

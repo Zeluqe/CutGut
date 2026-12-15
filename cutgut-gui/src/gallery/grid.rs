@@ -1518,6 +1518,19 @@ impl Gallery {
         (action, dismiss_highlight)
     }
 
+    /// QA hook entry: open the preview modal for a clip by path.
+    pub fn open_path(&mut self, path: &std::path::Path) {
+        if let Some(clip) = Clip::from_video_path(path, "") {
+            self.open_clip(&clip);
+        }
+    }
+
+    /// Screenshot QA (`CUTGUT_QA_POPOVER`): open the audio-tracks
+    /// popover on the already opened clip.
+    pub(crate) fn qa_open_tracks_popover(&mut self) {
+        self.tracks_popover_open = true;
+    }
+
     pub(super) fn open_clip(&mut self, clip: &Clip) {
         if self.preview_press.cancel() {
             self.playback_rate = PlaybackRate::Normal;
@@ -1533,6 +1546,9 @@ impl Gallery {
         self.stop_playback();
         self.preview_tracks = None;
         self.preview_track_gains = None;
+        self.tracks_popover_open = false;
+        self.tracks_button_rect = None;
+        self.tracks_popover_rect = None;
         self.still.clear();
         self.scrub.clear();
         self.preview_cached = None;

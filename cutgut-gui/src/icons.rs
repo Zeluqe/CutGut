@@ -15,6 +15,7 @@ pub enum Icon {
     Close,
     Scissors,
     Film,
+    Clapper,
     Image,
     Audio,
     Eyedropper,
@@ -782,6 +783,36 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 let y = 0.32 + i as f32 * 0.14;
                 painter.line_segment([p(0.34, y), p(0.66, y)], Stroke::new(width * 0.7, color));
             }
+        }
+        Icon::Clapper => {
+            // Clapperboard: a tilted slate with diagonal stripes over
+            // an open board ruled with two rows.
+            let slate_y = |x: f32| 0.34 - (x - 0.14) * 0.10 / 0.74;
+            painter.add(Shape::closed_line(
+                vec![
+                    p(0.14, slate_y(0.14)),
+                    p(0.88, slate_y(0.88)),
+                    p(0.88, slate_y(0.88) + 0.16),
+                    p(0.14, slate_y(0.14) + 0.16),
+                ],
+                stroke,
+            ));
+            for x in [0.32, 0.52, 0.72] {
+                painter.line_segment(
+                    [p(x, slate_y(x)), p(x + 0.10, slate_y(x + 0.10) + 0.16)],
+                    Stroke::new(width * 0.8, color),
+                );
+            }
+            painter.rect_stroke(
+                rr(0.16, 0.56, 0.84, 0.82),
+                egui::CornerRadius::same(cr),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.line_segment(
+                [p(0.16, 0.69), p(0.84, 0.69)],
+                Stroke::new(width * 0.7, color),
+            );
         }
         Icon::Settings => {
             let tooth_angle = std::f32::consts::TAU / 8.0;

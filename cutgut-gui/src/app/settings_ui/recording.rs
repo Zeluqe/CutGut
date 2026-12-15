@@ -245,6 +245,7 @@ pub(super) fn sounding_apps_picker(
     ui: &mut egui::Ui,
     lang: Lang,
     palette: &Palette,
+    game_icons: &crate::game_icons::GameIcons,
     cache: &mut Vec<crate::recorder_engine::AudioSessionApp>,
     include_list: &mut Vec<String>,
     exclude_list: &mut Vec<String>,
@@ -336,6 +337,14 @@ pub(super) fn sounding_apps_picker(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
+                    // The app's native exe icon (cached by the
+                    // recorder's session scan), else a quiet glyph.
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                    if !game_icons.paint_app_if_present(ui.painter(), &app.label, icon_rect) {
+                        icons::paint(ui.painter(), Icon::Audio, icon_rect, palette.muted, 1.6);
+                    }
+                    ui.add_space(6.0);
                     ui.add(
                         egui::Label::new(
                             RichText::new(&app.label)
@@ -637,6 +646,29 @@ pub(super) fn edit_keybinds_button(ui: &mut egui::Ui, lang: Lang, palette: Palet
         .clicked()
 }
 
+/// The small glyph naming what a shortcut does, painted left of
+/// the row's label.
+fn keybind_action_icon(action: kb::Action) -> Icon {
+    match action {
+        kb::Action::PlayPause => Icon::Play,
+        kb::Action::Fullscreen => Icon::Fullscreen,
+        kb::Action::OpenVideo => Icon::Folder,
+        kb::Action::TrimIn => Icon::MarkIn,
+        kb::Action::TrimOut => Icon::MarkOut,
+        kb::Action::StepBack | kb::Action::FrameBack | kb::Action::JumpStart => Icon::Previous,
+        kb::Action::StepForward | kb::Action::FrameForward | kb::Action::JumpEnd => Icon::Next,
+        kb::Action::ZoomIn => Icon::Plus,
+        kb::Action::ZoomOut => Icon::Search,
+        kb::Action::ZoomReset => Icon::Refresh,
+        kb::Action::Snapshot => Icon::Camera,
+        kb::Action::GalleryBack => Icon::Previous,
+        kb::Action::GalleryImport => Icon::Upload,
+        kb::Action::GalleryPrev => Icon::Previous,
+        kb::Action::GalleryNext => Icon::Next,
+        kb::Action::GallerySelectAll => Icon::Check,
+    }
+}
+
 /// One row of the overview: the actions on the left, their keys on the right.
 fn keybind_row(
     ui: &mut egui::Ui,
@@ -665,8 +697,18 @@ fn keybind_row(
             },
         );
     }
+    // A small glyph for the action itself, left of its name.
+    let action_icon = def
+        .actions
+        .first()
+        .map_or(Icon::Keyboard, |action| keybind_action_icon(*action));
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 10.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    icons::paint(painter, action_icon, icon_rect, palette.muted, 1.5);
     painter.text(
-        egui::pos2(rect.left() + 2.0, rect.center().y),
+        egui::pos2(rect.left() + 26.0, rect.center().y),
         Align2::LEFT_CENTER,
         t(lang, def.label),
         FontId::proportional(13.0),
@@ -683,20 +725,35 @@ fn keybind_row(
             egui::pos2(right - width, rect.center().y - 13.0),
             Vec2::new(width, 26.0),
         );
+        // Keycap: a darker body, a soft shadow below and a bottom
+        // edge — no grey outline.
         painter.rect_filled(
-            cap,
-            3,
-            if palette.dark {
-                egui::Color32::from_white_alpha(12)
-            } else {
-                egui::Color32::from_black_alpha(12)
-            },
+            cap.translate(Vec2::new(0.0, 2.0)),
+            4,
+            egui::Color32::from_black_alpha(55),
         );
-        painter.rect_stroke(
-            cap,
-            3,
-            Stroke::new(2.0_f32, theme::glass_edge(palette, 18)),
-            egui::StrokeKind::Inside,
+        let body = icons::lerp_color(
+            palette.raised,
+            egui::Color32::BLACK,
+            if palette.dark { 0.35 } else { 0.12 },
+        );
+        painter.rect_filled(cap, 4, body);
+        painter.line_segment(
+            [
+                egui::pos2(cap.left() + 3.0, cap.bottom() - 1.5),
+                egui::pos2(cap.right() - 3.0, cap.bottom() - 1.5),
+            ],
+            Stroke::new(2.0_f32, egui::Color32::from_black_alpha(50)),
+        );
+        painter.line_segment(
+            [
+                egui::pos2(cap.left() + 3.0, cap.top() + 1.0),
+                egui::pos2(cap.right() - 3.0, cap.top() + 1.0),
+            ],
+            Stroke::new(
+                1.0_f32,
+                egui::Color32::from_white_alpha(if palette.dark { 26 } else { 110 }),
+            ),
         );
         if matches!(binding.key, kb::Key::ArrowLeft | kb::Key::ArrowRight) {
             key_arrow(

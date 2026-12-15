@@ -489,17 +489,20 @@ impl CutGutApp {
         for event in events {
             match event {
                 RecorderEvent::Ready { encoder } => {
-                    self.show_toast(format!(
-                        "{} ({encoder})",
-                        t(self.lang, "recorder_ready")
-                    ));
+                    self.show_toast_kind(
+                        ToastKind::Success,
+                        format!("{} ({encoder})", t(self.lang, "recorder_ready")),
+                    );
                 }
                 RecorderEvent::ClipReady { .. } => {
                     self.gallery.reload();
-                    self.show_toast(t(self.lang, "recorder_clip_saved").to_string());
+                    self.show_toast_kind(ToastKind::Success, t(self.lang, "recorder_clip_saved").to_string());
                 }
-                RecorderEvent::Warning(message) | RecorderEvent::Error(message) => {
+                RecorderEvent::Warning(message) => {
                     self.show_toast(message);
+                }
+                RecorderEvent::Error(message) => {
+                    self.show_toast_kind(ToastKind::Error, message);
                 }
                 RecorderEvent::Buffering { .. } | RecorderEvent::Exited => {}
             }
@@ -510,7 +513,7 @@ impl CutGutApp {
         {
             self.recorder_restart_pending = false;
             if let Err(error) = self.recorder.start(&self.settings, &ctx) {
-                self.show_toast(error);
+                self.show_toast_kind(ToastKind::Error, error);
             }
         }
     }
@@ -646,10 +649,29 @@ impl CutGutApp {
         }
         if self.settings.recorder.enabled && self.tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // Nothing may keep playing while hidden: stop the editor
+            // clip and the gallery preview (positions are kept).
+            self.pause_playback();
+            self.gallery.stop_preview();
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.window_hidden_to_tray = true;
             crate::log::write("app", "window hidden to tray (clips keep recording)");
             ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    /// Pausing on minimize (Settings → Playback, on by default): the
+    /// transition into the minimized state pauses the editor clip and
+    /// the gallery preview in place, so playback resumes from the same
+    /// spot after the window is restored instead of a clip (and its
+    /// audio) running unseen in the background.
+    pub(super) fn handle_minimize_pause(&mut self, ctx: &egui::Context) {
+        let minimized = ctx.input(|input| input.viewport().minimized.unwrap_or(false));
+        let was_minimized = std::mem::replace(&mut self.window_minimized, minimized);
+        if !was_minimized && minimized && self.settings.pause_on_minimize {
+            self.pause_playback();
+            self.gallery.stop_preview();
+            crate::log::write("app", "playback paused (window minimized)");
         }
     }
 
@@ -686,7 +708,7 @@ impl CutGutApp {
             self.ensure_clips_dir_in_gallery(true);
             match self.recorder.start(&self.settings, &ctx) {
                 Ok(()) => self.show_toast(t(self.lang, "recorder_starting").to_string()),
-                Err(error) => self.show_toast(error),
+                Err(error) => self.show_toast_kind(ToastKind::Error, error),
             }
         } else {
             self.recorder_restart_pending = false;
@@ -708,7 +730,7 @@ impl CutGutApp {
             self.recorder_restart_pending = true;
             self.recorder.stop(&ctx);
         } else if let Err(error) = self.recorder.start(&self.settings, &ctx) {
-            self.show_toast(error);
+            self.show_toast_kind(ToastKind::Error, error);
         }
     }
 
