@@ -27,7 +27,6 @@ mod settings;
 mod single_instance;
 mod steam_icons;
 mod still_preview;
-mod swirl;
 mod theme;
 mod tray;
 mod update;

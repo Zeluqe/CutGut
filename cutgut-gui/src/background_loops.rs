@@ -38,34 +38,14 @@ pub fn backgrounds_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("assets").join("backgrounds"))
 }
 
-/// Ids with a built-in motion loop (`motion/<id>.webm` on disk).
+/// Ids with a built-in motion loop (`motion/<id>.webm` on disk) —
+/// exactly the five shipped dark themes (see `theme::BACKGROUND_PRESETS`).
 const PRESET_LOOP_IDS: &[&str] = &[
     "aurora-blobs",
-    "cloud-sky",
-    "crimson-dither",
-    "dot-swell",
     "ember-dusk",
-    "gold-drift-dither",
-    "grain-gradient-ember",
-    "halftone-sunset",
     "halo-veil",
     "light-leak",
     "orchid-dusk",
-    "paper-dithering-swirl",
-    "paper-gem-smoke-infrared",
-    "paper-grain-gradient-truchet",
-    "paper-mesh-gradient-beach",
-    "paper-neuro-noise-ghost",
-    "paper-smoke-ring-cloud",
-    "paper-spiral-jungle",
-    "paper-swirl-default",
-    "paper-warp-cauldron-pot",
-    "paper-warp-live-ink",
-    "paper-warp-passion",
-    "paper-water-slow-mo",
-    "plasma-pink",
-    "ribbed-sunset",
-    "ripple-cursor",
 ];
 
 /// Path of a preset's built-in motion loop on disk, when the asset
@@ -76,4 +56,31 @@ pub fn preset_loop_path(id: &str) -> Option<PathBuf> {
     }
     let path = backgrounds_dir().join("motion").join(format!("{id}.webm"));
     path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_five_dark_themes_have_built_in_loops() {
+        for id in [
+            "aurora-blobs",
+            "ember-dusk",
+            "halo-veil",
+            "light-leak",
+            "orchid-dusk",
+        ] {
+            assert!(preset_loop_path(id).is_some(), "{id} loop missing on disk");
+        }
+        // Removed themes never resolve, even if a stray file lingers.
+        for id in [
+            "crimson-dither",
+            "cloud-sky",
+            "paper-swirl-default",
+            "custom-media",
+        ] {
+            assert!(preset_loop_path(id).is_none(), "{id}");
+        }
+    }
 }

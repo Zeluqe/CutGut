@@ -667,6 +667,24 @@ mod tests {
     use crate::keybinds::{Action, Binding};
 
     #[test]
+    fn unknown_background_theme_falls_back_to_default() {
+        // A settings.ini written by an older build may name a theme
+        // that no longer ships: parsing must land on the Default
+        // (empty id) silently — no panic, no leftover id.
+        let settings = Settings::parse("background_theme=crimson-dither\n");
+        assert!(settings.background_theme.is_empty());
+        let settings = Settings::parse("background_theme=does-not-exist\n");
+        assert!(settings.background_theme.is_empty());
+        // Shipped themes (and the empty Default) survive untouched.
+        let settings = Settings::parse("background_theme=halo-veil\n");
+        assert_eq!(settings.background_theme, "halo-veil");
+        let settings = Settings::parse("background_theme=custom-media\n");
+        assert_eq!(settings.background_theme, "custom-media");
+        let settings = Settings::parse("background_theme=\n");
+        assert!(settings.background_theme.is_empty());
+    }
+
+    #[test]
     fn legacy_gallery_folders_keep_the_primary_folder_first() {
         let settings = Settings::parse("gallery_dirs=C:/b;C:/a; ;;C:/c\ngallery_dir=C:/a\n");
         assert_eq!(settings.gallery_dirs, ["C:/a", "C:/b", "C:/c"]);
