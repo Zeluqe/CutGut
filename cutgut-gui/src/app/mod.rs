@@ -264,6 +264,11 @@ pub struct CutGutApp {
     /// one track per application plus the microphone). `None` for ordinary
     /// single-track sources.
     audio_track_selection: Option<Vec<bool>>,
+    /// Per-track volume percents (0–200, 100 = the recorded level)
+    /// aligned with `audio_track_selection`; heard live in the editor
+    /// preview and baked into the export as `volume` filters. `None`
+    /// for single-track sources, like the selection.
+    audio_track_gains: Option<Vec<f32>>,
     /// How the checked tracks land in a video export: summed into one
     /// stereo track (the default — Discord and browsers reliably play it)
     /// or kept as separate streams. Session-only, like the selection
@@ -424,6 +429,7 @@ impl CutGutApp {
             audio_list_info: None,
             audio_exclude_picker_open: false,
             audio_track_selection: None,
+            audio_track_gains: None,
             audio_track_mode: AudioTrackMode::Mix,
             toast: None,
             editor_qa_scroll: None,
@@ -646,6 +652,11 @@ impl CutGutApp {
             Some(crate::gallery::default_track_selection(
                 &info.audio_streams,
             ))
+        } else {
+            None
+        };
+        self.audio_track_gains = if info.audio_streams.len() > 1 {
+            Some(vec![100.0; info.audio_streams.len()])
         } else {
             None
         };

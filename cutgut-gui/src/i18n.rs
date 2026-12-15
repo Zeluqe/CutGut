@@ -287,6 +287,13 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Limit"
             }
         }
+        "no_limit" => {
+            if pl {
+                "Bez limitu"
+            } else {
+                "No limit"
+            }
+        }
         "codec" => {
             if pl {
                 "Kodek"

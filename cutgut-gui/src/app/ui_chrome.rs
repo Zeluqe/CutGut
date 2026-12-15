@@ -1129,7 +1129,7 @@ impl CutGutApp {
         let middle = Rect::from_center_size(
             row.center(),
             Vec2::new(
-                preview_width + 2.0 * (128.0 + ui.spacing().item_spacing.x),
+                preview_width + 40.0 + 2.0 * (128.0 + ui.spacing().item_spacing.x),
                 row.height(),
             ),
         );
@@ -1192,6 +1192,11 @@ impl CutGutApp {
                 {
                     self.toggle_play(Playback::Trim);
                 }
+                ui.label(
+                    RichText::new(format!("{:.1}s", (self.out_s - self.in_s).max(0.0)))
+                        .size(11.0)
+                        .color(Palette::get(ui).muted),
+                );
                 if widgets::trim_point(
                     ui,
                     Icon::MarkOut,
@@ -1251,7 +1256,8 @@ impl CutGutApp {
     fn export_card(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
         theme::surface(ui)
-            .corner_radius(0)
+            .fill(egui::Color32::from_rgba_unmultiplied(14, 16, 22, 173))
+            .corner_radius(10)
             .stroke(egui::Stroke::NONE)
             .show(ui, |ui| {
             widgets::borderless_controls(ui);
@@ -1458,28 +1464,33 @@ impl CutGutApp {
         changed
     }
 
-    fn limit_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
-        let labels = [
-            "10 MB".to_string(),
-            "20 MB".to_string(),
-            "50 MB".to_string(),
-            "500 MB".to_string(),
-            format!(
-                "{} ({:.0} MB)",
-                t(self.lang, "custom"),
-                self.settings.export.custom_mb
-            ),
-        ];
+    fn limit_field(&mut self, ui: &mut egui::Ui, _width: f32) -> bool {
         let mut changed = false;
         ui.vertical(|ui| {
             field_label(ui, t(self.lang, "limit"));
-            let current = &labels[self.settings.export.limit.min(labels.len() - 1)];
-            widgets::combo(ui, "limit_combo", current, width, 30.0, |ui| {
-                for (index, label) in labels.iter().enumerate() {
-                    changed |= select_value(ui, &mut self.settings.export.limit, index, label);
+            // Quick-pick bar in the segmented style: the three everyday
+            // caps plus no limit at all (settings index 5, resolved to
+            // an infinite target by `target_mb`). The legacy 500 MB
+            // preset (index 3) and a custom value (index 4) ride on the
+            // `No limit` segment; a custom value keeps its drag editor.
+            let selected = match self.settings.export.limit {
+                0 => 0,
+                1 => 1,
+                2 => 2,
+                _ => 3,
+            };
+            let (picked, _response) = widgets::segmented(
+                ui,
+                &["10 MB", "20 MB", "50 MB", t(self.lang, "no_limit")],
+                selected,
+            );
+            if let Some(index) = picked {
+                let value = [0, 1, 2, 5][index];
+                if value != self.settings.export.limit {
+                    self.settings.export.limit = value;
+                    changed = true;
                 }
-            })
-            .on_hover_text(current.clone());
+            }
             if self.settings.export.limit == 4 {
                 if ui
                     .add(
@@ -1601,6 +1612,27 @@ impl CutGutApp {
         )
     }
 
+    /// Volume percents aligned with `selected_audio_streams` (checked
+    /// tracks only, in stream order). `None` when no selection applies
+    /// or no gains are kept — the export then leaves levels untouched.
+    pub(super) fn selected_audio_gains(&self) -> Option<Vec<f32>> {
+        let video = self.video.as_ref()?;
+        let selection = self.audio_track_selection.as_ref()?;
+        let gains = self.audio_track_gains.as_ref()?;
+        let streams = &video.info.audio_streams;
+        if selection.len() != streams.len() || gains.len() != streams.len() || streams.len() < 2 {
+            return None;
+        }
+        Some(
+            selection
+                .iter()
+                .zip(gains.iter())
+                .filter(|(on, _)| **on)
+                .map(|(_, gain)| *gain)
+                .collect(),
+        )
+    }
+
     /// The layout the checked tracks will actually get. Audio-only
     /// containers (M4A/Opus/MP3) hold a single stream, so they always mix;
     /// the toggle the user picked applies to video exports and is kept
@@ -1645,7 +1677,8 @@ impl CutGutApp {
         let palette = Palette::get(ui);
         let lang = self.lang;
         theme::surface(ui)
-            .corner_radius(0)
+            .fill(egui::Color32::from_rgba_unmultiplied(14, 16, 22, 173))
+            .corner_radius(10)
             .stroke(egui::Stroke::NONE)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1665,15 +1698,56 @@ impl CutGutApp {
                     self.audio_track_selection =
                         Some(crate::gallery::default_track_selection(&streams));
                 }
+                if multi
+                    && self
+                        .audio_track_gains
+                        .as_ref()
+                        .map(|gains| gains.len())
+                        != Some(streams.len())
+                {
+                    self.audio_track_gains = Some(vec![100.0; streams.len()]);
+                }
 
+                // The bitrate budget rides in the header now (`Audio
+                // tracks · 96 kbps`), keeping the card one line shorter.
+                let selected_count = if multi {
+                    self.audio_track_selection
+                        .as_ref()
+                        .map_or(0, |selection| selection.iter().filter(|on| **on).count())
+                } else {
+                    1
+                };
+                let bitrate_text = audio_bitrate_split(
+                    self.audio_bitrate_total_kbps(),
+                    selected_count,
+                    self.effective_audio_mode(),
+                )
+                .map(|(total, per_track)| match per_track {
+                    Some(per) => format!("{total} kbps \u{00b7} {selected_count}\u{00d7}{per} kbps"),
+                    None => t(lang, "audio_bitrate_mix")
+                        .replace("{kbps}", &total.to_string()),
+                });
+                let gains_reset_needed = multi
+                    && self.audio_track_gains.as_ref().is_some_and(|gains| {
+                        gains.iter().any(|gain| (gain - 100.0).abs() > 0.01)
+                    });
                 let mut select_all = false;
                 let mut select_none = false;
+                let mut reset_gains = false;
                 ui.horizontal(|ui| {
                     widgets::heading(ui, Icon::Audio, t(lang, "audio_tracks"));
+                    if let Some(bitrate) = &bitrate_text {
+                        ui.label(
+                            RichText::new(format!("\u{00b7} {bitrate}"))
+                                .size(11.0)
+                                .color(palette.muted),
+                        );
+                    }
                     if multi {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            // Right-to-left: `None` lands on the right edge
-                            // and `All` to its left.
+                            // Right-to-left: `None` lands on the right edge,
+                            // then `All`, then `Reset levels` (only while
+                            // some gain is off 100%).
                             if widgets::bar_text_button(ui, t(lang, "audio_none"), 22.0)
                                 .on_hover_text(t(lang, "audio_select_none_hint"))
                                 .clicked()
@@ -1685,6 +1759,16 @@ impl CutGutApp {
                                 .clicked()
                             {
                                 select_all = true;
+                            }
+                            if gains_reset_needed
+                                && widgets::bar_text_button(
+                                    ui,
+                                    t(lang, "preview_reset_levels"),
+                                    22.0,
+                                )
+                                .clicked()
+                            {
+                                reset_gains = true;
                             }
                         });
                     }
@@ -1734,36 +1818,161 @@ impl CutGutApp {
                         changed = true;
                         selection_changed = true;
                     }
+                    let mut gains_changed = false;
+                    if reset_gains {
+                        if let Some(gains) = self.audio_track_gains.as_mut() {
+                            gains.iter_mut().for_each(|gain| *gain = 100.0);
+                        }
+                        changed = true;
+                        gains_changed = true;
+                    }
+                    // Percent column width, sized on the widest value so
+                    // the slider never jumps while dragging (the gallery
+                    // popover measures the same way).
+                    let pct_font = egui::FontId::monospace(11.5);
+                    let pct_width = ui
+                        .painter()
+                        .layout_no_wrap("200%".to_owned(), pct_font.clone(), palette.text)
+                        .size()
+                        .x;
                     for (index, stream) in streams.iter().enumerate() {
                         let mut checked = self.audio_track_selection.as_ref().unwrap()[index];
+                        let mut gain = self.audio_track_gains.as_ref().unwrap()[index];
                         let label_text = audio_track_label(stream);
                         let dominant = self.gallery.track_dominant_color(stream);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 7.0;
-                            // Same language as the gallery mixer popover:
-                            // the coloured square, the app icon, the name;
-                            // icon and name fade while the track is off.
-                            if widgets::colored_check(ui, &mut checked, dominant, &label_text) {
-                                self.audio_track_selection.as_mut().unwrap()[index] = checked;
-                                changed = true;
-                                selection_changed = true;
-                            }
-                            ui.set_opacity(if checked { 1.0 } else { 0.45 });
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                            self.gallery.paint_track_icon_styled(
-                                ui.painter(),
-                                stream,
-                                icon_rect,
-                                palette.text,
+                        let mut toggled = false;
+                        let mut released = false;
+                        let mut gain_reset = false;
+                        // Borderless row like the gallery mixer: the whole
+                        // left zone (coloured checkbox, icon, name) toggles
+                        // the track; the volume slider zone stays separate,
+                        // so dragging a volume never toggles. Icon and name
+                        // fade while the track is off; the slider greys out.
+                        let (row_rect, row_response) = ui.allocate_exact_size(
+                            egui::vec2(ui.available_width(), 26.0),
+                            egui::Sense::hover(),
+                        );
+                        if row_response.hovered() {
+                            ui.painter().rect_filled(
+                                row_rect,
+                                egui::CornerRadius::same(6),
+                                egui::Color32::from_white_alpha(12),
                             );
-                            ui.label(
-                                RichText::new(label_text)
-                                    .size(13.0)
-                                    .color(palette.text),
-                            );
-                            ui.set_opacity(1.0);
-                        });
+                        }
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(row_rect)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                let label_galley = ui.painter().layout_no_wrap(
+                                    label_text.clone(),
+                                    egui::FontId::proportional(13.0),
+                                    palette.text,
+                                );
+                                let zone_w =
+                                    18.0 + 7.0 + 20.0 + 7.0 + label_galley.size().x;
+                                let (zone_rect, zone_response) = ui.allocate_exact_size(
+                                    egui::vec2(zone_w, 26.0),
+                                    egui::Sense::click(),
+                                );
+                                if zone_response.clicked() {
+                                    checked = !checked;
+                                    toggled = true;
+                                }
+                                if zone_response.hovered() {
+                                    ui.ctx()
+                                        .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                ui.set_opacity(if checked { 1.0 } else { 0.45 });
+                                let painter = ui.painter();
+                                let center_y = zone_rect.center().y;
+                                let box_rect = egui::Rect::from_center_size(
+                                    egui::pos2(zone_rect.min.x + 9.0, center_y),
+                                    egui::Vec2::splat(18.0),
+                                );
+                                widgets::paint_colored_check(
+                                    painter,
+                                    box_rect,
+                                    checked,
+                                    dominant,
+                                    zone_response.hovered(),
+                                    &palette,
+                                );
+                                let icon_rect = egui::Rect::from_center_size(
+                                    egui::pos2(zone_rect.min.x + 18.0 + 7.0 + 10.0, center_y),
+                                    egui::Vec2::splat(20.0),
+                                );
+                                self.gallery.paint_track_icon_styled(
+                                    painter,
+                                    stream,
+                                    icon_rect,
+                                    palette.text,
+                                );
+                                painter.galley(
+                                    egui::pos2(
+                                        zone_rect.min.x + 18.0 + 7.0 + 20.0 + 7.0,
+                                        center_y - label_galley.size().y * 0.5,
+                                    ),
+                                    label_galley,
+                                    palette.text,
+                                );
+                                ui.set_opacity(1.0);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let pct_color = if checked {
+                                            palette.text
+                                        } else {
+                                            palette.muted
+                                        };
+                                        let galley = ui.painter().layout_no_wrap(
+                                            format!("{gain:.0}%"),
+                                            pct_font.clone(),
+                                            pct_color,
+                                        );
+                                        let (pct_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(pct_width, galley.size().y),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter()
+                                            .galley(pct_rect.min, galley, pct_color);
+                                        ui.add_enabled_ui(checked, |ui| {
+                                            let slider = widgets::track_slider(
+                                                ui,
+                                                &mut gain,
+                                                0.0,
+                                                200.0,
+                                                104.0,
+                                                dominant,
+                                                !checked,
+                                            );
+                                            if slider.drag_stopped() {
+                                                released = true;
+                                            }
+                                            if slider.double_clicked() {
+                                                gain = 100.0;
+                                                gain_reset = true;
+                                            }
+                                            slider.on_hover_text(t(
+                                                lang,
+                                                "preview_gain_reset_hint",
+                                            ));
+                                        });
+                                    },
+                                );
+                            },
+                        );
+                        self.audio_track_selection.as_mut().unwrap()[index] = checked;
+                        self.audio_track_gains.as_mut().unwrap()[index] = gain;
+                        if toggled {
+                            selection_changed = true;
+                            changed = true;
+                        }
+                        if released || gain_reset {
+                            gains_changed = true;
+                            changed = true;
+                        }
                     }
                     if crate::gallery::selection_doubles_system(
                         &streams,
@@ -1799,11 +2008,19 @@ impl CutGutApp {
                                 AudioTrackMode::Mix => 0,
                                 AudioTrackMode::Separate => 1,
                             };
-                            if let Some(index) = widgets::segmented(
+                            let (picked, mode_response) = widgets::segmented(
                                 ui,
                                 &[t(lang, "audio_mix_one"), t(lang, "audio_keep_separate")],
                                 selected,
-                            ) {
+                            );
+                            // The mode description rides in the tooltip now,
+                            // keeping the card a line shorter.
+                            let hint_key = match self.audio_track_mode {
+                                AudioTrackMode::Mix => "audio_mix_hint",
+                                AudioTrackMode::Separate => "audio_separate_hint",
+                            };
+                            mode_response.on_hover_text(t(lang, hint_key));
+                            if let Some(index) = picked {
                                 let mode = if index == 0 {
                                     AudioTrackMode::Mix
                                 } else {
@@ -1814,57 +2031,28 @@ impl CutGutApp {
                                     changed = true;
                                 }
                             }
-                            let hint = match self.audio_track_mode {
-                                AudioTrackMode::Mix => "audio_mix_hint",
-                                AudioTrackMode::Separate => "audio_separate_hint",
-                            };
-                            ui.label(
-                                RichText::new(t(lang, hint))
-                                    .size(10.5)
-                                    .color(palette.muted),
-                            );
                         }
                     }
                     if changed {
                         self.plan_dirty = true;
                     }
-                    if selection_changed {
-                        // Hear the new selection at once: an unchecked
+                    if selection_changed || gains_changed {
+                        // Hear the new selection/gains at once: an unchecked
                         // track goes silent mid-playback (and a fully
-                        // unchecked clip runs mute) instead of the
-                        // preview playing everything until the export.
-                        // No session while paused — the next play starts
-                        // with this mix anyway.
+                        // unchecked clip runs mute) instead of the preview
+                        // playing everything until the export, and a slider
+                        // release lands at its new level. No session while
+                        // paused — the next play starts with this mix anyway.
                         let tracks = preview_track_mix(
                             &streams,
                             self.audio_track_selection.as_deref(),
+                            self.audio_track_gains.as_deref(),
                         );
                         self.player.set_audio_tracks(tracks);
                     }
                 }
 
-                let selected_count = if multi {
-                    self.audio_track_selection
-                        .as_ref()
-                        .map_or(0, |selection| selection.iter().filter(|on| **on).count())
-                } else {
-                    1
-                };
-                if let Some((total, per_track)) = audio_bitrate_split(
-                    self.audio_bitrate_total_kbps(),
-                    selected_count,
-                    self.effective_audio_mode(),
-                ) {
-                    let text = match per_track {
-                        Some(per) => t(lang, "audio_bitrate_separate")
-                            .replace("{total}", &total.to_string())
-                            .replace("{per}", &per.to_string()),
-                        None => t(lang, "audio_bitrate_mix")
-                            .replace("{kbps}", &total.to_string()),
-                    };
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(text).size(10.5).color(palette.muted));
-                }
+
             });
     }
 
@@ -2206,14 +2394,16 @@ pub(super) fn audio_bitrate_split(
     Some((total_kbps, per_track))
 }
 
-/// Tracks the editor preview should actually sound: the checked ones, at
-/// full gain, summed by the player. `None` (a single-track clip or no
-/// selection yet) keeps the plain stream; an empty list means every
-/// track is unchecked, and the player runs the preview silent — what
-/// is not checked must not be heard.
+/// Tracks the editor preview should actually sound: the checked ones,
+/// each at its card gain (100% when no gains are kept), summed by the
+/// player. `None` (a single-track clip or no selection yet) keeps the
+/// plain stream; an empty list means every track is unchecked, and
+/// the player runs the preview silent — what is not checked must not
+/// be heard.
 pub(super) fn preview_track_mix(
     streams: &[cutgut::plan::AudioStreamInfo],
     selection: Option<&[bool]>,
+    gains: Option<&[f32]>,
 ) -> Option<crate::player::TrackMix> {
     let selection = selection?;
     if streams.len() < 2 || selection.len() != streams.len() {
@@ -2223,8 +2413,14 @@ pub(super) fn preview_track_mix(
         streams
             .iter()
             .zip(selection.iter())
-            .filter(|(_, on)| **on)
-            .map(|(stream, _)| (stream.ordinal, 100.0))
+            .enumerate()
+            .filter(|(_, (_, on))| **on)
+            .map(|(index, (stream, _))| {
+                (
+                    stream.ordinal,
+                    gains.and_then(|gains| gains.get(index)).copied().unwrap_or(100.0),
+                )
+            })
             .collect(),
     )
 }

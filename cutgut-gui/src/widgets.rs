@@ -2014,38 +2014,22 @@ pub fn paint_colored_check(
     }
 }
 
-/// A standalone `paint_colored_check` with its own click target.
-/// Returns true when the click toggled `checked`.
-pub fn colored_check(
-    ui: &mut Ui,
-    checked: &mut bool,
-    fill: Color32,
-    label: &str,
-) -> bool {
-    let palette = Palette::get(ui);
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-    let changed = response.clicked();
-    if changed {
-        *checked = !*checked;
-    }
-    response.widget_info(|| {
-        WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), *checked, label)
-    });
-    paint_colored_check(ui.painter(), rect, *checked, fill, response.hovered(), &palette);
-    finish(ui, response, rect, 5).on_hover_text(label.to_owned());
-    changed
-}
-
 /// A one-row segmented switch: equal segments on a quiet raised
 /// track, the selected one filled with the accent. Returns the
-/// clicked segment index, when the click landed inside.
-pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize) -> Option<usize> {
-    if options.is_empty() {
-        return None;
-    }
+/// clicked segment index (when the click landed inside) and the
+/// widget response (for tooltips such as the mode description).
+pub fn segmented(
+    ui: &mut Ui,
+    options: &[&str],
+    selected: usize,
+) -> (Option<usize>, egui::Response) {
     let palette = Palette::get(ui);
     let width = ui.available_width();
-    let height = 28.0;
+    let height = 26.0;
+    if options.is_empty() {
+        let (_rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+        return (None, response);
+    }
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(
@@ -2090,8 +2074,8 @@ pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize) -> Option<usize
             (((pos.x - rect.left()) / seg_w.max(1.0)).floor() as i32)
                 .clamp(0, options.len() as i32 - 1) as usize
         });
-    finish(ui, response, rect, 7);
-    clicked
+    let response = finish(ui, response, rect, 7);
+    (clicked, response)
 }
 
 /// Settings row: the label sits on the left and the switch is pushed to the right

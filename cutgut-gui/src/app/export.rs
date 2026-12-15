@@ -64,6 +64,11 @@ pub(super) enum Cleanup {
 
 impl CutGutApp {
     pub(super) fn target_mb(&self) -> f64 {
+        // Index 5 is the quick-bar's `No limit`: an infinite target,
+        // which the plan caps at the source's own quality ceiling.
+        if self.settings.export.limit == 5 {
+            return f64::INFINITY;
+        }
         if self.settings.export.limit >= LIMIT_VALUES.len() {
             self.settings.export.custom_mb
         } else if self.settings.export.limit == 4 {
@@ -147,6 +152,7 @@ impl CutGutApp {
                 }
             };
             audio_plan.include_audio = self.selected_audio_streams();
+            audio_plan.include_audio_gains = self.selected_audio_gains();
             audio_plan.audio_mode = self.effective_audio_mode();
             self.audio_plan = Some(audio_plan);
             self.plan_error = None;
@@ -162,6 +168,7 @@ impl CutGutApp {
         let (speed, hw) = self.speed_hw();
         let speed = speed.to_string();
         let include_audio = self.selected_audio_streams();
+        let include_audio_gains = self.selected_audio_gains();
         let audio_mode = self.effective_audio_mode();
         let (tx, rx) = mpsc::channel();
         self.plan_rx = Some(rx);
@@ -182,6 +189,7 @@ impl CutGutApp {
             )
             .map(|mut plan| {
                 plan.include_audio = include_audio.clone();
+                plan.include_audio_gains = include_audio_gains.clone();
                 plan.audio_mode = audio_mode;
                 plan
             });
@@ -279,10 +287,15 @@ impl CutGutApp {
                 crop.ratio_type, crop.w, crop.h, crop.x, crop.y
             )
         });
+        let target_label = if target.is_infinite() {
+            "\u{221e}".to_string()
+        } else {
+            format!("{target}")
+        };
         crate::log::write(
             "export",
             format!(
-                "{path} -> {} · {start:.3}-{end:.3} s · limit {target} MB · codec {codec:?} · {speed}{} · {}{crop_note}",
+                "{path} -> {} · {start:.3}-{end:.3} s · limit {target_label} MB · codec {codec:?} · {speed}{} · {}{crop_note}",
                 output.display(),
                 if hw { "GPU" } else { "CPU" },
                 if audio_only { "audio only" } else { "video" },
@@ -295,6 +308,7 @@ impl CutGutApp {
         let output_for_thread = output.clone();
         let game_for_thread = game.clone();
         let include_audio_for_thread = self.selected_audio_streams();
+        let include_audio_gains_for_thread = self.selected_audio_gains();
         let audio_mode_for_thread = self.effective_audio_mode();
 
         std::thread::spawn(move || {
@@ -311,6 +325,7 @@ impl CutGutApp {
                     format,
                     None,
                     include_audio_for_thread.as_deref(),
+                    include_audio_gains_for_thread.as_deref(),
                     audio_mode_for_thread,
                     &mut progress,
                     &cancel_thread,
@@ -330,6 +345,7 @@ impl CutGutApp {
                     crop.as_ref(),
                     game.as_deref(),
                     include_audio_for_thread.as_deref(),
+                    include_audio_gains_for_thread.as_deref(),
                     audio_mode_for_thread,
                     &mut progress,
                     &cancel_thread,
