@@ -41,6 +41,10 @@ pub struct RecorderSettings {
     /// the user switches apps/displays (default on). Off: auto resolves
     /// once when the recorder starts.
     pub monitor_follow_focus: bool,
+    /// Games-only mode (default off): the capture session does not
+    /// start while the bare desktop is in the foreground; it begins
+    /// automatically once a game/app window is focused.
+    pub only_in_games: bool,
     /// 0 = per-app tracks + system safety track, 1 = system only,
     /// 2 = per-app tracks only.
     pub audio_mode: u8,
@@ -95,6 +99,7 @@ impl Default for RecorderSettings {
             fps: 60,
             monitor: -1,
             monitor_follow_focus: true,
+            only_in_games: false,
             audio_mode: 0,
             audio_auto_detect: true,
             audio_threshold_db: -45.0,
@@ -184,6 +189,9 @@ impl RecorderSettings {
             "recorder_monitor_follow" => {
                 self.monitor_follow_focus = parse_bool(value, true);
             }
+            "recorder_only_in_games" => {
+                self.only_in_games = parse_bool(value, false);
+            }
             "recorder_audio_mode" => {
                 self.audio_mode = match value {
                     "1" => 1,
@@ -238,7 +246,7 @@ impl RecorderSettings {
 
     fn encode(&self) -> String {
         format!(
-            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\n",
+            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\n",
             self.enabled,
             self.clip_seconds,
             self.fps,
@@ -259,6 +267,7 @@ impl RecorderSettings {
             self.hotkey,
             self.clips_dir,
             self.organize_by_app,
+            self.only_in_games,
         )
     }
 }
@@ -791,6 +800,7 @@ mod tests {
                 fps: 120,
                 monitor: 1,
                 monitor_follow_focus: false,
+                only_in_games: true,
                 audio_mode: 1,
                 audio_auto_detect: false,
                 audio_threshold_db: -30.5,
@@ -829,6 +839,15 @@ mod tests {
         assert!(!follow.monitor_follow_focus);
         follow.read("recorder_monitor_follow", "1");
         assert!(follow.monitor_follow_focus);
+        // Games-only defaults off (also for settings files predating
+        // the key) and round-trips when enabled.
+        assert!(!RecorderSettings::default().only_in_games);
+        let mut games = RecorderSettings::default();
+        games.read("recorder_only_in_games", "1");
+        assert!(games.only_in_games);
+        games.read("recorder_only_in_games", "0");
+        assert!(!games.only_in_games);
+        assert!(games.encode().contains("recorder_only_in_games=false"));
         assert_eq!(fresh.recorder.clip_seconds, 60);
         assert_eq!(fresh.recorder.fps, 60);
         // Invalid values are ignored/clamped instead of breaking the feature.

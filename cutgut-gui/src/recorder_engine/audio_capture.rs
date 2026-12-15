@@ -630,30 +630,37 @@ fn owed_frames(rate: u64, elapsed_ns: u128, written: u64) -> u64 {
     expected.saturating_sub(written)
 }
 
-/// Writes one audio role as rolling one-second s16le chunk files. File names
-/// carry the wall-clock time of their first sample, which is the only clock
-/// clip assembly needs: video segments anchor the window, these chunks fill
-/// the same wall-clock interval.
+/// Accumulates one audio track as rolling one-second s16le blocks in RAM.
+/// Each block's `start_us` is the wall-clock time of its first sample,
+/// which is the only clock clip assembly needs: video bundles anchor the
+/// window, these blocks fill the same wall-clock interval. The newest
+/// block is appended to live (not sealed at one second), so a clip
+/// requested at any moment sees every sample captured so far — exactly
+/// like the direct chunk-file writes this replaces, minus the SSD wear.
 struct PcmWriter {
-    role: String,
-    dir: PathBuf,
+    blocks: Arc<Mutex<VecDeque<clipcap::PcmBlock>>>,
+    keep_us: i64,
     sample_rate: u32,
     channels: u16,
     bytes_per_frame: usize,
     origin_us: i64,
     started: std::time::Instant,
-    /// Total frames written since `origin_us` (chunk frames included).
+    /// Total frames written since `origin_us` (block frames included).
     written_frames: u64,
     chunk_start_frame: u64,
     chunk_frames: u64,
-    file: Option<std::fs::File>,
 }
 
 impl PcmWriter {
-    fn new(role: &str, dir: &Path, sample_rate: u32, channels: u16) -> std::io::Result<Self> {
+    fn new(
+        blocks: Arc<Mutex<VecDeque<clipcap::PcmBlock>>>,
+        keep_us: i64,
+        sample_rate: u32,
+        channels: u16,
+    ) -> Self {
         let mut writer = Self {
-            role: role.to_string(),
-            dir: dir.to_path_buf(),
+            blocks,
+            keep_us,
             sample_rate: sample_rate.max(1),
             channels: channels.max(1),
             bytes_per_frame: channels.max(1) as usize * 2,
@@ -662,40 +669,50 @@ impl PcmWriter {
             written_frames: 0,
             chunk_start_frame: 0,
             chunk_frames: 0,
-            file: None,
         };
-        writer.open_chunk()?;
-        Ok(writer)
+        writer.open_block();
+        writer
     }
 
-    fn open_chunk(&mut self) -> std::io::Result<()> {
+    fn open_block(&mut self) {
         let start_us = self.origin_us
             + (self.chunk_start_frame as i128 * 1_000_000 / self.sample_rate as i128) as i64;
-        let name = clipcap::pcm_chunk_name(&self.role, self.sample_rate, self.channels, start_us);
-        // Direct writes (no user-space buffering): a clip can be requested at
-        // any moment and must see every sample that has already been captured.
-        self.file = Some(std::fs::File::create(self.dir.join(name))?);
+        self.blocks.lock().unwrap().push_back(clipcap::PcmBlock {
+            start_us,
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            data: Vec::new(),
+        });
         self.chunk_frames = 0;
-        Ok(())
     }
 
-    fn finish_chunk_if_full(&mut self) -> std::io::Result<()> {
+    fn prune(&self) {
+        let cutoff = unix_micros_now() - self.keep_us;
+        let mut blocks = self.blocks.lock().unwrap();
+        while blocks.front().is_some_and(|front| front.end_us() < cutoff) {
+            blocks.pop_front();
+        }
+    }
+
+    fn finish_block_if_full(&mut self) {
         if self.chunk_frames >= self.sample_rate as u64 {
             self.chunk_start_frame += self.sample_rate as u64;
-            self.open_chunk()?;
+            self.open_block();
+            self.prune();
         }
-        Ok(())
     }
 
     fn write_s16le(&mut self, mut data: &[u8], mut frames: u64) -> std::io::Result<()> {
         while frames > 0 {
-            self.finish_chunk_if_full()?;
+            self.finish_block_if_full();
             let room = (self.sample_rate as u64 - self.chunk_frames) as usize;
             let take = (frames as usize).min(room);
             let bytes = take * self.bytes_per_frame;
-            if let Some(file) = self.file.as_mut() {
-                file.write_all(&data[..bytes])?;
+            let mut blocks = self.blocks.lock().unwrap();
+            if let Some(back) = blocks.back_mut() {
+                back.data.extend_from_slice(&data[..bytes]);
             }
+            drop(blocks);
             self.chunk_frames += take as u64;
             self.written_frames += take as u64;
             data = &data[bytes..];
@@ -790,7 +807,13 @@ fn u8_to_s16le(data: &[u8]) -> Vec<u8> {
 /// a fresh chunk timeline instead of abandoning the track — a short silent
 /// gap is worse than no audio at all. Exits only when the capture session is
 /// torn down.
-fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_event: usize) {
+fn audio_thread(
+    plan: AudioPlan,
+    render_id: String,
+    blocks: Arc<Mutex<VecDeque<clipcap::PcmBlock>>>,
+    keep_us: i64,
+    stop_event: usize,
+) {
     // SAFETY: one unsafe region for the thread's whole life. _com balances
     // COM at thread exit; the WASAPI event handle is closed exactly once on
     // every reconnect path; GetBuffer payloads are copied before
@@ -865,21 +888,15 @@ fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_even
                 }
                 continue 'reconnect;
             }
-            let mut writer =
-                match PcmWriter::new(&plan.role, &ring_dir, format.sample_rate, format.channels) {
-                    Ok(writer) => writer,
-                    Err(error) => {
-                        engine_log(&format!("audio {}: pcm writer: {error}", plan.role));
-                        if let Err(error) = client.Stop() {
-                            engine_log(&format!("audio {}: stop: {error}", plan.role));
-                        }
-                        let _ = CloseHandle(HANDLE(event));
-                        if WaitForSingleObject(stop_event as *mut c_void, 1_000) == WAIT_OBJECT_0 {
-                            break;
-                        }
-                        continue 'reconnect;
-                    }
-                };
+            // A fresh writer per (re)connect: new wall-clock origin,
+            // but the same block deque — the track's RAM timeline
+            // continues across device switches with a stamped gap.
+            let mut writer = PcmWriter::new(
+                Arc::clone(&blocks),
+                keep_us,
+                format.sample_rate,
+                format.channels,
+            );
             engine_log(&format!(
                 "audio {}: streaming {} Hz {} ch {}",
                 plan.role, format.sample_rate, format.channels, format.spec_format
@@ -959,12 +976,17 @@ fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_even
 // `Shared` (outside the capture session) means monitor switches and
 // capture respawns never gap the audio timeline.
 
+/// Shared in-RAM block deque for one audio track.
+pub(super) type PcmBlocks = Arc<Mutex<VecDeque<clipcap::PcmBlock>>>;
+
 struct AudioTrackHandle {
     role: String,
     /// Owning process for per-app tracks; 0 for device tracks.
     pid: u32,
     stop_event: usize,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The track's captured samples, appended live by its thread.
+    blocks: PcmBlocks,
 }
 
 #[derive(Default)]
@@ -972,11 +994,63 @@ pub(super) struct AudioManager {
     tracks: Vec<AudioTrackHandle>,
     /// (role, label) of every track ever registered, in registration
     /// order. Clip assembly snapshots this so a track that stopped a
-    /// few seconds ago still labels its chunks inside the clip window.
+    /// few seconds ago still labels its blocks inside the clip window.
     pub(super) known: Vec<(String, String)>,
+    /// Block deques of tracks that stopped recently. Kept (and pruned
+    /// by age) so a clip pressed right after an app went silent still
+    /// picks up that app's audio from inside the clip window — the
+    /// in-RAM equivalent of its chunk files surviving on disk.
+    retired: Vec<(String, PcmBlocks)>,
 }
 
-fn stop_audio_handle(mut handle: AudioTrackHandle) {
+impl AudioManager {
+    /// Snapshot of every block captured for `role` — live tracks plus
+    /// recently retired ones — ascending by start time.
+    pub(super) fn blocks_snapshot(&self, role: &str) -> Vec<clipcap::PcmBlock> {
+        let mut out: Vec<clipcap::PcmBlock> = Vec::new();
+        for track in &self.tracks {
+            if track.role == role {
+                out.extend(track.blocks.lock().unwrap().iter().cloned());
+            }
+        }
+        for (retired_role, blocks) in &self.retired {
+            if *retired_role == role {
+                out.extend(blocks.lock().unwrap().iter().cloned());
+            }
+        }
+        out.sort_by_key(|block| block.start_us);
+        out
+    }
+
+    /// Drops blocks ending before `cutoff_us` from every live and
+    /// retired track, and forgets retired deques that ran dry.
+    pub(super) fn prune_blocks(&mut self, cutoff_us: i64) {
+        for track in &self.tracks {
+            let mut blocks = track.blocks.lock().unwrap();
+            while blocks
+                .front()
+                .is_some_and(|front| front.end_us() < cutoff_us)
+            {
+                blocks.pop_front();
+            }
+        }
+        self.retired.retain_mut(|(_, blocks)| {
+            let mut blocks = blocks.lock().unwrap();
+            while blocks
+                .front()
+                .is_some_and(|front| front.end_us() < cutoff_us)
+            {
+                blocks.pop_front();
+            }
+            !blocks.is_empty()
+        });
+    }
+}
+
+/// Stops one track's thread and returns its block deque, so the caller
+/// can archive it (recently-stopped tracks still contribute audio to a
+/// clip) or drop it at shutdown.
+fn stop_audio_handle(mut handle: AudioTrackHandle) -> PcmBlocks {
     if handle.stop_event != 0 {
         // SAFETY: stop_event is owned by this handle (created in
         // spawn_audio_track); signalled here, closed below after the join.
@@ -998,9 +1072,10 @@ fn stop_audio_handle(mut handle: AudioTrackHandle) {
             let _ = CloseHandle(HANDLE(handle.stop_event as *mut c_void));
         };
     }
+    Arc::clone(&handle.blocks)
 }
 
-fn spawn_audio_track(shared: &Shared, plan: AudioPlan, pid: u32, ring_dir: &Path) {
+fn spawn_audio_track(shared: &Shared, plan: AudioPlan, pid: u32, keep_us: i64) {
     // SAFETY: a null handle returns below with a warning; otherwise the
     // event is owned by the AudioTrackHandle, signalled and closed once
     // in stop_audio_handle after the thread joins.
@@ -1012,8 +1087,11 @@ fn spawn_audio_track(shared: &Shared, plan: AudioPlan, pid: u32, ring_dir: &Path
     let render_id = default_endpoint_id(true).unwrap_or_default();
     let role = plan.role.clone();
     let label = plan.label.clone();
-    let ring_dir = ring_dir.to_path_buf();
-    let thread = std::thread::spawn(move || audio_thread(plan, render_id, ring_dir, stop_event));
+    let blocks: PcmBlocks = Arc::new(Mutex::new(VecDeque::new()));
+    let thread_blocks = Arc::clone(&blocks);
+    let thread = std::thread::spawn(move || {
+        audio_thread(plan, render_id, thread_blocks, keep_us, stop_event)
+    });
     let mut mgr = shared.audio.lock().unwrap();
     if !mgr.known.iter().any(|(known_role, _)| *known_role == role) {
         mgr.known.push((role.clone(), label));
@@ -1023,6 +1101,7 @@ fn spawn_audio_track(shared: &Shared, plan: AudioPlan, pid: u32, ring_dir: &Path
         pid,
         stop_event,
         thread: Some(thread),
+        blocks,
     });
 }
 
@@ -1101,10 +1180,10 @@ pub(super) fn sync_audio_tracks(shared: &Shared) {
     let Some(config) = config else {
         return;
     };
-    let ring_dir = PathBuf::from(&config.ring_dir);
+    let keep_us = (config.effective_clip_seconds() as i64 + 5) * 1_000_000;
     if !shared.audio_base_started.swap(true, Ordering::SeqCst) {
         for plan in base_audio_plans(&config) {
-            spawn_audio_track(shared, plan, 0, &ring_dir);
+            spawn_audio_track(shared, plan, 0, keep_us);
         }
     }
     if config.audio_mode == "system" {
@@ -1147,7 +1226,12 @@ pub(super) fn sync_audio_tracks(shared: &Shared) {
         live
     };
     for handle in stopped {
-        stop_audio_handle(handle);
+        // Archive the stopped track's blocks: a clip pressed right
+        // after the app went silent still includes its last seconds
+        // (housekeeping prunes the archive by age).
+        let role = handle.role.clone();
+        let blocks = stop_audio_handle(handle);
+        shared.audio.lock().unwrap().retired.push((role, blocks));
     }
     for pid in desired {
         if live_pids.contains(&pid) {
@@ -1173,7 +1257,7 @@ pub(super) fn sync_audio_tracks(shared: &Shared) {
                 label,
             },
             pid,
-            &ring_dir,
+            keep_us,
         );
     }
 }
@@ -1181,10 +1265,12 @@ pub(super) fn sync_audio_tracks(shared: &Shared) {
 pub(super) fn stop_all_audio_tracks(shared: &Shared) {
     let handles: Vec<AudioTrackHandle> = {
         let mut mgr = shared.audio.lock().unwrap();
+        mgr.retired.clear();
         std::mem::take(&mut mgr.tracks)
     };
     for handle in handles {
-        stop_audio_handle(handle);
+        // Shutdown: the returned deques are dropped with the process.
+        let _blocks = stop_audio_handle(handle);
     }
     shared.audio_base_started.store(false, Ordering::SeqCst);
 }
@@ -1232,30 +1318,28 @@ mod tests {
     }
 
     #[test]
-    fn pcm_writer_rotates_timestamped_chunks() {
-        let dir = std::env::temp_dir().join(format!(
-            "cutgut-pcm-writer-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut writer = PcmWriter::new("microphone", &dir, 1000, 1).unwrap();
+    fn pcm_writer_seals_timestamped_ram_blocks() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        let blocks: Arc<Mutex<VecDeque<cutgut::clipcap::PcmBlock>>> =
+            Arc::new(Mutex::new(VecDeque::new()));
+        // Generous keep window: nothing prunes during the test.
+        let mut writer = PcmWriter::new(Arc::clone(&blocks), i64::MAX / 2, 1000, 1);
         let samples = vec![7u8; 1500 * 2];
         writer.write_s16le(&samples, 1500).unwrap();
         drop(writer);
 
-        let chunks = cutgut::clipcap::list_pcm_chunks(&dir);
-        assert_eq!(chunks.len(), 2);
-        assert_eq!(chunks[0].role, "microphone");
-        assert_eq!(chunks[0].sample_rate, 1000);
-        assert_eq!(chunks[0].channels, 1);
-        assert_eq!(chunks[1].start_us - chunks[0].start_us, 1_000_000);
-        assert_eq!(std::fs::metadata(&chunks[0].path).unwrap().len(), 2000);
-        assert_eq!(std::fs::metadata(&chunks[1].path).unwrap().len(), 1000);
-        let _ = std::fs::remove_dir_all(&dir);
+        let blocks = blocks.lock().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].sample_rate, 1000);
+        assert_eq!(blocks[0].channels, 1);
+        assert_eq!(blocks[1].start_us - blocks[0].start_us, 1_000_000);
+        // First block sealed at one second; the tail block holds the
+        // partial remainder and is visible to assembly immediately.
+        assert_eq!(blocks[0].data.len(), 2000);
+        assert_eq!(blocks[1].data.len(), 1000);
+        assert_eq!(blocks[0].frames(), 1000);
+        assert_eq!(blocks[1].end_us() - blocks[1].start_us, 500_000);
     }
 
     fn session_app(pid: u32, stem: &str, peak: f32) -> AudioSessionApp {

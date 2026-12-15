@@ -2964,6 +2964,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Auto follows the monitor with the focused window: switch apps and capture moves with you — a clip always ends on the monitor active when you press the hotkey."
             }
         }
+        "recorder_only_in_games" => {
+            if pl {
+                "Nagrywaj tylko w grach"
+            } else {
+                "Record only in games"
+            }
+        }
+        "recorder_only_in_games_hint" => {
+            if pl {
+                "Bufor nagrywania uruchamia się dopiero, gdy gra lub aplikacja jest na pierwszym planie — na samym pulpicie przechwytywanie (ddagrab/NVENC) nie działa w ogóle i nie zużywa zasobów."
+            } else {
+                "The replay buffer starts only once a game or app is in the foreground — on the bare desktop no capture (ddagrab/NVENC) runs at all and nothing is spent on it."
+            }
+        }
         "recorder_format" => {
             if pl {
                 "Format klipu"
