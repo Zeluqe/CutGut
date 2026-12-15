@@ -652,6 +652,12 @@ pub fn install_in_place(downloaded: &Path) -> Result<(), String> {
     let exe = std::env::current_exe()
         .map_err(|error| format!("Could not locate the running CutGut: {error}"))?;
     replace_exe(&exe, downloaded)?;
+    // The binary was swapped in place, but keep the autostart entry
+    // pointed at the placed copy explicitly (the restarted build also
+    // re-syncs on launch; this covers a path change during the swap).
+    if crate::settings::Settings::load().launch_on_startup {
+        crate::app::system::sync_autostart_at(true, &exe);
+    }
     restart_self(&exe)
 }
 

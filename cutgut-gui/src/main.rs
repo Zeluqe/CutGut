@@ -91,11 +91,16 @@ fn main() -> eframe::Result<()> {
             qa_inner_size = [w, h];
         }
     }
+    // `--autostart` (written into the HKCU Run entry) launches straight
+    // into the tray: the window is created invisible and the tray icon
+    // becomes the way back in (see `CutGutApp::new`).
+    let autostart_hidden = std::env::args().any(|arg| arg == "--autostart");
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size(qa_inner_size)
             .with_min_inner_size([900.0, 620.0])
             .with_decorations(false)
+            .with_visible(!autostart_hidden)
             .with_icon(app_icon())
             .with_title("CutGut"),
         ..Default::default()

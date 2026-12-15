@@ -366,6 +366,9 @@ pub struct Settings {
     pub pause_overlay: bool,
     /// Pause editor and gallery playback when the window is minimized.
     pub pause_on_minimize: bool,
+    /// Launch hidden in the tray at Windows login. The HKCU `Run`
+    /// entry is kept pointed at the running exe by `sync_autostart`.
+    pub launch_on_startup: bool,
     pub gallery_on_startup: bool,
     /// Every recording folder the gallery scans, with the primary folder first.
     pub gallery_dirs: Vec<String>,
@@ -404,6 +407,7 @@ impl Default for Settings {
             output_same_as_source: false,
             pause_overlay: true,
             pause_on_minimize: true,
+            launch_on_startup: false,
             gallery_on_startup: true,
             gallery_dirs: vec![cutgut::media::default_gallery_dir()
                 .to_string_lossy()
@@ -479,6 +483,9 @@ impl Settings {
                 "pause_overlay" => settings.pause_overlay = parse_bool(value, true),
                 "pause_on_minimize" => {
                     settings.pause_on_minimize = parse_bool(value, true)
+                }
+                "launch_on_startup" => {
+                    settings.launch_on_startup = parse_bool(value, false)
                 }
                 "gallery_on_startup" => settings.gallery_on_startup = parse_bool(value, false),
                 "gallery_show_output" => settings.gallery_show_output = parse_bool(value, true),
@@ -599,14 +606,15 @@ impl Settings {
             self.original_cleanup.code(),
         );
         text.push_str(&format!(
-            "gallery_group={}\ngallery_card={}\ngallery_sort={}\ngallery_desc={}\nupdate_check={}\nupdate_channel={}\nskip_update={}\n",
+            "gallery_group={}\ngallery_card={}\ngallery_sort={}\ngallery_desc={}\nupdate_check={}\nupdate_channel={}\nskip_update={}\nlaunch_on_startup={}\n",
             self.gallery_group,
             self.gallery_card,
             self.gallery_sort,
             self.gallery_desc,
             self.update_check,
             self.update_channel.code(),
-            self.skip_update_version
+            self.skip_update_version,
+            self.launch_on_startup
         ));
         text.push_str(&format!(
             "background_theme={}\nkeybinds={}\n",
@@ -714,6 +722,17 @@ mod tests {
         let encoded = settings.encode();
         assert!(encoded.contains("pause_on_minimize=false"));
         assert!(!Settings::parse(&encoded).pause_on_minimize);
+    }
+
+    #[test]
+    fn launch_on_startup_round_trips_and_defaults_off() {
+        // Files without the key (older builds) keep the default: off.
+        assert!(!Settings::parse("version=2\n").launch_on_startup);
+        let mut settings = Settings::default();
+        settings.launch_on_startup = true;
+        let encoded = settings.encode();
+        assert!(encoded.contains("launch_on_startup=true"));
+        assert!(Settings::parse(&encoded).launch_on_startup);
     }
 
     #[test]

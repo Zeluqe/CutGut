@@ -602,6 +602,13 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Open gallery on startup"
             }
         }
+        "launch_on_startup" => {
+            if pl {
+                "Uruchamiaj z systemem (w zasobniku)"
+            } else {
+                "Launch with Windows (hidden in tray)"
+            }
+        }
         "gallery_show_output" => {
             if pl {
                 "Uwzględniaj folder wynikowy w galerii"

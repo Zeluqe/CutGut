@@ -10,6 +10,169 @@
 
 use super::*;
 
+/// The registry command line the `Run` entry carries: the exe path,
+/// quoted, plus `--autostart` so the login launch lands in the tray
+/// instead of opening a window on the desktop.
+#[cfg(windows)]
+pub(super) fn autostart_command(exe: &std::path::Path) -> String {
+    format!("\"{}\" --autostart", exe.display())
+}
+
+/// Keeps the Windows autostart entry in sync with `enabled`: while on,
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` holds
+/// `CutGut = "<running exe>" --autostart`; while off the value is gone.
+/// Either way, legacy `CutGut*.lnk` / `CutGut*.bat` shortcuts in the
+/// user's Startup folder are swept, so the registry entry stays the
+/// single source of truth. No-op off Windows.
+pub(super) fn sync_autostart(enabled: bool) {
+    match std::env::current_exe() {
+        Ok(exe) => sync_autostart_at(enabled, &exe),
+        Err(error) => crate::log::write(
+            "app",
+            &format!("autostart: cannot locate the running exe: {error}"),
+        ),
+    }
+}
+
+/// `sync_autostart` for an explicitly known exe path — the update
+/// installer writes the entry for the copy it just placed, which may
+/// not be the path this process is running from.
+pub(crate) fn sync_autostart_at(enabled: bool, exe: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        if enabled {
+            set_run_value(exe);
+        } else {
+            delete_run_value();
+        }
+        remove_startup_shortcuts();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        let _ = exe;
+    }
+}
+
+#[cfg(windows)]
+const AUTOSTART_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const AUTOSTART_VALUE: &str = "CutGut";
+
+#[cfg(windows)]
+fn wide_z(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn set_run_value(exe: &std::path::Path) {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+    use windows_core::PCWSTR;
+    let command = autostart_command(exe);
+    let key_wide = wide_z(AUTOSTART_KEY);
+    let mut handle: HKEY = HKEY::default();
+    let result = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_wide.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut handle,
+            None,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        crate::log::write(
+            "app",
+            &format!("autostart: cannot open the Run key: {result:?}"),
+        );
+        return;
+    }
+    let name_wide = wide_z(AUTOSTART_VALUE);
+    let data_wide = wide_z(&command);
+    let data_bytes: &[u8] = unsafe {
+        std::slice::from_raw_parts(data_wide.as_ptr().cast::<u8>(), data_wide.len() * 2)
+    };
+    let result = unsafe {
+        RegSetValueExW(
+            handle,
+            PCWSTR(name_wide.as_ptr()),
+            None,
+            REG_SZ,
+            Some(data_bytes),
+        )
+    };
+    let _ = unsafe { RegCloseKey(handle) };
+    if result == ERROR_SUCCESS {
+        crate::log::write("app", &format!("autostart: {AUTOSTART_VALUE} = {command}"));
+    } else {
+        crate::log::write(
+            "app",
+            &format!("autostart: writing the Run value failed: {result:?}"),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn delete_run_value() {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+    };
+    use windows_core::PCWSTR;
+    let key_wide = wide_z(AUTOSTART_KEY);
+    let mut handle: HKEY = HKEY::default();
+    let result = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_wide.as_ptr()),
+            None,
+            KEY_SET_VALUE,
+            &mut handle,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return; // No Run key at all: nothing to delete.
+    }
+    let name_wide = wide_z(AUTOSTART_VALUE);
+    let result = unsafe { RegDeleteValueW(handle, PCWSTR(name_wide.as_ptr())) };
+    let _ = unsafe { RegCloseKey(handle) };
+    if result == ERROR_SUCCESS {
+        crate::log::write("app", &format!("autostart: removed {AUTOSTART_VALUE}"));
+    }
+}
+
+/// Removes leftover `CutGut*.lnk` / `CutGut*.bat` shortcuts from the
+/// user's Startup folder (the pre-registry autostart mechanism).
+#[cfg(windows)]
+fn remove_startup_shortcuts() {
+    let Some(appdata) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(appdata)
+        .join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.starts_with("cutgut") && (name.ends_with(".lnk") || name.ends_with(".bat")) {
+            let _ = std::fs::remove_file(entry.path());
+            crate::log::write(
+                "app",
+                &format!("autostart: removed legacy {}", entry.path().display()),
+            );
+        }
+    }
+}
+
 /// Ink for the painted ribbon: warm dark brown rather than black, so it stays
 /// in the same family as the paper.
 const RIBBON_INK: Color32 = Color32::from_rgb(27, 39, 68);

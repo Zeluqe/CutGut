@@ -270,6 +270,16 @@ impl CutGutApp {
             t(lang, "gallery_startup"),
         )
         .changed();
+        let launch_before = self.settings.launch_on_startup;
+        changed |= widgets::switch_row(
+            ui,
+            &mut self.settings.launch_on_startup,
+            t(lang, "launch_on_startup"),
+        )
+        .changed();
+        if self.settings.launch_on_startup != launch_before {
+            crate::app::system::sync_autostart(self.settings.launch_on_startup);
+        }
         ui.horizontal(|ui| {
             ui.label(t(lang, "original_cleanup"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
