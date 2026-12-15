@@ -778,6 +778,50 @@ pub fn build_audio_stream_args(has_audio: bool, a_kbps: i32) -> Vec<String> {
     }
 }
 
+/// Whether any aligned gain is off the recorded level (100%), beyond a
+/// whisper of tolerance — at exactly 100% every mapping below stays
+/// byte-identical to the historical no-gains behaviour.
+fn gains_active(gains: Option<&[f32]>) -> bool {
+    gains.is_some_and(|gains| gains.iter().any(|gain| (gain - 100.0).abs() > 0.01))
+}
+
+/// The gain for the track at `index`; missing entries keep 100%.
+fn gain_at(gains: Option<&[f32]>, index: usize) -> f32 {
+    gains
+        .and_then(|gains| gains.get(index))
+        .copied()
+        .unwrap_or(100.0)
+}
+
+/// `volume` filter operand for a percent gain: 50% → "0.5", 150% → "1.5".
+fn gain_literal(percent: f32) -> String {
+    let text = format!("{:.4}", (percent.max(0.0) / 100.0) as f64);
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text.is_empty() {
+        "0".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// `[0:a:N]volume=<gain>[agN]` segments for every selected track, joined
+/// by `;`. Every track gets a segment (100% → `volume=1`) so the graph
+/// is uniform whenever any gain is off 100 — a level change can never
+/// stream-copy, the audio always passes through the filter.
+fn audio_gain_chain(selected: &[u32], gains: Option<&[f32]>) -> String {
+    selected
+        .iter()
+        .enumerate()
+        .map(|(index, ordinal)| {
+            format!(
+                "[0:a:{ordinal}]volume={}[ag{index}]",
+                gain_literal(gain_at(gains, index))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 /// Audio mapping for exports from multi-track sources (recorder clips carry
 /// one track per application plus the microphone), keeping the tracks
 /// separate. `build_audio_stream_args_for_mode` is the mode-aware entry
@@ -787,17 +831,39 @@ pub fn build_audio_stream_args(has_audio: bool, a_kbps: i32) -> Vec<String> {
 /// keeps the exact legacy mapping (stereo downmix); with several tracks the
 /// bitrate budget is split evenly and each track keeps its own layout (a
 /// mono microphone stays mono). An empty selection exports silently.
-pub fn build_audio_stream_args_selected(selected: &[u32], total_kbps: i32) -> Vec<String> {
+pub fn build_audio_stream_args_selected(
+    selected: &[u32],
+    total_kbps: i32,
+    gains: Option<&[f32]>,
+) -> Vec<String> {
     if selected.is_empty() || total_kbps <= 0 {
         return vec!["-map".into(), "0:v:0".into(), "-an".into()];
     }
     if selected == [0] {
-        return build_audio_stream_args(true, total_kbps);
+        let mut args = build_audio_stream_args(true, total_kbps);
+        if gains_active(gains) {
+            args.extend([
+                "-filter:a".into(),
+                format!("volume={}", gain_literal(gain_at(gains, 0))),
+            ]);
+        }
+        return args;
     }
     let mut args = vec!["-map".to_string(), "0:v:0".to_string()];
-    for ordinal in selected {
-        args.push("-map".into());
-        args.push(format!("0:a:{ordinal}"));
+    if gains_active(gains) {
+        args.extend([
+            "-filter_complex".into(),
+            audio_gain_chain(selected, gains),
+        ]);
+        for index in 0..selected.len() {
+            args.push("-map".into());
+            args.push(format!("[ag{index}]"));
+        }
+    } else {
+        for ordinal in selected {
+            args.push("-map".into());
+            args.push(format!("0:a:{ordinal}"));
+        }
     }
     let per_stream = (total_kbps / selected.len() as i32).max(32);
     args.extend([
@@ -810,9 +876,28 @@ pub fn build_audio_stream_args_selected(selected: &[u32], total_kbps: i32) -> Ve
 }
 
 /// Filter graph summing `selected` (`0:a:N`) tracks into `[aout]`.
-fn audio_mix_filter(selected: &[u32]) -> String {
-    let inputs: String = selected.iter().map(|ordinal| format!("[0:a:{ordinal}]")).collect();
-    format!("{inputs}amix=inputs={}:duration=longest:dropout_transition=0[aout]", selected.len())
+/// With any gain off 100%, every track passes through its own `volume`
+/// filter first (see `audio_gain_chain`); otherwise the historical
+/// direct-to-amix graph is kept.
+fn audio_mix_filter(selected: &[u32], gains: Option<&[f32]>) -> String {
+    if gains_active(gains) {
+        let labels: String = selected
+            .iter()
+            .enumerate()
+            .map(|(index, _)| format!("[ag{index}]"))
+            .collect();
+        format!(
+            "{};{labels}amix=inputs={}:duration=longest:dropout_transition=0[aout]",
+            audio_gain_chain(selected, gains),
+            selected.len()
+        )
+    } else {
+        let inputs: String = selected
+            .iter()
+            .map(|ordinal| format!("[0:a:{ordinal}]"))
+            .collect();
+        format!("{inputs}amix=inputs={}:duration=longest:dropout_transition=0[aout]", selected.len())
+    }
 }
 
 /// Mode-aware audio mapping for a video export. `Separate` (and a single
@@ -825,18 +910,19 @@ pub fn build_audio_stream_args_for_mode(
     selected: &[u32],
     total_kbps: i32,
     mode: AudioTrackMode,
+    gains: Option<&[f32]>,
 ) -> Vec<String> {
     if selected.is_empty() || total_kbps <= 0 {
         return vec!["-map".into(), "0:v:0".into(), "-an".into()];
     }
     if mode == AudioTrackMode::Separate || selected.len() == 1 {
-        return build_audio_stream_args_selected(selected, total_kbps);
+        return build_audio_stream_args_selected(selected, total_kbps, gains);
     }
     vec![
         "-map".into(),
         "0:v:0".into(),
         "-filter_complex".into(),
-        audio_mix_filter(selected),
+        audio_mix_filter(selected, gains),
         "-map".into(),
         "[aout]".into(),
         "-c:a".into(),
@@ -1440,6 +1526,7 @@ pub fn encode_video(
         crop_box,
         None,
         None,
+        None,
         progress,
         cancel,
     )
@@ -1459,6 +1546,7 @@ pub fn encode_video_with_game(
     crop_box: Option<&CropBox>,
     game: Option<&str>,
     include_audio: Option<&[u32]>,
+    include_audio_gains: Option<&[f32]>,
     progress: &mut dyn FnMut(&ProgressUpdate),
     cancel: &CancellationToken,
 ) -> Result<PathBuf, String> {
@@ -1475,6 +1563,7 @@ pub fn encode_video_with_game(
         crop_box,
         game,
         include_audio,
+        include_audio_gains,
         AudioTrackMode::Separate,
         progress,
         cancel,
@@ -1495,6 +1584,7 @@ pub fn encode_video_with_game_mode(
     crop_box: Option<&CropBox>,
     game: Option<&str>,
     include_audio: Option<&[u32]>,
+    include_audio_gains: Option<&[f32]>,
     audio_mode: AudioTrackMode,
     progress: &mut dyn FnMut(&ProgressUpdate),
     cancel: &CancellationToken,
@@ -1553,6 +1643,7 @@ pub fn encode_video_with_game_mode(
         crop_box,
     )?;
     plan.include_audio = include_audio.map(|selected| selected.to_vec());
+    plan.include_audio_gains = include_audio_gains.map(|gains| gains.to_vec());
     plan.audio_mode = audio_mode;
 
     let dur_s = plan.duration_s;
@@ -1622,7 +1713,7 @@ pub fn encode_video_with_game_mode(
                     "-map".into(),
                     "0:v:0".into(),
                     "-filter_complex".into(),
-                    audio_mix_filter(selected),
+                    audio_mix_filter(selected, plan.include_audio_gains.as_deref()),
                     "-map".into(),
                     "[aout]".into(),
                     "-c:v".into(),
@@ -1635,18 +1726,45 @@ pub fn encode_video_with_game_mode(
                     "2".into(),
                 ]
             } else if let Some(selected) = &plan.include_audio {
-                let mut args = vec!["-map".to_string(), "0:v:0".to_string()];
-                for ordinal in selected {
-                    args.push("-map".into());
-                    args.push(format!("0:a:{ordinal}"));
-                }
-                args.extend(["-c:v".to_string(), "copy".to_string()]);
-                if selected.is_empty() {
-                    args.push("-an".into());
+                let gains = plan.include_audio_gains.as_deref();
+                if !selected.is_empty() && gains_active(gains) {
+                    // A volume off 100% cannot stream-copy: only the
+                    // audio is re-encoded, through per-track volume
+                    // filters; the video still stays a copy.
+                    let per_stream = (a_kbps / selected.len() as i32).max(32);
+                    let mut args = vec![
+                        "-map".to_string(),
+                        "0:v:0".to_string(),
+                        "-filter_complex".to_string(),
+                        audio_gain_chain(selected, gains),
+                    ];
+                    for index in 0..selected.len() {
+                        args.push("-map".into());
+                        args.push(format!("[ag{index}]"));
+                    }
+                    args.extend([
+                        "-c:v".to_string(),
+                        "copy".to_string(),
+                        "-c:a".to_string(),
+                        "aac".to_string(),
+                        "-b:a".to_string(),
+                        format!("{per_stream}k"),
+                    ]);
+                    args
                 } else {
-                    args.extend(["-c:a".to_string(), "copy".to_string()]);
+                    let mut args = vec!["-map".to_string(), "0:v:0".to_string()];
+                    for ordinal in selected {
+                        args.push("-map".into());
+                        args.push(format!("0:a:{ordinal}"));
+                    }
+                    args.extend(["-c:v".to_string(), "copy".to_string()]);
+                    if selected.is_empty() {
+                        args.push("-an".into());
+                    } else {
+                        args.extend(["-c:a".to_string(), "copy".to_string()]);
+                    }
+                    args
                 }
-                args
             } else if has_audio && video_info.audio_channels > 2 {
                 let mut args = vec!["-c:v".to_string(), "copy".to_string()];
                 args.extend(build_audio_stream_args(has_audio, a_kbps));
@@ -1724,6 +1842,7 @@ pub fn encode_video_with_game_mode(
                 plan.include_audio.as_deref().unwrap_or(&[0]),
                 a_kbps,
                 plan.audio_mode,
+                plan.include_audio_gains.as_deref(),
             )
         } else {
             build_audio_stream_args(false, a_kbps)
@@ -1937,6 +2056,7 @@ pub fn encode_audio(
         audio_format,
         bitrate_kbps,
         include_audio,
+        None,
         AudioTrackMode::Separate,
         progress,
         cancel,
@@ -1953,6 +2073,7 @@ pub fn encode_audio_mode(
     audio_format: &str,
     bitrate_kbps: Option<i32>,
     include_audio: Option<&[u32]>,
+    include_audio_gains: Option<&[f32]>,
     audio_mode: AudioTrackMode,
     progress: &mut dyn FnMut(&ProgressUpdate),
     cancel: &CancellationToken,
@@ -1977,6 +2098,7 @@ pub fn encode_audio_mode(
         bitrate_kbps,
     )?;
     plan.include_audio = include_audio.map(|selected| selected.to_vec());
+    plan.include_audio_gains = include_audio_gains.map(|gains| gains.to_vec());
     plan.audio_mode = audio_mode;
     if !plan.has_audio {
         return Err(i18n::t("err_no_audio_track").to_string());
@@ -2010,8 +2132,19 @@ pub fn encode_audio_mode(
     if selected.is_empty() {
         return Err(i18n::t("err_no_audio_track").to_string());
     }
+    let gains = plan.include_audio_gains.as_deref();
     let mix_filter = (audio_mode == AudioTrackMode::Mix && selected.len() > 1)
-        .then(|| audio_mix_filter(&selected));
+        .then(|| audio_mix_filter(&selected, gains));
+    // The single extracted track still rides a volume filter when its
+    // gain is off 100%; at exactly 100% the plain mapping is untouched.
+    let first_gain = gain_at(gains, 0);
+    let single_gain_filter = (mix_filter.is_none() && (first_gain - 100.0).abs() > 0.01).then(|| {
+        format!(
+            "[0:a:{}]volume={}[aout]",
+            selected[0],
+            gain_literal(first_gain)
+        )
+    });
     let audio_map = format!("0:a:{}", selected.first().copied().unwrap_or(0));
 
     let result = (|| -> Result<PathBuf, String> {
@@ -2034,6 +2167,13 @@ pub fn encode_audio_mode(
                 input_path.to_string(),
             ];
             if let Some(filter) = &mix_filter {
+                args.extend([
+                    "-filter_complex".into(),
+                    filter.clone(),
+                    "-map".into(),
+                    "[aout]".into(),
+                ]);
+            } else if let Some(filter) = &single_gain_filter {
                 args.extend([
                     "-filter_complex".into(),
                     filter.clone(),
@@ -2408,31 +2548,31 @@ mod tests {
 
     #[test]
     fn selected_audio_tracks_split_the_bitrate_budget() {
-        let both = build_audio_stream_args_selected(&[0, 1], 256).join(" ");
+        let both = build_audio_stream_args_selected(&[0, 1], 256, None).join(" ");
         assert!(both.contains("-map 0:a:0"), "{both}");
         assert!(both.contains("-map 0:a:1"), "{both}");
         assert!(both.contains("-b:a 128k"), "{both}");
         assert!(!both.contains("-ac 2"), "{both}");
 
-        let mic_only = build_audio_stream_args_selected(&[1], 128).join(" ");
+        let mic_only = build_audio_stream_args_selected(&[1], 128, None).join(" ");
         assert!(mic_only.contains("-map 0:a:1"), "{mic_only}");
         assert!(!mic_only.contains("0:a:0"), "{mic_only}");
         assert!(mic_only.contains("-b:a 128k"), "{mic_only}");
 
         // The historical single-track export is byte-identical.
         assert_eq!(
-            build_audio_stream_args_selected(&[0], 128),
+            build_audio_stream_args_selected(&[0], 128, None),
             build_audio_stream_args(true, 128)
         );
 
-        let silent = build_audio_stream_args_selected(&[], 128).join(" ");
+        let silent = build_audio_stream_args_selected(&[], 128, None).join(" ");
         assert!(silent.contains("-an"), "{silent}");
     }
 
     #[test]
     fn mixed_tracks_sum_into_one_stereo_stream() {
         let mixed =
-            build_audio_stream_args_for_mode(&[1, 2, 3], 96, AudioTrackMode::Mix).join(" ");
+            build_audio_stream_args_for_mode(&[1, 2, 3], 96, AudioTrackMode::Mix, None).join(" ");
         assert!(mixed.contains("-map 0:v:0"), "{mixed}");
         assert!(
             mixed.contains("[0:a:1][0:a:2][0:a:3]amix=inputs=3:duration=longest"),
@@ -2448,15 +2588,76 @@ mod tests {
         // Separate mode is exactly the historical separate mapping, and a
         // single track is untouched by the mode.
         assert_eq!(
-            build_audio_stream_args_for_mode(&[1, 2], 96, AudioTrackMode::Separate),
-            build_audio_stream_args_selected(&[1, 2], 96)
+            build_audio_stream_args_for_mode(&[1, 2], 96, AudioTrackMode::Separate, None),
+            build_audio_stream_args_selected(&[1, 2], 96, None)
         );
         assert_eq!(
-            build_audio_stream_args_for_mode(&[1], 96, AudioTrackMode::Mix),
-            build_audio_stream_args_selected(&[1], 96)
+            build_audio_stream_args_for_mode(&[1], 96, AudioTrackMode::Mix, None),
+            build_audio_stream_args_selected(&[1], 96, None)
         );
-        let silent = build_audio_stream_args_for_mode(&[], 96, AudioTrackMode::Mix).join(" ");
+        let silent = build_audio_stream_args_for_mode(&[], 96, AudioTrackMode::Mix, None).join(" ");
         assert!(silent.contains("-an"), "{silent}");
+    }
+
+    #[test]
+    fn track_gains_force_volume_filters_in_mix_and_separate() {
+        // Mix: every selected track passes through its own volume filter
+        // before the amix, including the ones still at 100%.
+        let mixed = build_audio_stream_args_for_mode(
+            &[1, 2, 3],
+            96,
+            AudioTrackMode::Mix,
+            Some(&[50.0, 100.0, 150.0]),
+        )
+        .join(" ");
+        assert!(mixed.contains("[0:a:1]volume=0.5[ag0]"), "{mixed}");
+        assert!(mixed.contains("[0:a:2]volume=1[ag1]"), "{mixed}");
+        assert!(mixed.contains("[0:a:3]volume=1.5[ag2]"), "{mixed}");
+        assert!(
+            mixed.contains("[ag0][ag1][ag2]amix=inputs=3:duration=longest"),
+            "{mixed}"
+        );
+        assert!(mixed.contains("-map [aout]"), "{mixed}");
+        assert!(!mixed.contains("-map 0:a:"), "{mixed}");
+
+        // Separate: tracks are mapped from the filtered labels and
+        // re-encoded (a volume cannot stream-copy), bitrate split.
+        let separate = build_audio_stream_args_for_mode(
+            &[1, 2],
+            256,
+            AudioTrackMode::Separate,
+            Some(&[50.0, 100.0]),
+        )
+        .join(" ");
+        assert!(
+            separate.contains("-filter_complex [0:a:1]volume=0.5[ag0];[0:a:2]volume=1[ag1]"),
+            "{separate}"
+        );
+        assert!(separate.contains("-map [ag0]"), "{separate}");
+        assert!(separate.contains("-map [ag1]"), "{separate}");
+        assert!(separate.contains("-b:a 128k"), "{separate}");
+        assert!(!separate.contains("-map 0:a:"), "{separate}");
+
+        // A single lowered first track rides the legacy mapping plus
+        // a simple `-filter:a` volume.
+        let single = build_audio_stream_args_selected(&[0], 128, Some(&[50.0])).join(" ");
+        assert!(single.contains("-filter:a volume=0.5"), "{single}");
+        assert!(single.contains("-map 0:a:0?"), "{single}");
+
+        // No gains (or all exactly 100%) keep the historical mappings.
+        assert_eq!(
+            build_audio_stream_args_for_mode(
+                &[1, 2, 3],
+                96,
+                AudioTrackMode::Mix,
+                Some(&[100.0, 100.0, 100.0])
+            ),
+            build_audio_stream_args_for_mode(&[1, 2, 3], 96, AudioTrackMode::Mix, None)
+        );
+        assert_eq!(
+            build_audio_stream_args_selected(&[1, 2], 256, Some(&[100.0, 100.0])),
+            build_audio_stream_args_selected(&[1, 2], 256, None)
+        );
     }
 
     #[test]
@@ -2537,6 +2738,7 @@ mod tests {
             Some(VideoCodec::H264),
             "balanced",
             Some(false),
+            None,
             None,
             None,
             None,
@@ -2685,7 +2887,7 @@ mod tests {
         assert_eq!(source.audio_streams.len(), 2, "fixture carries two tracks");
 
         let mut progress = |_: &ProgressUpdate| {};
-        let mut encode = |out: &Path, mode: AudioTrackMode| {
+        let mut encode = |out: &Path, mode: AudioTrackMode, gains: Option<&[f32]>| {
             encode_video_with_game_mode(
                 &input.to_string_lossy(),
                 &out.to_string_lossy(),
@@ -2699,6 +2901,7 @@ mod tests {
                 None,
                 None,
                 Some(&[0, 1]),
+                gains,
                 mode,
                 &mut progress,
                 &CancellationToken::new(),
@@ -2707,16 +2910,39 @@ mod tests {
         };
 
         let mixed_path = dir.join("mixed.mp4");
-        encode(&mixed_path, AudioTrackMode::Mix);
+        encode(&mixed_path, AudioTrackMode::Mix, None);
         let mixed = crate::media::probe_video_strict(&mixed_path.to_string_lossy()).expect("probe");
         assert_eq!(mixed.audio_streams.len(), 1, "mix sums to one track");
         assert_eq!(mixed.audio_channels, 2, "mix is stereo");
 
         let separate_path = dir.join("separate.mp4");
-        encode(&separate_path, AudioTrackMode::Separate);
+        encode(&separate_path, AudioTrackMode::Separate, None);
         let separate =
             crate::media::probe_video_strict(&separate_path.to_string_lossy()).expect("probe");
         assert_eq!(separate.audio_streams.len(), 2, "separate keeps both tracks");
+
+        // Per-track gains ride volume filters in both layouts; the
+        // exports still succeed end to end.
+        let gained_mix_path = dir.join("gained_mix.mp4");
+        encode(&gained_mix_path, AudioTrackMode::Mix, Some(&[50.0, 150.0]));
+        let gained_mix =
+            crate::media::probe_video_strict(&gained_mix_path.to_string_lossy()).expect("probe");
+        assert_eq!(gained_mix.audio_streams.len(), 1, "gained mix sums to one track");
+
+        let gained_separate_path = dir.join("gained_separate.mp4");
+        encode(
+            &gained_separate_path,
+            AudioTrackMode::Separate,
+            Some(&[50.0, 150.0]),
+        );
+        let gained_separate =
+            crate::media::probe_video_strict(&gained_separate_path.to_string_lossy())
+                .expect("probe");
+        assert_eq!(
+            gained_separate.audio_streams.len(),
+            2,
+            "gained separate keeps both tracks"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

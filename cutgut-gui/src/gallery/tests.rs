@@ -245,6 +245,7 @@ fn renamed_exports_keep_the_game_stored_in_the_video() {
             (extension == "mkv").then_some(&crop),
             Some("Valorant"),
             None,
+            None,
             &mut |_| {},
             &ffmpeg::CancellationToken::new(),
         )

@@ -193,23 +193,32 @@ fn the_preview_mix_only_carries_checked_tracks() {
     let streams = vec![stream(0), stream(1), stream(2)];
     // Unchecked tracks are not in the mix: the preview must not play them.
     assert_eq!(
-        preview_track_mix(&streams, Some(&[false, true, true])),
+        preview_track_mix(&streams, Some(&[false, true, true]), None),
         Some(vec![(1, 100.0), (2, 100.0)])
     );
     // Everything unchecked is an empty mix — the player runs silent.
     assert_eq!(
-        preview_track_mix(&streams, Some(&[false, false, false])),
+        preview_track_mix(&streams, Some(&[false, false, false]), None),
         Some(Vec::new())
     );
     assert_eq!(
-        preview_track_mix(&streams, Some(&[true, true, true])),
+        preview_track_mix(&streams, Some(&[true, true, true]), None),
         Some(vec![(0, 100.0), (1, 100.0), (2, 100.0)])
     );
     // No selection yet, a stale-length one, or a single-track clip keeps
     // the player's plain stream (None).
-    assert_eq!(preview_track_mix(&streams, None), None);
-    assert_eq!(preview_track_mix(&streams, Some(&[true, false])), None);
-    assert_eq!(preview_track_mix(&streams[..1], Some(&[true])), None);
+    assert_eq!(preview_track_mix(&streams, None, None), None);
+    assert_eq!(preview_track_mix(&streams, Some(&[true, false]), None), None);
+    assert_eq!(preview_track_mix(&streams[..1], Some(&[true]), None), None);
+    // Card gains ride along per checked track; missing entries keep 100%.
+    assert_eq!(
+        preview_track_mix(
+            &streams,
+            Some(&[true, true, false]),
+            Some(&[50.0, 150.0])
+        ),
+        Some(vec![(0, 50.0), (1, 150.0)])
+    );
 }
 
 #[test]

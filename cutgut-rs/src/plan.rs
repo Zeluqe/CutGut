@@ -264,6 +264,11 @@ pub struct Plan {
     /// `None` keeps the historical behaviour (first track on re-encode,
     /// everything copied on a remux); `Some(vec![])` exports silently.
     pub include_audio: Option<Vec<u32>>,
+    /// Per-track volume percents aligned with `include_audio` (100 =
+    /// the recorded level). Set by the caller after `calculate_plan`;
+    /// `None` (or all-100) keeps the plain mapping. Any track off 100
+    /// forces that stream through a `volume` filter at export.
+    pub include_audio_gains: Option<Vec<f32>>,
     /// How the selected tracks are laid out in the output. Set by the
     /// caller after `calculate_plan`; the plan itself assumes the
     /// historical separate-track layout.
@@ -630,6 +635,7 @@ pub fn calculate_plan(
         audio_channels: if has_audio { 2 } else { 0 },
         bitrate_capped,
         include_audio: None,
+        include_audio_gains: None,
         audio_mode: AudioTrackMode::Separate,
     })
 }
@@ -648,6 +654,9 @@ pub struct AudioPlan {
     pub overhead_bytes: i64,
     /// Audio stream ordinals to extract; `None` = the first track.
     pub include_audio: Option<Vec<u32>>,
+    /// Per-track volume percents aligned with `include_audio` (100 =
+    /// the recorded level); `None` (or all-100) leaves levels untouched.
+    pub include_audio_gains: Option<Vec<f32>>,
     /// Audio-only containers hold a single stream, so `Separate` keeps
     /// the first selected track and `Mix` sums all selected tracks.
     pub audio_mode: AudioTrackMode,
@@ -736,6 +745,7 @@ pub fn calculate_audio_plan(
         audio_bytes: (kbps as f64 * 1000.0 * dur_s / 8.0) as i64,
         overhead_bytes,
         include_audio: None,
+        include_audio_gains: None,
         audio_mode: AudioTrackMode::Separate,
     })
 }
