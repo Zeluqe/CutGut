@@ -34,6 +34,12 @@ bitrate, export, check the size, export again. CutGut is that loop in one window
 - **A gallery instead of a file picker.** Clips from your recordings folder are grouped by
   game, with thumbnails, search, favourites, multi-select and a storage breakdown. Useful
   when you remember the match, not the filename.
+- **Instant-replay Clips.** A background recorder keeps the last few seconds of screen and
+  audio, and a global hotkey saves them to the gallery. Game, Discord, microphone and system
+  mix are recorded as separate audio tracks.
+- **Per-track audio mixer.** Each track has its own volume (0–200%) and mute, in the clip
+  preview and in the export panel. Mix them into one track or keep them separate.
+- **Tray and autostart.** CutGut can minimise or close to the system tray and start with Windows.
 
 ## Gallery
 
@@ -49,10 +55,12 @@ picture flies back into its card, or shrinks in place when that card is scrolled
 Deleting the clip being watched keeps the preview open on its neighbour, and *Edit in
 CutGut* opens the editor immediately instead of animating back to the grid first.
 
+![Clip preview with the audio track mixer](docs/screenshots/preview.png)
+
 <details>
 <summary>More screenshots</summary>
 
-![Export panel](docs/screenshots/export.png)
+![Clips recorder](docs/screenshots/clips.png)
 
 ![Settings](docs/screenshots/settings.png)
 
