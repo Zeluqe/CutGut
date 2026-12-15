@@ -46,6 +46,13 @@ pub struct RecorderConfig {
     /// focused. Off (default): capture runs from recorder start.
     #[serde(default)]
     pub only_in_games: bool,
+    /// Smart Idle Pause (default on): after 15 s without input,
+    /// foreground-app activity or audible audio/mic signal above
+    /// -50 dBFS (or when the session is locked), the capture FFmpeg
+    /// process stops so the GPU can idle — the RAM buffer is kept
+    /// and capture resumes the instant activity returns.
+    #[serde(default = "default_true")]
+    pub pause_on_idle: bool,
     /// "auto" | "nvenc" | "amf" | "qsv" | "cpu"
     pub encoder: String,
     /// "av1" | "h264" — AV1 roughly halves clip size at equal quality.
@@ -933,6 +940,7 @@ mod tests {
             monitor_idx: 1,
             monitor_follow_focus: true,
             only_in_games: false,
+            pause_on_idle: true,
             encoder: "auto".into(),
             video_format: "h264".into(),
             bitrate_mbps: 0,

@@ -45,6 +45,10 @@ pub struct RecorderSettings {
     /// start while the bare desktop is in the foreground; it begins
     /// automatically once a game/app window is focused.
     pub only_in_games: bool,
+    /// Smart Idle Pause (default on): stop the capture process after
+    /// 15 s without input/foreground/app-audio activity (or when the
+    /// session locks), keeping the RAM buffer; resume on activity.
+    pub pause_on_idle: bool,
     /// 0 = per-app tracks + system safety track, 1 = system only,
     /// 2 = per-app tracks only.
     pub audio_mode: u8,
@@ -100,6 +104,7 @@ impl Default for RecorderSettings {
             monitor: -1,
             monitor_follow_focus: true,
             only_in_games: false,
+            pause_on_idle: true,
             audio_mode: 0,
             audio_auto_detect: true,
             audio_threshold_db: -45.0,
@@ -192,6 +197,9 @@ impl RecorderSettings {
             "recorder_only_in_games" => {
                 self.only_in_games = parse_bool(value, false);
             }
+            "recorder_pause_on_idle" => {
+                self.pause_on_idle = parse_bool(value, true);
+            }
             "recorder_audio_mode" => {
                 self.audio_mode = match value {
                     "1" => 1,
@@ -246,7 +254,7 @@ impl RecorderSettings {
 
     fn encode(&self) -> String {
         format!(
-            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\n",
+            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\n",
             self.enabled,
             self.clip_seconds,
             self.fps,
@@ -268,6 +276,7 @@ impl RecorderSettings {
             self.clips_dir,
             self.organize_by_app,
             self.only_in_games,
+            self.pause_on_idle,
         )
     }
 }
@@ -801,6 +810,7 @@ mod tests {
                 monitor: 1,
                 monitor_follow_focus: false,
                 only_in_games: true,
+                pause_on_idle: false,
                 audio_mode: 1,
                 audio_auto_detect: false,
                 audio_threshold_db: -30.5,
@@ -848,6 +858,15 @@ mod tests {
         games.read("recorder_only_in_games", "0");
         assert!(!games.only_in_games);
         assert!(games.encode().contains("recorder_only_in_games=false"));
+        // Smart Idle Pause defaults ON (absent key included) and
+        // round-trips when turned off.
+        assert!(RecorderSettings::default().pause_on_idle);
+        let mut idle = RecorderSettings::default();
+        idle.read("recorder_pause_on_idle", "0");
+        assert!(!idle.pause_on_idle);
+        idle.read("recorder_pause_on_idle", "1");
+        assert!(idle.pause_on_idle);
+        assert!(idle.encode().contains("recorder_pause_on_idle=true"));
         assert_eq!(fresh.recorder.clip_seconds, 60);
         assert_eq!(fresh.recorder.fps, 60);
         // Invalid values are ignored/clamped instead of breaking the feature.

@@ -137,8 +137,34 @@ pub fn list_audio_session_apps() -> Vec<AudioSessionApp> {
     }
 }
 
-fn db_to_linear(db: f32) -> f32 {
+pub(super) fn db_to_linear(db: f32) -> f32 {
     10f32.powf(db / 20.0)
+}
+
+/// Current peak level (linear, 0..1) on the capture endpoint a
+/// microphone track would record from (chosen id, or the system
+/// default input when empty). The idle detector samples this: an
+/// open voice call lights the meter whether or not the user moves
+/// the mouse. `None` when the endpoint/meter is unavailable.
+pub(super) fn capture_peak_linear(microphone_id: &str) -> Option<f32> {
+    // SAFETY: _com balances the apartment; every COM object is a
+    // smart pointer dropped at return, early exits included.
+    unsafe {
+        let _com = ComApartment::init("capture peak");
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&CLSID_MMDEVICE_ENUMERATOR, None, CLSCTX_ALL).ok()?;
+        let device = if microphone_id.is_empty() {
+            enumerator
+                .GetDefaultAudioEndpoint(eCapture, eMultimedia)
+                .ok()?
+        } else {
+            enumerator
+                .GetDevice(&windows_core::HSTRING::from(microphone_id))
+                .ok()?
+        };
+        let meter: IAudioMeterInformation = device.Activate(CLSCTX_ALL, None).ok()?;
+        meter.GetPeakValue().ok()
+    }
 }
 
 /// Lowercase role slug for an exe stem: alphanumerics kept, everything
