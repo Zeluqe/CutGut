@@ -373,6 +373,24 @@ fn dxgi_output_device_names() -> Vec<String> {
     names
 }
 
+/// Native coded size of DXGI output `idx` (`DesktopCoordinates`),
+/// the same numbering `ddagrab`'s `output_idx` uses. `None` when the
+/// output cannot be described — callers then code at whatever size
+/// the session produces and let assembly reconcile.
+pub(super) fn dxgi_output_resolution(idx: u32) -> Option<(u32, u32)> {
+    // SAFETY: factory/adapter/output are COM smart pointers owned by
+    // this fn and dropped at return.
+    let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok()?;
+    let adapter = unsafe { factory.EnumAdapters(0) }.ok()?;
+    let output = unsafe { adapter.EnumOutputs(idx) }.ok()?;
+    let desc = unsafe { output.GetDesc() }.ok()?;
+    let rect = desc.DesktopCoordinates;
+    (rect.right > rect.left && rect.bottom > rect.top).then_some((
+        (rect.right - rect.left) as u32,
+        (rect.bottom - rect.top) as u32,
+    ))
+}
+
 /// DXGI output index of the monitor the foreground window is on — the
 /// same numbering `ddagrab`'s `output_idx` uses, matched by device
 /// name (`\\.\DISPLAYn` is identical in GDI and DXGI) rather than by
@@ -539,6 +557,13 @@ pub(super) struct VideoBundle {
     pub(super) session_start: u64,
     pub(super) start_us: i64,
     pub(super) end_us: i64,
+    /// Coded size of this bundle's session (the buffer target when
+    /// the session scaled to it, else the monitor's native size;
+    /// 0 when the DXGI size query failed). Assembly compares sizes
+    /// across picked bundles as a safety net against a mid-clip
+    /// resolution change.
+    pub(super) width: u32,
+    pub(super) height: u32,
     pub(super) header: Option<Arc<Vec<u8>>>,
     pub(super) data: Arc<Vec<u8>>,
 }
@@ -689,6 +714,70 @@ impl TsBundler {
         }
         sealed
     }
+
+    /// The unsealed tail at session end: whole packets buffered but
+    /// not yet worth a half-second bundle. Returns them as one final
+    /// bundle; a trailing partial packet is dropped (it can never be
+    /// completed). The caller seals this only on a clean stop — on
+    /// an error death the tail may end mid-PES and stays dropped.
+    fn finish(&mut self) -> Option<Vec<u8>> {
+        let whole = self.buf.len() / TS_PACKET_BYTES * TS_PACKET_BYTES;
+        self.since_us = None;
+        if whole == 0 {
+            None
+        } else {
+            Some(self.buf.drain(..whole).collect())
+        }
+    }
+}
+
+/// Seals one complete bundle into the shared RAM buffer: assigns its
+/// ring index, stamps the wall-clock span against the previous
+/// bundle's end, records the `SegmentTiming`, and prunes bundles
+/// older than the keep window (time-based, then the byte ceiling).
+#[allow(clippy::too_many_arguments)]
+fn seal_bundle(
+    shared: &Shared,
+    session_start: &mut Option<u64>,
+    prev_end_us: &mut Option<i64>,
+    keep_us: i64,
+    width: u32,
+    height: u32,
+    header: Option<Arc<Vec<u8>>>,
+    data: Vec<u8>,
+) {
+    let end_us = unix_micros_now();
+    let index = shared.next_video_index.fetch_add(1, Ordering::SeqCst);
+    let start_of_session = *session_start.get_or_insert(index);
+    let start_us = prev_end_us.unwrap_or(end_us - clipcap::SEGMENT_US);
+    *prev_end_us = Some(end_us);
+    let bundle = VideoBundle {
+        index,
+        session_start: start_of_session,
+        start_us,
+        end_us,
+        width,
+        height,
+        header,
+        data: Arc::new(data),
+    };
+    shared
+        .segment_timings
+        .lock()
+        .unwrap()
+        .push(clipcap::SegmentTiming {
+            index,
+            start_us,
+            end_us,
+        });
+    let mut bundles = shared.video_bundles.lock().unwrap();
+    bundles.push_back(bundle);
+    let cutoff = unix_micros_now() - keep_us;
+    while bundles.front().is_some_and(|front| front.end_us < cutoff) {
+        bundles.pop_front();
+    }
+    // Hard byte ceiling on top of the time window.
+    prune_to_byte_cap(&mut bundles, RAM_BUFFER_MAX_BYTES);
 }
 
 /// Drains one capture session's stdout pipe into the shared RAM buffer:
@@ -696,11 +785,28 @@ impl TsBundler {
 /// matching `SegmentTiming`, and prunes bundles older than the keep
 /// window. Runs until the pipe closes (ffmpeg exit or teardown); the
 /// death watcher owns restart decisions.
+///
+/// At pipe close the unsealed tail is kept only when the session
+/// ended cleanly (teardown signalled `session_stop` before stopping
+/// ffmpeg — monitor switch, Smart Idle Pause, recorder stop) and the
+/// watcher did not record this session as failed: the TS bundler's
+/// buffered whole packets seal as one short final bundle, so a clean
+/// restart no longer truncates the last fraction of a second. On an
+/// error death (access lost, unexpected exit) the tail may end
+/// mid-PES and is dropped, and assembly additionally excludes the
+/// failed session's last sealed bundle. AV1 fragments need no such
+/// flush: the muxer completes the in-flight fragment before a clean
+/// exit, so anything the parser still holds at EOF is incomplete.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_capture_reader(
     shared: Arc<Shared>,
     mut stdout: std::process::ChildStdout,
     av1: bool,
     keep_us: i64,
+    session_stop: usize,
+    session_start_index: u64,
+    width: u32,
+    height: u32,
 ) {
     std::thread::spawn(move || {
         use std::io::Read;
@@ -729,36 +835,44 @@ pub(super) fn spawn_capture_reader(
                     .collect()
             };
             for (header, data) in sealed {
-                let end_us = unix_micros_now();
-                let index = shared.next_video_index.fetch_add(1, Ordering::SeqCst);
-                let start_of_session = *session_start.get_or_insert(index);
-                let start_us = prev_end_us.unwrap_or(end_us - clipcap::SEGMENT_US);
-                prev_end_us = Some(end_us);
-                let bundle = VideoBundle {
-                    index,
-                    session_start: start_of_session,
-                    start_us,
-                    end_us,
+                seal_bundle(
+                    &shared,
+                    &mut session_start,
+                    &mut prev_end_us,
+                    keep_us,
+                    width,
+                    height,
                     header,
-                    data: Arc::new(data),
-                };
-                shared
-                    .segment_timings
-                    .lock()
-                    .unwrap()
-                    .push(clipcap::SegmentTiming {
-                        index,
-                        start_us,
-                        end_us,
-                    });
-                let mut bundles = shared.video_bundles.lock().unwrap();
-                bundles.push_back(bundle);
-                let cutoff = unix_micros_now() - keep_us;
-                while bundles.front().is_some_and(|front| front.end_us < cutoff) {
-                    bundles.pop_front();
-                }
-                // Hard byte ceiling on top of the time window.
-                prune_to_byte_cap(&mut bundles, RAM_BUFFER_MAX_BYTES);
+                    data,
+                );
+            }
+        }
+        // SAFETY: session_stop is this session's event, signalled by
+        // teardown before ffmpeg is stopped and closed only after the
+        // session is reaped; a zero-timeout probe here is read-only.
+        let teardown_signalled =
+            unsafe { WaitForSingleObject(session_stop as *mut c_void, 0) } == WAIT_OBJECT_0;
+        let recorded_failed = shared
+            .failed_session_starts
+            .lock()
+            .unwrap()
+            .contains(&session_start_index);
+        if teardown_signalled && !recorded_failed && !av1 {
+            if let Some(bytes) = bundler.finish() {
+                let kept = bytes.len();
+                seal_bundle(
+                    &shared,
+                    &mut session_start,
+                    &mut prev_end_us,
+                    keep_us,
+                    width,
+                    height,
+                    None,
+                    bytes,
+                );
+                engine_log(&format!(
+                    "capture reader: clean stop, sealed {kept} tail bytes as the final bundle"
+                ));
             }
         }
         engine_log("capture reader: pipe closed");
@@ -1033,6 +1147,7 @@ pub(super) fn spawn_capture_watcher(
     shared: Arc<Shared>,
     ffmpeg_handle: usize,
     session_stop: usize,
+    session_start: u64,
 ) {
     let watcher_handle = ffmpeg_handle;
     let stop_event = shared.stop_event;
@@ -1052,6 +1167,18 @@ pub(super) fn spawn_capture_watcher(
         let intentional = WaitForSingleObject(stop_event as *mut c_void, 0) == WAIT_OBJECT_0
             || WaitForSingleObject(watcher_session_stop as *mut c_void, 0) == WAIT_OBJECT_0;
         if !intentional {
+            // Record the failed session BEFORE posting the restart:
+            // the pump's teardown then signals this session's stop
+            // event, and both the reader's tail decision and clip
+            // assembly rely on this list already naming the session.
+            // Assembly drops its final sealed bundle (the tail the
+            // dying encoder may have truncated on the pipe).
+            {
+                let mut failed = shared_watcher.failed_session_starts.lock().unwrap();
+                if !failed.contains(&session_start) {
+                    failed.push(session_start);
+                }
+            }
             let streak = shared_watcher.fail_streak.fetch_add(1, Ordering::SeqCst) + 1;
             // Respawning into a still-blocking exclusive-fullscreen game
             // dies again within seconds; back off so the loop cannot churn
@@ -1286,6 +1413,29 @@ mod tests {
     }
 
     #[test]
+    fn ts_bundler_finish_seals_the_unsealed_tail() {
+        let packet = |tag: u8| {
+            let mut p = vec![0x47u8; TS_PACKET_BYTES];
+            p[1] = tag;
+            p
+        };
+        let mut bundler = TsBundler::new();
+        // 0.3 s of packets: nothing seals on the half-second grid…
+        assert!(bundler.feed(&packet(7), 0).is_empty());
+        assert!(bundler.feed(&packet(8), 300_000).is_empty());
+        // …but finish() returns both whole packets as the final
+        // bundle (the clean-stop path seals it instead of truncating
+        // the last fraction of a second before a monitor switch).
+        let tail = bundler.finish().expect("tail");
+        assert_eq!(tail.len(), 2 * TS_PACKET_BYTES);
+        assert_eq!(tail[1], 7);
+        assert_eq!(tail[TS_PACKET_BYTES + 1], 8);
+        // A partial packet never seals, and an empty bundler has no tail.
+        assert!(bundler.feed(&packet(9)[..50], 900_000).is_empty());
+        assert_eq!(bundler.finish(), None);
+    }
+
+    #[test]
     fn ts_bundler_seals_whole_packets_after_half_a_second() {
         let packet = |tag: u8| {
             let mut p = vec![0x47u8; TS_PACKET_BYTES];
@@ -1402,6 +1552,8 @@ mod tests {
                 start_us: 0,
                 end_us: 0,
                 session_start: 0,
+                width: 1920,
+                height: 1080,
                 header: header_bytes.map(|n| Arc::new(vec![0u8; n])),
                 data: Arc::new(vec![0u8; bytes]),
             }

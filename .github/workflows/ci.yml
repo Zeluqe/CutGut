@@ -56,6 +56,7 @@ jobs:
           path: |
             target/release/cutgut-gui.exe
             target/release/cutgut.exe
+            cutgut-gui/assets/backgrounds/**
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -80,7 +81,11 @@ jobs:
           # cutgut::ffmpeg::find_binary). Ship the empty marker in the zip so
           # portable users can drop a local ffmpeg.exe next to CutGut.exe.
           New-Item -ItemType File -Path portable.txt -Force | Out-Null
-          Compress-Archive -Path CutGut.exe, portable.txt -DestinationPath CutGut-portable.zip -Force
+          # Background media ships on disk beside the exe now (not
+          # embedded), so the portable zip carries the assets folder
+          # too; without it the app falls back to a flat canvas.
+          Copy-Item -Recurse cutgut-gui\assets\backgrounds .\assets\backgrounds -Force
+          Compress-Archive -Path CutGut.exe, portable.txt, assets -DestinationPath CutGut-portable.zip -Force
 
       - name: Inno Setup
         run: choco install innosetup -y --no-progress

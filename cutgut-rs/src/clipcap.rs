@@ -417,6 +417,22 @@ pub fn encoder_probe_args(codec: &str) -> Vec<String> {
 /// bundles and stream-copies the result — no per-bundle offset math
 /// anywhere (see the muxer note below).
 pub fn capture_args(config: &RecorderConfig, codec: &str) -> Vec<String> {
+    capture_args_scaled(config, codec, None)
+}
+
+/// `capture_args` with an optional coded-size normalization: when the
+/// session's monitor differs from the replay buffer's target
+/// resolution (see `capture_resolution_plan`), frames scale to the
+/// target before encoding so every bundle in the buffer carries the
+/// same coded size and assembly can always stream-copy. Scaling runs
+/// on the CPU (`hwdownload` + `scale`) — it only happens on sessions
+/// captured from a non-target monitor, and it works with every
+/// encoder ffmpeg build, unlike the GPU `scale_d3d11` filter.
+pub fn capture_args_scaled(
+    config: &RecorderConfig,
+    codec: &str,
+    scale_to: Option<(u32, u32)>,
+) -> Vec<String> {
     let fps = config.effective_fps();
     let mut args = vec![
         "-hide_banner".into(),
@@ -437,14 +453,16 @@ pub fn capture_args(config: &RecorderConfig, codec: &str) -> Vec<String> {
     // Duplication (zero copies). The CPU fallback has to download first;
     // hwdownload can only produce the surface format (bgra for ddagrab
     // frames), so it downloads to bgra and converts on the CPU.
-    let video_filter = if codec == "libx264" {
-        "[0:v]hwdownload,format=bgra,format=nv12[v]"
-    } else {
-        "[0:v]format=d3d11[v]"
+    let video_filter = match scale_to {
+        Some((width, height)) => format!(
+            "[0:v]hwdownload,format=bgra,scale={width}:{height}:flags=bilinear,format=nv12[v]"
+        ),
+        None if codec == "libx264" => "[0:v]hwdownload,format=bgra,format=nv12[v]".to_string(),
+        None => "[0:v]format=d3d11[v]".to_string(),
     };
     args.extend([
         "-filter_complex".into(),
-        video_filter.into(),
+        video_filter,
         "-map".into(),
         "[v]".into(),
     ]);
@@ -603,20 +621,105 @@ pub fn select_clip_indices(indices: &[u64], seconds: u32) -> Vec<u64> {
     indices[indices.len() - take..].to_vec()
 }
 
-/// Drops the final bundle index of every finished capture session: the
-/// index right before a later session's first index. A session killed by
-/// Desktop Duplication loss can leave a truncated tail fragment;
-/// excluding it keeps the clip playlist stream-copyable. The dropped
-/// half-second is spliced over by the playlist timeline, so the clip stays
-/// continuous. The live session's bundles are never dropped (no later
-/// start follows them), and an empty `session_starts` leaves the list
-/// untouched.
-pub fn drop_session_final_indices(indices: &[u64], session_starts: &[u64]) -> Vec<u64> {
+/// Drops the final bundle index of every capture session that ended
+/// in error (Desktop Duplication access lost, unexpected ffmpeg exit —
+/// the engine records those session starts in `failed_starts`). Such
+/// a session can leave a truncated tail fragment on the pipe, and
+/// excluding its last sealed bundle keeps the clip stream-copyable;
+/// the half-second is spliced over by the clip timeline.
+///
+/// Sessions that ended cleanly (monitor switch, Smart Idle Pause,
+/// recorder stop) keep their final bundle: everything they sealed is
+/// complete, and dropping it would visibly truncate the last half
+/// second before every alt-tab. A failed session with no successor
+/// yet loses the newest bundle instead — unless it never sealed one
+/// (its start is past every buffered index), which drops nothing.
+pub fn drop_failed_session_final_indices(
+    indices: &[u64],
+    session_starts: &[u64],
+    failed_starts: &[u64],
+) -> Vec<u64> {
+    let mut dropped: Vec<u64> = Vec::new();
+    for &start in failed_starts {
+        let final_index = session_starts
+            .iter()
+            .copied()
+            .filter(|next| *next > start)
+            .min()
+            .map(|next| next - 1)
+            .or_else(|| indices.iter().max().copied().filter(|max| *max >= start));
+        if let Some(final_index) = final_index {
+            if final_index >= start && !dropped.contains(&final_index) {
+                dropped.push(final_index);
+            }
+        }
+    }
     indices
         .iter()
         .copied()
-        .filter(|index| !session_starts.contains(&(index + 1)))
+        .filter(|index| !dropped.contains(index))
         .collect()
+}
+
+/// Even-dimension version of a capture size: hardware encoders and
+/// 4:2:0 chroma subsampling need both axes even. Zero or absurd axes
+/// (a failed DXGI query) yield `None`.
+pub fn even_resolution(width: u32, height: u32) -> Option<(u32, u32)> {
+    let width = width & !1;
+    let height = height & !1;
+    ((16..=16384).contains(&width) && (16..=16384).contains(&height)).then_some((width, height))
+}
+
+/// The resolution every session of one replay buffer is coded at, and
+/// the scale this session needs to get there. The buffer target is
+/// sticky — the first capturing session's (even-ified) monitor
+/// resolution — so bundles from a later session on a differently
+/// sized monitor (auto-follow) scale to it instead of splicing a
+/// second coded size into the same buffer (a mid-stream SPS/resolution
+/// change breaks Discord playback and the editor preview). The
+/// recorder process clears the target when the ring is cleared
+/// (codec-family switch, stop), so the next ring re-anchors.
+/// Outcome of `capture_resolution_plan`: the buffer target to keep
+/// sticky, and the size this session must scale to (if any). Either
+/// is `None` when the native size could not be read and no target
+/// exists yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolutionPlan {
+    pub target: Option<(u32, u32)>,
+    pub scale_to: Option<(u32, u32)>,
+}
+
+pub fn capture_resolution_plan(
+    native: Option<(u32, u32)>,
+    existing_target: Option<(u32, u32)>,
+) -> ResolutionPlan {
+    let native = native.and_then(|(width, height)| even_resolution(width, height));
+    let target = existing_target.or(native);
+    let scale_to = match (native, target) {
+        (Some(native), Some(target)) if native != target => Some(target),
+        _ => None,
+    };
+    ResolutionPlan { target, scale_to }
+}
+
+/// The target size for assembly-time normalization when `picked`
+/// bundles disagree on their coded dimensions: the first bundle's
+/// size (the resolution the clip started at). `None` when every
+/// known size matches — the normal case, where assembly stays a
+/// pure stream copy. Zero-sized entries (unknown) never trigger it.
+pub fn mixed_resolution_target(dims: &[(u32, u32)]) -> Option<(u32, u32)> {
+    let mut target: Option<(u32, u32)> = None;
+    for &(width, height) in dims {
+        if width == 0 || height == 0 {
+            continue;
+        }
+        match target {
+            None => target = Some((width, height)),
+            Some(found) if found != (width, height) => return Some(found),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Length of one in-RAM PCM block, in microseconds. Audio threads seal a
@@ -867,6 +970,46 @@ pub fn clip_assemble_args(
     label: &str,
     tracks: &[RawAudioTrack],
 ) -> Vec<String> {
+    clip_assemble_args_inner(input, output, label, tracks, None)
+}
+
+/// Assembly variant for the rare clip whose picked bundles carry
+/// different coded sizes (the capture-time normalization in
+/// `capture_args_scaled` normally prevents this; it is the safety
+/// net for sessions whose monitor size could not be read). Video is
+/// decoded and re-encoded at the clip's first bundle size with the
+/// session codec instead of stream-copied — a mid-stream resolution
+/// change cannot land in one Matroska stream. Homogeneous clips
+/// never take this path and stay pure `-c:v copy`.
+/// Re-encode parameters for `clip_assemble_args_scaled`: the
+/// session codec at its configured bitrate/FPS, output scaled to
+/// `width` x `height`.
+#[derive(Clone, Debug)]
+pub struct ClipReencode {
+    pub codec: String,
+    pub bitrate_mbps: u32,
+    pub fps: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn clip_assemble_args_scaled(
+    input: &Path,
+    output: &Path,
+    label: &str,
+    tracks: &[RawAudioTrack],
+    reencode: &ClipReencode,
+) -> Vec<String> {
+    clip_assemble_args_inner(input, output, label, tracks, Some(reencode))
+}
+
+fn clip_assemble_args_inner(
+    input: &Path,
+    output: &Path,
+    label: &str,
+    tracks: &[RawAudioTrack],
+    reencode: Option<&ClipReencode>,
+) -> Vec<String> {
     let mut args = vec![
         "-hide_banner".into(),
         "-loglevel".into(),
@@ -887,7 +1030,17 @@ pub fn clip_assemble_args(
             track.path.to_string_lossy().into_owned(),
         ]);
     }
-    args.extend(["-map".into(), "0:v:0".into(), "-c:v".into(), "copy".into()]);
+    args.extend(["-map".into(), "0:v:0".into()]);
+    match reencode {
+        Some(spec) => {
+            args.extend([
+                "-vf".into(),
+                format!("scale={}:{}:flags=bilinear", spec.width, spec.height),
+            ]);
+            args.extend(encoder_args(&spec.codec, spec.bitrate_mbps, spec.fps));
+        }
+        None => args.extend(["-c:v".into(), "copy".into()]),
+    }
     for index in 0..tracks.len() {
         args.extend(["-map".into(), format!("{}:a:0", index + 1)]);
     }
@@ -1153,23 +1306,132 @@ mod tests {
     }
 
     #[test]
-    fn session_final_indices_are_dropped() {
+    fn failed_session_final_indices_are_dropped() {
         let indices: Vec<u64> = (0..30).collect();
-        // Sessions started at 0, 10 and 25: bundles 9 and 24 are the
-        // finished sessions' final bundles and are dropped; the live
-        // session's last bundle (29) stays.
-        let kept = drop_session_final_indices(&indices, &[0, 10, 25]);
-        assert_eq!(kept.len(), 28);
+        // Sessions started at 0, 10 and 25. Only error-ended sessions
+        // lose their final bundle (9 for the session at 0, 24 for the
+        // one at 10); a cleanly ended session keeps its last half
+        // second, and the live session's bundles are never dropped.
+        let kept = drop_failed_session_final_indices(&indices, &[0, 10, 25], &[0]);
+        assert_eq!(kept.len(), 29);
         assert!(!kept.contains(&9));
-        assert!(!kept.contains(&24));
+        assert!(kept.contains(&24));
         assert!(kept.contains(&8));
         assert!(kept.contains(&29));
-        // No recorded starts (or starts beyond the buffer): untouched.
-        assert_eq!(drop_session_final_indices(&indices, &[]).len(), 30);
-        assert_eq!(drop_session_final_indices(&indices, &[99]).len(), 30);
-        // A start at 30 would make 29 a final — only once a successor
-        // session actually began there.
-        assert_eq!(drop_session_final_indices(&indices, &[0, 30]).len(), 29);
+        let kept = drop_failed_session_final_indices(&indices, &[0, 10, 25], &[0, 10]);
+        assert_eq!(kept.len(), 28);
+        assert!(!kept.contains(&24));
+        // No failed sessions (or starts beyond the buffer): untouched.
+        assert_eq!(
+            drop_failed_session_final_indices(&indices, &[0, 10, 25], &[]).len(),
+            30
+        );
+        assert_eq!(
+            drop_failed_session_final_indices(&indices, &[0, 10, 25], &[99]).len(),
+            30
+        );
+        // A failed session with no successor yet loses the newest
+        // bundle — but a failed session that sealed nothing (its
+        // start is past every buffered index) drops nothing.
+        let kept = drop_failed_session_final_indices(&indices, &[0, 10, 25], &[25]);
+        assert_eq!(kept.len(), 29);
+        assert!(!kept.contains(&29));
+        let head: Vec<u64> = (0..10).collect();
+        assert_eq!(
+            drop_failed_session_final_indices(&head, &[0, 10], &[10]).len(),
+            10
+        );
+    }
+
+    #[test]
+    fn capture_resolution_plan_anchors_on_the_first_session() {
+        // First session sets the buffer target (odd axes even-ified);
+        // it needs no scaling itself.
+        let plan = capture_resolution_plan(Some((2558, 1438)), None);
+        assert_eq!(plan.target, Some((2558, 1438)));
+        assert_eq!(plan.scale_to, None);
+        // A later session on a smaller monitor scales UP to the
+        // target so its bundles splice into the same coded size.
+        let plan = capture_resolution_plan(Some((1920, 1080)), Some((2560, 1440)));
+        assert_eq!(plan.target, Some((2560, 1440)));
+        assert_eq!(plan.scale_to, Some((2560, 1440)));
+        // Same size: no scaling, zero-copy graph untouched.
+        let plan = capture_resolution_plan(Some((2560, 1440)), Some((2560, 1440)));
+        assert_eq!(plan.scale_to, None);
+        // Unknown native size once a target exists: cannot scale, but
+        // the target survives for the next session.
+        let plan = capture_resolution_plan(None, Some((2560, 1440)));
+        assert_eq!(plan.target, Some((2560, 1440)));
+        assert_eq!(plan.scale_to, None);
+        // Unknown everything: no plan (session codes at native size).
+        assert_eq!(
+            capture_resolution_plan(None, None),
+            ResolutionPlan {
+                target: None,
+                scale_to: None
+            }
+        );
+        assert_eq!(even_resolution(0, 1080), None);
+        assert_eq!(even_resolution(1921, 1081), Some((1920, 1080)));
+    }
+
+    #[test]
+    fn mixed_resolution_target_only_when_sizes_disagree() {
+        assert_eq!(mixed_resolution_target(&[]), None);
+        assert_eq!(mixed_resolution_target(&[(1920, 1080), (1920, 1080)]), None);
+        assert_eq!(mixed_resolution_target(&[(0, 0), (1920, 1080)]), None);
+        assert_eq!(
+            mixed_resolution_target(&[(2560, 1440), (1920, 1080)]),
+            Some((2560, 1440))
+        );
+        assert_eq!(
+            mixed_resolution_target(&[(0, 0), (1920, 1080), (2560, 1440)]),
+            Some((1920, 1080))
+        );
+    }
+
+    #[test]
+    fn capture_args_scale_to_the_buffer_target() {
+        let cfg = config();
+        let joined = capture_args_scaled(&cfg, "h264_nvenc", Some((1920, 1080))).join(" ");
+        assert!(
+            joined.contains("[0:v]hwdownload,format=bgra,scale=1920:1080:flags=bilinear"),
+            "{joined}"
+        );
+        // The unscaled capture keeps the zero-copy d3d11 graph.
+        let joined = capture_args(&cfg, "h264_nvenc").join(" ");
+        assert!(joined.contains("[0:v]format=d3d11[v]"), "{joined}");
+        assert!(!joined.contains("scale="), "{joined}");
+    }
+
+    #[test]
+    fn assemble_args_scaled_reencodes_instead_of_copying() {
+        let tracks = vec![RawAudioTrack {
+            path: PathBuf::from("pipe/track.raw"),
+            sample_rate: 48_000,
+            channels: 2,
+            title: "Game".to_string(),
+        }];
+        let args = clip_assemble_args_scaled(
+            Path::new("in.ts"),
+            Path::new("out.mkv"),
+            "Game",
+            &tracks,
+            &ClipReencode {
+                codec: "av1_nvenc".to_string(),
+                bitrate_mbps: 11,
+                fps: 60,
+                width: 2560,
+                height: 1440,
+            },
+        );
+        let joined = args.join(" ");
+        assert!(
+            joined.contains("scale=2560:1440:flags=bilinear"),
+            "{joined}"
+        );
+        assert!(joined.contains("-c:v av1_nvenc"), "{joined}");
+        assert!(!joined.contains("copy"), "{joined}");
     }
 
     #[test]

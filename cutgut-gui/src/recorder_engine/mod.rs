@@ -72,10 +72,10 @@ pub use audio_capture::{
 };
 use audio_capture::{stop_all_audio_tracks, sync_audio_tracks, AudioManager};
 use video_capture::{
-    create_capture_job, foreground_is_desktop, foreground_label, maybe_follow_monitor,
-    prune_to_byte_cap, resolve_monitor, run_ffmpeg_probe, spawn_capture_ffmpeg,
-    spawn_capture_reader, spawn_capture_watcher, spawn_idle_detector, sweep_orphan_captures,
-    teardown_session, ProcessEntry32W, VideoBundle, RAM_BUFFER_MAX_BYTES,
+    create_capture_job, dxgi_output_resolution, foreground_is_desktop, foreground_label,
+    maybe_follow_monitor, prune_to_byte_cap, resolve_monitor, run_ffmpeg_probe,
+    spawn_capture_ffmpeg, spawn_capture_reader, spawn_capture_watcher, spawn_idle_detector,
+    sweep_orphan_captures, teardown_session, ProcessEntry32W, VideoBundle, RAM_BUFFER_MAX_BYTES,
 };
 
 const WM_APP: u32 = 0x8000;
@@ -425,9 +425,24 @@ struct Shared {
     /// travel inside the bundles themselves.
     ring_inits: Mutex<Vec<(u64, String)>>,
     /// First bundle index of every capture session this process has
-    /// spawned (both formats). A finished session's final bundle is
-    /// excluded from clips (see `clipcap::drop_session_final_indices`).
+    /// spawned (both formats). Only the starts of sessions that ended
+    /// in error appear in `failed_session_starts`; assembly excludes
+    /// a failed session's final bundle (see
+    /// `clipcap::drop_failed_session_final_indices`) while cleanly
+    /// ended sessions keep theirs.
     session_starts: Mutex<Vec<u64>>,
+    /// First bundle indices of capture sessions whose ffmpeg died
+    /// unexpectedly (access lost / unexpected exit), recorded by the
+    /// death watcher before it posts the restart. Their final sealed
+    /// bundle can hold a truncated tail and is excluded from clips;
+    /// the reader also refuses to seal its unsealed tail.
+    failed_session_starts: Mutex<Vec<u64>>,
+    /// Coded resolution target of the current replay buffer: the
+    /// first capturing session's monitor size. Later sessions on a
+    /// differently sized monitor scale to it, so the buffer never
+    /// splices two coded sizes together. Reset when the ring is
+    /// cleared (codec-family switch or recorder stop).
+    buffer_target_resolution: Mutex<Option<(u32, u32)>>,
     /// Sealed wall-clock spans of closed ring bundles, ascending by
     /// index. The reader thread seals each bundle's span the moment it
     /// completes on the capture pipe, so assembly can cut every track's
@@ -575,6 +590,8 @@ fn start_engine_inner(shared: Arc<Shared>) {
             clear_ring(ring_path);
             shared.ring_inits.lock().unwrap().clear();
             shared.session_starts.lock().unwrap().clear();
+            shared.failed_session_starts.lock().unwrap().clear();
+            *shared.buffer_target_resolution.lock().unwrap() = None;
             shared.segment_timings.lock().unwrap().clear();
             shared.video_bundles.lock().unwrap().clear();
             shared.next_video_index.store(0, Ordering::SeqCst);
@@ -598,18 +615,41 @@ fn start_engine_inner(shared: Arc<Shared>) {
             inits.push((segment_start, name));
         }
     }
-    let args = clipcap::capture_args(&resolved, &codec);
-    engine_log(&format!(
-        "ffmpeg capture: {} {}",
-        config.ffmpeg_path,
-        args.join(" ")
-    ));
     // Games-only mode: while the bare desktop (or no window) is in the
     // foreground the capture session does not start at all — no
     // ddagrab, no encoder. The engine record and housekeeping thread
     // still come up (below), and housekeeping posts a restart the
     // moment a game/app window takes the foreground.
     let gated = resolved.only_in_games && foreground_is_desktop();
+    // Buffer resolution anchor: the first capturing session's monitor
+    // size becomes the target every later session codes at (scaled
+    // when its monitor differs), so a follow-monitor switch mid-clip
+    // never splices a second coded size into the buffer. A gated
+    // start does not anchor — the first real capture does.
+    let native_resolution = dxgi_output_resolution(resolved.monitor_idx);
+    let scale_to = {
+        let mut slot = shared.buffer_target_resolution.lock().unwrap();
+        let plan = clipcap::capture_resolution_plan(native_resolution, *slot);
+        if !gated {
+            *slot = plan.target;
+        }
+        plan.scale_to
+    };
+    let (coded_width, coded_height) = match scale_to.or(native_resolution) {
+        Some((width, height)) => (width, height),
+        None => (0, 0),
+    };
+    if let Some((width, height)) = scale_to {
+        engine_log(&format!(
+            "capture scaling: monitor {native_resolution:?} -> buffer target {width}x{height}"
+        ));
+    }
+    let args = clipcap::capture_args_scaled(&resolved, &codec, scale_to);
+    engine_log(&format!(
+        "ffmpeg capture: {} {}",
+        config.ffmpeg_path,
+        args.join(" ")
+    ));
     let (ffmpeg_child, ffmpeg_stdin, ffmpeg_handle) = if gated {
         engine_log("only in games: desktop in foreground, capture session waiting");
         (None, None, 0)
@@ -632,9 +672,18 @@ fn start_engine_inner(shared: Arc<Shared>) {
                 stdout,
                 family_av1,
                 (resolved.effective_clip_seconds() as i64 + 5) * 1_000_000,
+                session_stop,
+                segment_start,
+                coded_width,
+                coded_height,
             );
         }
-        spawn_capture_watcher(Arc::clone(&shared), ffmpeg_handle, session_stop);
+        spawn_capture_watcher(
+            Arc::clone(&shared),
+            ffmpeg_handle,
+            session_stop,
+            segment_start,
+        );
         (Some(child), ffmpeg_stdin, ffmpeg_handle)
     };
 
@@ -705,6 +754,20 @@ fn start_engine_inner(shared: Arc<Shared>) {
                     .lock()
                     .unwrap()
                     .retain(|start| *start > oldest);
+                // A failed marker matters while its session's final
+                // bundle may still survive: that is, while the marker
+                // start is >= oldest, or its successor session starts
+                // after oldest (the final bundle sits right before
+                // that successor). Starts were just pruned to >
+                // oldest, so any successor still listed qualifies.
+                let starts_snapshot = shared_house.session_starts.lock().unwrap().clone();
+                shared_house
+                    .failed_session_starts
+                    .lock()
+                    .unwrap()
+                    .retain(|start| {
+                        *start >= oldest || starts_snapshot.iter().any(|next| *next > *start)
+                    });
                 // Keep the init covering the oldest surviving bundle and
                 // all later ones (the header bytes live in the bundles;
                 // these names only label playlist groups at mux time).
@@ -720,6 +783,7 @@ fn start_engine_inner(shared: Arc<Shared>) {
             } else {
                 shared_house.segment_timings.lock().unwrap().clear();
                 shared_house.session_starts.lock().unwrap().clear();
+                shared_house.failed_session_starts.lock().unwrap().clear();
             }
             // A gated games-only session (no child yet) is waiting, not
             // starving: the watchdog below must not warn/restart it.
@@ -918,6 +982,8 @@ fn stop_engine(shared: &Shared) {
     // session starts would mislabel the new ring's segments.
     shared.ring_inits.lock().unwrap().clear();
     shared.session_starts.lock().unwrap().clear();
+    shared.failed_session_starts.lock().unwrap().clear();
+    *shared.buffer_target_resolution.lock().unwrap() = None;
     shared.segment_timings.lock().unwrap().clear();
     shared.video_bundles.lock().unwrap().clear();
     shared.next_video_index.store(0, Ordering::SeqCst);
@@ -982,6 +1048,8 @@ pub fn run(config_path: &Path) -> i32 {
         last_monitor_switch_unix: AtomicI64::new(0),
         ring_inits: Mutex::new(Vec::new()),
         session_starts: Mutex::new(Vec::new()),
+        failed_session_starts: Mutex::new(Vec::new()),
+        buffer_target_resolution: Mutex::new(None),
         segment_timings: Mutex::new(Vec::new()),
         video_bundles: Mutex::new(VecDeque::new()),
         next_video_index: AtomicU64::new(0),
