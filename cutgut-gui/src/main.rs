@@ -21,7 +21,6 @@ mod process;
 #[cfg(windows)]
 mod recorder_engine;
 mod recorder_service;
-mod tray;
 mod scrub;
 mod settings;
 #[cfg(windows)]
@@ -30,6 +29,7 @@ mod steam_icons;
 mod still_preview;
 mod swirl;
 mod theme;
+mod tray;
 mod update;
 mod widgets;
 

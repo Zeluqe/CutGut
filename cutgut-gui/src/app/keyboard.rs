@@ -57,27 +57,63 @@ struct Cap {
 }
 
 const fn k(key: kb::Key, label: &'static str) -> Cap {
-    Cap { key: Some(key), label, units: 1.0, rows: 1.0, modifier: None }
+    Cap {
+        key: Some(key),
+        label,
+        units: 1.0,
+        rows: 1.0,
+        modifier: None,
+    }
 }
 
 const fn ku(key: kb::Key, label: &'static str, units: f32) -> Cap {
-    Cap { key: Some(key), label, units, rows: 1.0, modifier: None }
+    Cap {
+        key: Some(key),
+        label,
+        units,
+        rows: 1.0,
+        modifier: None,
+    }
 }
 
 const fn kt(key: kb::Key, label: &'static str, units: f32, rows: f32) -> Cap {
-    Cap { key: Some(key), label, units, rows, modifier: None }
+    Cap {
+        key: Some(key),
+        label,
+        units,
+        rows,
+        modifier: None,
+    }
 }
 
 const fn pad(units: f32) -> Cap {
-    Cap { key: None, label: "", units, rows: 1.0, modifier: None }
+    Cap {
+        key: None,
+        label: "",
+        units,
+        rows: 1.0,
+        modifier: None,
+    }
 }
 
 const fn deco(label: &'static str, units: f32) -> Cap {
-    Cap { key: None, label, units, rows: 1.0, modifier: None }
+    Cap {
+        key: None,
+        label,
+        units,
+        rows: 1.0,
+        modifier: None,
+    }
 }
 
 const fn mod_cap(label: &'static str, units: f32, modifier: ModKey) -> Cap {
-    Cap { key: None, label, units, rows: 1.0, modifier: Some(modifier) }
+    Cap {
+        key: None,
+        label,
+        units,
+        rows: 1.0,
+        modifier: Some(modifier),
+    }
 }
 
 const ROW_F: &[Cap] = &[
@@ -144,7 +180,6 @@ const ROW_A: &[Cap] = &[
     k(kb::Key::H, "H"),
     k(kb::Key::J, "J"),
     k(kb::Key::K, "K"),
-
     k(kb::Key::L, "L"),
     k(kb::Key::Semicolon, ";"),
     k(kb::Key::Quote, "'"),
@@ -294,7 +329,10 @@ impl KeyboardEditor {
     }
 
     fn with_key(&self, key: kb::Key) -> kb::Binding {
-        kb::Binding { key, ..self.combo() }
+        kb::Binding {
+            key,
+            ..self.combo()
+        }
     }
 
     /// Gives the board's current combo (picked key + modifier toggles) to
@@ -403,11 +441,8 @@ impl KeyboardEditor {
                             self.shift = binding.shift;
                             self.alt = binding.alt;
                             self.capturing = None;
-                            self.status = format!(
-                                "{} → {}",
-                                t(lang, "recorder_hotkey"),
-                                binding.label()
-                            );
+                            self.status =
+                                format!("{} → {}", t(lang, "recorder_hotkey"), binding.label());
                         } else {
                             // Keep listening: the recorder can only register
                             // keys with a virtual-key code.
@@ -442,9 +477,7 @@ impl KeyboardEditor {
                 // right of the F-row) and a misclick there used to throw
                 // the whole editor away. Esc / X / Back leave it.
                 let sheet_width = (screen.width() * 0.9).clamp(700.0, 1180.0);
-                let content_height = CONTENT_HEIGHT
-                    .min(screen.height() - 48.0)
-                    .max(430.0);
+                let content_height = CONTENT_HEIGHT.min(screen.height() - 48.0).max(430.0);
                 let inner = egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(20, 18))
                     .corner_radius(16)
@@ -465,8 +498,7 @@ impl KeyboardEditor {
                                     &mut close,
                                 );
                                 ui.add_space(4.0);
-                                let clips_binding =
-                                    kb::Binding::decode(&settings.recorder.hotkey);
+                                let clips_binding = kb::Binding::decode(&settings.recorder.hotkey);
                                 self.board(ui, lang, &settings.keybinds, clips_binding, palette);
                                 ui.add_space(2.0);
                                 ui.label(
@@ -509,62 +541,60 @@ impl KeyboardEditor {
                 .max_rect(rect)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-            // The sheet covers the whole window, so it carries its own way
-            // back to the settings pages.
-            if widgets::icon_button_sized(
-                ui,
-                Icon::Previous,
-                t(lang, "settings_title"),
-                BtnKind::Ghost,
-                0.0,
-                30.0,
-            )
-            .clicked()
-            {
-                *close = true;
-            }
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(t(lang, "keyboard_title"))
-                    .size(19.0)
-                    .strong(),
-            );
-            ui.add_space(6.0);
-            for (context, key) in [
-                (kb::Context::Preview, "preview"),
-                (kb::Context::Editor, "editor"),
-                (kb::Context::Gallery, "gallery"),
-            ] {
-                let selected = self.context == context && !self.clips_tab;
-                if context_chip(ui, t(lang, key), selected, palette) {
-                    self.context = context;
-                    self.clips_tab = false;
-                }
-            }
-            if context_chip(ui, t(lang, "kb_clips"), self.clips_tab, palette) {
-                self.clips_tab = true;
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::icon_square(ui, Icon::Close, t(lang, "kb_esc_hint"), 28.0).clicked() {
-                    *close = true;
-                }
-                let reset = widgets::icon_button_sized(
+                // The sheet covers the whole window, so it carries its own way
+                // back to the settings pages.
+                if widgets::icon_button_sized(
                     ui,
-                    Icon::Refresh,
-                    t(lang, "reset_all_keybinds"),
+                    Icon::Previous,
+                    t(lang, "settings_title"),
                     BtnKind::Ghost,
                     0.0,
                     30.0,
-                );
-                if reset.clicked() && !keybinds.is_all_default() {
-                    keybinds.reset_all();
-                    *changed = true;
+                )
+                .clicked()
+                {
+                    *close = true;
                 }
-                // Left of Reset: lights every key that does nothing in this
-                // context, so a free key for a new shortcut is easy to spot.
-                show_free_chip(ui, t(lang, "kb_show_free"), &mut self.show_free, palette);
-            });
-            });
+                ui.add_space(2.0);
+                ui.label(RichText::new(t(lang, "keyboard_title")).size(19.0).strong());
+                ui.add_space(6.0);
+                for (context, key) in [
+                    (kb::Context::Preview, "preview"),
+                    (kb::Context::Editor, "editor"),
+                    (kb::Context::Gallery, "gallery"),
+                ] {
+                    let selected = self.context == context && !self.clips_tab;
+                    if context_chip(ui, t(lang, key), selected, palette) {
+                        self.context = context;
+                        self.clips_tab = false;
+                    }
+                }
+                if context_chip(ui, t(lang, "kb_clips"), self.clips_tab, palette) {
+                    self.clips_tab = true;
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_square(ui, Icon::Close, t(lang, "kb_esc_hint"), 28.0).clicked()
+                    {
+                        *close = true;
+                    }
+                    let reset = widgets::icon_button_sized(
+                        ui,
+                        Icon::Refresh,
+                        t(lang, "reset_all_keybinds"),
+                        BtnKind::Ghost,
+                        0.0,
+                        30.0,
+                    );
+                    if reset.clicked() && !keybinds.is_all_default() {
+                        keybinds.reset_all();
+                        *changed = true;
+                    }
+                    // Left of Reset: lights every key that does nothing in this
+                    // context, so a free key for a new shortcut is easy to spot.
+                    show_free_chip(ui, t(lang, "kb_show_free"), &mut self.show_free, palette);
+                });
+            },
+        );
         if drag.double_clicked() {
             let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
             ui.ctx()
@@ -615,10 +645,7 @@ impl KeyboardEditor {
             let x = rect.left() + col * unit;
             let h = cap.rows * KEY_HEIGHT + (cap.rows - 1.0) * ROW_GAP;
             caps.push((
-                Rect::from_min_size(
-                    egui::pos2(x, y),
-                    Vec2::new(cap.units * unit - CAP_GAP, h),
-                ),
+                Rect::from_min_size(egui::pos2(x, y), Vec2::new(cap.units * unit - CAP_GAP, h)),
                 *cap,
             ));
         }
@@ -657,12 +684,10 @@ impl KeyboardEditor {
                 .and_then(|key| keybinds.action_at(self.context, self.with_key(key)));
             let clips_bound = cap.key.is_some()
                 && clips_binding == Some(self.with_key(cap.key.unwrap_or(kb::Key::Space)));
-            let duplicate = cap.key.is_some_and(|key| {
-                key_counts.get(&key).copied().unwrap_or(0) >= 2
-            });
-            let free = cap
+            let duplicate = cap
                 .key
-                .is_some_and(|key| !key_counts.contains_key(&key));
+                .is_some_and(|key| key_counts.get(&key).copied().unwrap_or(0) >= 2);
+            let free = cap.key.is_some_and(|key| !key_counts.contains_key(&key));
             let selected = cap.key.is_some() && self.selected == cap.key;
             // In the free-keys view every key that is not free (and not a
             // duplicate, the pick, or a lit modifier) sinks into the
@@ -689,19 +714,19 @@ impl KeyboardEditor {
                 if selected {
                     92
                 } else if self.show_free {
-                    if palette.dark { 34 } else { 24 }
+                    if palette.dark {
+                        34
+                    } else {
+                        24
+                    }
                 } else if palette.dark {
                     62
                 } else {
                     44
                 },
             );
-            let green_wash = Color32::from_rgba_unmultiplied(
-                74,
-                222,
-                128,
-                if palette.dark { 46 } else { 36 },
-            );
+            let green_wash =
+                Color32::from_rgba_unmultiplied(74, 222, 128, if palette.dark { 46 } else { 36 });
             // No outline on the caps: a darker key with one bright pixel
             // along its top edge reads as glass, an outline reads as a box.
             // A duplicated key stays red even while selected; a free key
@@ -738,12 +763,7 @@ impl KeyboardEditor {
             };
             // Slightly rounded caps.
             painter.rect_filled(*cap_rect, 4, fill);
-            top_light(
-                painter,
-                *cap_rect,
-                4.0,
-                if palette.dark { 28 } else { 120 },
-            );
+            top_light(painter, *cap_rect, 4.0, if palette.dark { 28 } else { 120 });
             let inert = cap.key.is_none() && cap.modifier.is_none();
             let ink = if duplicate {
                 if palette.dark {
@@ -766,9 +786,11 @@ impl KeyboardEditor {
             };
             // Every cap's label sits dead centre, wide ones a touch
             // smaller so BKSP/ENTER keep their air.
-            let label_font = FontId::proportional(
-                if cap.units >= 2.0 || cap.rows > 1.0 { 11.5 } else { 13.0 },
-            );
+            let label_font = FontId::proportional(if cap.units >= 2.0 || cap.rows > 1.0 {
+                11.5
+            } else {
+                13.0
+            });
             let galley = painter.layout_no_wrap(cap.label.to_owned(), label_font, ink);
             painter.galley(cap_rect.center() - galley.size() * 0.5, galley, ink);
             if (bound.is_some() || clips_bound) && !selected && !dimmed {
@@ -823,9 +845,9 @@ impl KeyboardEditor {
                         };
                         self.capturing = None;
                         // The list jumps to whatever this key does now.
-                        self.focus = self.selected.and_then(|key| {
-                            keybinds.action_at(self.context, self.with_key(key))
-                        });
+                        self.focus = self
+                            .selected
+                            .and_then(|key| keybinds.action_at(self.context, self.with_key(key)));
                     }
                 }
             }
@@ -936,8 +958,8 @@ impl KeyboardEditor {
                     !binding.unbound && binding.key == key
                 })
                 .collect();
-            let clips_here = clips_binding
-                .is_some_and(|binding| !binding.unbound && binding.key == key);
+            let clips_here =
+                clips_binding.is_some_and(|binding| !binding.unbound && binding.key == key);
             let count = used.len() + usize::from(clips_here);
             let duplicate = count >= 2;
             // Header: a small accent keycap and how many binds use it.
@@ -951,8 +973,7 @@ impl KeyboardEditor {
                     Color32::WHITE,
                 );
                 let chip_w = (galley.size().x + 20.0).max(27.0);
-                let (chip, _) =
-                    ui.allocate_exact_size(Vec2::new(chip_w, 27.0), Sense::hover());
+                let (chip, _) = ui.allocate_exact_size(Vec2::new(chip_w, 27.0), Sense::hover());
                 let painter = ui.painter();
                 painter.rect_filled(chip, 6, palette.accent);
                 painter.galley(chip.center() - galley.size() * 0.5, galley, Color32::WHITE);
@@ -1002,12 +1023,7 @@ impl KeyboardEditor {
             let mut clips_picked = false;
             if clips_here {
                 if let Some(binding) = clips_binding {
-                    if inspector_row(
-                        ui,
-                        t(lang, "recorder_hotkey"),
-                        &binding.label(),
-                        palette,
-                    ) {
+                    if inspector_row(ui, t(lang, "recorder_hotkey"), &binding.label(), palette) {
                         clips_picked = true;
                     }
                 }
@@ -1094,12 +1110,11 @@ impl KeyboardEditor {
                             .color(palette.muted),
                     );
                     let font = FontId::proportional(11.5);
-                    let galley = ui
-                        .painter()
-                        .layout_no_wrap(key.label().to_owned(), font, palette.text);
+                    let galley =
+                        ui.painter()
+                            .layout_no_wrap(key.label().to_owned(), font, palette.text);
                     let w = galley.size().x + 14.0;
-                    let (chip_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
+                    let (chip_rect, _) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::hover());
                     let painter = ui.painter();
                     painter.rect_filled(
                         chip_rect,
@@ -1111,7 +1126,11 @@ impl KeyboardEditor {
                         },
                     );
                     top_light(painter, chip_rect, 5.0, if palette.dark { 48 } else { 110 });
-                    painter.galley(chip_rect.center() - galley.size() * 0.5, galley, palette.text);
+                    painter.galley(
+                        chip_rect.center() - galley.size() * 0.5,
+                        galley,
+                        palette.text,
+                    );
                     let show_all = ui.add(
                         egui::Label::new(
                             RichText::new(t(lang, "kb_show_all"))
@@ -1169,13 +1188,13 @@ impl KeyboardEditor {
                                     Vec2::new(cell_w, ROW_HEIGHT),
                                     Sense::click(),
                                 );
-                        if self.focus == Some(action) {
-                            ui.scroll_to_rect(rect, Some(Align::Center));
-                            self.focus = None;
-                        }
-                        let lit = ui
-                            .ctx()
-                            .animate_bool(response.id.with("hover"), response.hovered());
+                                if self.focus == Some(action) {
+                                    ui.scroll_to_rect(rect, Some(Align::Center));
+                                    self.focus = None;
+                                }
+                                let lit = ui
+                                    .ctx()
+                                    .animate_bool(response.id.with("hover"), response.hovered());
                                 let painter = ui.painter();
                                 if current || listening {
                                     painter.rect_filled(rect, 7, palette.accent_tint);
@@ -1216,8 +1235,7 @@ impl KeyboardEditor {
                                 let chips_width = if listening {
                                     let font = FontId::proportional(11.5);
                                     let text = t(lang, "kb_press_shortcut").to_owned();
-                                    let galley =
-                                        painter.layout_no_wrap(text, font, palette.accent);
+                                    let galley = painter.layout_no_wrap(text, font, palette.accent);
                                     let w = galley.size().x + 16.0;
                                     let chip = Rect::from_min_size(
                                         egui::pos2(rect.right() - 16.0 - w, rect.center().y - 13.5),
@@ -1245,7 +1263,9 @@ impl KeyboardEditor {
                                             binding.label(),
                                         )
                                     });
-                                    if cap.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+                                    if cap
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .clicked()
                                     {
                                         chip_clicked = Some(action);
                                     }
@@ -1396,7 +1416,7 @@ impl KeyboardEditor {
                                     - chips_width
                                     - if conflicts.is_empty() { 10.0 } else { 32.0 }
                                     - if binding.unbound { 0.0 } else { 34.0 })
-                                    .max(rect.left() + 30.0);
+                                .max(rect.left() + 30.0);
                                 painter
                                     .with_clip_rect(Rect::from_min_max(
                                         egui::pos2(rect.left(), rect.top()),
@@ -1420,8 +1440,7 @@ impl KeyboardEditor {
             if let Some((tip, text, tip_stroke)) = pending_tip {
                 let tip_painter = ui.painter().with_clip_rect(ui.ctx().content_rect());
                 let card = card_fill(palette);
-                let tip_fill =
-                    Color32::from_rgba_unmultiplied(card.r(), card.g(), card.b(), 255);
+                let tip_fill = Color32::from_rgba_unmultiplied(card.r(), card.g(), card.b(), 255);
                 tip_painter.rect_filled(tip, 3, tip_fill);
                 tip_painter.rect_stroke(
                     tip,
@@ -1429,18 +1448,18 @@ impl KeyboardEditor {
                     Stroke::new(2.0_f32, tip_stroke),
                     StrokeKind::Inside,
                 );
-                let galley = tip_painter.layout_no_wrap(
-                    text,
-                    FontId::proportional(11.5),
-                    palette.text,
-                );
+                let galley =
+                    tip_painter.layout_no_wrap(text, FontId::proportional(11.5), palette.text);
                 tip_painter.galley(tip.center() - galley.size() * 0.5, galley, palette.text);
             }
             if let Some(action) = unbind_clicked {
                 keybinds.unbind(action);
                 *changed = true;
-                self.status =
-                    format!("{} \u{2014} {}", t(lang, action.label()), t(lang, "kb_unbound"));
+                self.status = format!(
+                    "{} \u{2014} {}",
+                    t(lang, action.label()),
+                    t(lang, "kb_unbound")
+                );
                 ui.ctx().request_repaint();
             } else if let Some(action) = chip_clicked {
                 // Only the keycap button starts picking a new shortcut:
@@ -1483,10 +1502,8 @@ impl KeyboardEditor {
             // clicking the row body does nothing.
             let binding = kb::Binding::decode(&settings.recorder.hotkey);
             let listening = self.capturing == Some(CaptureTarget::ClipsHotkey);
-            let (rect, response) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), ROW_HEIGHT),
-                Sense::click(),
-            );
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
             let lit = ui
                 .ctx()
                 .animate_bool(response.id.with("hover"), response.hovered());
@@ -1535,18 +1552,18 @@ impl KeyboardEditor {
                 cap.widget_info(|| {
                     WidgetInfo::labeled(WidgetType::Button, cap.enabled(), binding.label())
                 });
-                if cap.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                if cap
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     if let Some(key) = self.selected {
                         let combo = self.with_key(key);
                         if kb::vk_for_binding(combo).is_some() {
                             settings.recorder.hotkey = combo.encode();
                             *changed = true;
                             self.capturing = None;
-                            self.status = format!(
-                                "{} → {}",
-                                t(lang, "recorder_hotkey"),
-                                combo.label()
-                            );
+                            self.status =
+                                format!("{} → {}", t(lang, "recorder_hotkey"), combo.label());
                         } else {
                             self.capturing = Some(CaptureTarget::ClipsHotkey);
                             self.status.clear();
@@ -1559,10 +1576,8 @@ impl KeyboardEditor {
                 }
             }
             // Save a clip right now.
-            let (rect, response) = ui.allocate_exact_size(
-                Vec2::new(ui.available_width(), ROW_HEIGHT),
-                Sense::click(),
-            );
+            let (rect, response) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::click());
             let lit = ui
                 .ctx()
                 .animate_bool(response.id.with("hover"), response.hovered());
@@ -1703,7 +1718,12 @@ fn paint_keycap(
             Color32::from_black_alpha(if danger { 60 } else { 45 }),
         ),
     );
-    top_light(painter, chip, radius as f32, if palette.dark { 28 } else { 110 });
+    top_light(
+        painter,
+        chip,
+        radius as f32,
+        if palette.dark { 28 } else { 110 },
+    );
     painter.galley(chip.center() - galley.size() * 0.5, galley, ink);
     (chip, w)
 }
@@ -1742,7 +1762,9 @@ fn card_fill(palette: Palette) -> Color32 {
 /// A small pill that selects which context's shortcuts are shown.
 fn context_chip(ui: &mut egui::Ui, label: &str, selected: bool, palette: Palette) -> bool {
     let font = FontId::proportional(12.5);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, palette.text);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, palette.text);
     let width = galley.size().x + 22.0;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 26.0), Sense::click());
     let lit = ui
@@ -1761,7 +1783,11 @@ fn context_chip(ui: &mut egui::Ui, label: &str, selected: bool, palette: Palette
     painter.galley(
         rect.center() - galley.size() * 0.5,
         galley,
-        if selected { palette.text } else { palette.muted },
+        if selected {
+            palette.text
+        } else {
+            palette.muted
+        },
     );
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1797,19 +1823,12 @@ fn big_cap(ui: &mut egui::Ui, key: kb::Key, palette: Palette, danger: bool) {
 
 /// Borderless on/off chip in the header: a green dot and wash while the
 /// free-keys view is on, a quiet ghost label while it is off.
-fn show_free_chip(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut bool,
-    palette: Palette,
-) -> bool {
+fn show_free_chip(ui: &mut egui::Ui, label: &str, value: &mut bool, palette: Palette) -> bool {
     let font = FontId::proportional(12.0);
     let ink = if *value { palette.text } else { palette.muted };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(galley.size().x + 32.0, 26.0),
-        Sense::click(),
-    );
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x + 32.0, 26.0), Sense::click());
     let lit = ui
         .ctx()
         .animate_bool(response.id.with("hover"), response.hovered());
@@ -1850,11 +1869,11 @@ fn show_free_chip(
 /// On/off chip for a modifier in the combination being edited.
 fn toggle_chip(ui: &mut egui::Ui, label: &str, value: &mut bool, palette: Palette) -> bool {
     let font = FontId::new(10.0, egui::FontFamily::Name("Geist Mono".into()));
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, palette.text);
-    let (rect, response) = ui.allocate_exact_size(
-        Vec2::new(galley.size().x + 16.0, 24.0),
-        Sense::click(),
-    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, palette.text);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x + 16.0, 24.0), Sense::click());
     let hovered = response.hovered();
     let painter = ui.painter();
     let fill = if *value {
@@ -1871,7 +1890,11 @@ fn toggle_chip(ui: &mut egui::Ui, label: &str, value: &mut bool, palette: Palett
     painter.galley(
         rect.center() - galley.size() * 0.5,
         galley,
-        if *value { palette.accent } else { palette.muted },
+        if *value {
+            palette.accent
+        } else {
+            palette.muted
+        },
     );
     if response
         .on_hover_cursor(egui::CursorIcon::PointingHand)

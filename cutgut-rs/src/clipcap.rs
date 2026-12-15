@@ -172,7 +172,8 @@ pub fn merge_filter(tracks: &[MergeTrack]) -> Option<String> {
         .filter(|track| track.gain_percent > 0.01)
         .collect();
     let gain = |track: &MergeTrack| (track.gain_percent.clamp(0.0, 200.0) / 100.0) as f64;
-    let resample = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo";
+    let resample =
+        "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo";
     match audible.len() {
         0 => None,
         1 => Some(format!(
@@ -191,7 +192,11 @@ pub fn merge_filter(tracks: &[MergeTrack]) -> Option<String> {
             }
             let labels: String = (0..count).map(|index| format!("[a{index}]")).collect();
             let total: f64 = audible.iter().map(gain).sum();
-            let limiter = if total > 1.0 { ",alimiter=limit=0.95" } else { "" };
+            let limiter = if total > 1.0 {
+                ",alimiter=limit=0.95"
+            } else {
+                ""
+            };
             graph.push_str(&format!(
                 "{labels}amix=inputs={count}:duration=longest:dropout_transition=0:normalize=0{limiter}[aout]"
             ));
@@ -246,10 +251,7 @@ pub fn merged_output_path(input: &Path) -> PathBuf {
         .map(|stem| stem.to_string_lossy().into_owned())
         .filter(|stem| !stem.is_empty())
         .unwrap_or_else(|| "clip".to_string());
-    let parent = input
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_default();
+    let parent = input.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut candidate = parent.join(format!("{stem}_merged.mkv"));
     let mut suffix = 2;
     while candidate.exists() {
@@ -273,7 +275,12 @@ pub fn encoder_candidates(setting: &str, av1: bool) -> Vec<&'static str> {
             "qsv" => vec!["av1_qsv", "h264_qsv", "libx264"],
             "cpu" => vec!["libx264"],
             _ => vec![
-                "av1_nvenc", "h264_nvenc", "av1_amf", "h264_amf", "av1_qsv", "h264_qsv",
+                "av1_nvenc",
+                "h264_nvenc",
+                "av1_amf",
+                "h264_amf",
+                "av1_qsv",
+                "h264_qsv",
                 "libx264",
             ],
         };
@@ -322,10 +329,25 @@ pub fn encoder_args(codec: &str, bitrate_mbps: u32, fps: u32) -> Vec<String> {
             "-rc".into(),
             "vbr".into(),
         ]),
-        "h264_amf" => args.extend(["-quality".into(), "speed".into(), "-rc".into(), "cbr".into()]),
-        "av1_amf" => args.extend(["-quality".into(), "speed".into(), "-rc".into(), "cbr".into()]),
+        "h264_amf" => args.extend([
+            "-quality".into(),
+            "speed".into(),
+            "-rc".into(),
+            "cbr".into(),
+        ]),
+        "av1_amf" => args.extend([
+            "-quality".into(),
+            "speed".into(),
+            "-rc".into(),
+            "cbr".into(),
+        ]),
         "h264_qsv" | "av1_qsv" => args.extend(["-preset".into(), "veryfast".into()]),
-        _ => args.extend(["-preset".into(), "veryfast".into(), "-pix_fmt".into(), "yuv420p".into()]),
+        _ => args.extend([
+            "-preset".into(),
+            "veryfast".into(),
+            "-pix_fmt".into(),
+            "yuv420p".into(),
+        ]),
     }
     args.extend([
         "-b:v".into(),
@@ -436,14 +458,8 @@ pub fn capture_args(config: &RecorderConfig, codec: &str, segment_start: u64) ->
         // Forward slashes only: with mixed separators ("C:/.../ring\seg…")
         // ffmpeg's HLS muxer misplaces init.mp4 one directory up, and
         // assembly then cannot find it. All-forward paths are proven.
-        let pattern = dir
-            .join("seg%06d.mp4")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let playlist = dir
-            .join("ring.m3u8")
-            .to_string_lossy()
-            .replace('\\', "/");
+        let pattern = dir.join("seg%06d.mp4").to_string_lossy().replace('\\', "/");
+        let playlist = dir.join("ring.m3u8").to_string_lossy().replace('\\', "/");
         // Numbering continues where the previous session stopped, so the
         // ring (and with it the buffered footage) survives respawns. Each
         // session writes its own init segment, named by its first index;
@@ -536,7 +552,9 @@ pub fn drop_segments_missing_inits(
                 return false;
             };
             let init = init_name_for_index(inits, index);
-            *cache.entry(init.clone()).or_insert_with(|| init_exists(&init))
+            *cache
+                .entry(init.clone())
+                .or_insert_with(|| init_exists(&init))
         })
         .collect()
 }
@@ -787,7 +805,11 @@ pub fn pcm_track_chunks(
     picked
 }
 
-fn write_silence(out: &mut impl std::io::Write, mut frames: u64, bytes_per_frame: usize) -> std::io::Result<()> {
+fn write_silence(
+    out: &mut impl std::io::Write,
+    mut frames: u64,
+    bytes_per_frame: usize,
+) -> std::io::Result<()> {
     let block = vec![0u8; bytes_per_frame * 4096];
     while frames > 0 {
         let n = frames.min(4096);
@@ -825,9 +847,9 @@ pub fn render_pcm_track(
         // the new stream late.
         let at = (chunk.start_us as i128 - window_start_us as i128) * rate / 1_000_000;
         let end = at + chunk_frames as i128;
-        let next_at = chunks.get(index + 1).map(|next| {
-            (next.start_us as i128 - window_start_us as i128) * rate / 1_000_000
-        });
+        let next_at = chunks
+            .get(index + 1)
+            .map(|next| (next.start_us as i128 - window_start_us as i128) * rate / 1_000_000);
         let stop = next_at.map_or(end, |next| next.min(end));
         let from_frame = at.max(0);
         if stop <= from_frame {
@@ -1069,9 +1091,18 @@ mod tests {
     #[test]
     fn merge_filter_gains_mix_and_limiter() {
         let tracks = [
-            MergeTrack { ordinal: 0, gain_percent: 100.0 },
-            MergeTrack { ordinal: 1, gain_percent: 50.0 },
-            MergeTrack { ordinal: 2, gain_percent: 150.0 },
+            MergeTrack {
+                ordinal: 0,
+                gain_percent: 100.0,
+            },
+            MergeTrack {
+                ordinal: 1,
+                gain_percent: 50.0,
+            },
+            MergeTrack {
+                ordinal: 2,
+                gain_percent: 150.0,
+            },
         ];
         let graph = merge_filter(&tracks).expect("audible selection");
         assert!(graph.contains("[0:a:0]"), "{graph}");
@@ -1083,19 +1114,33 @@ mod tests {
         assert!(graph.contains("alimiter=limit=0.95"), "{graph}");
         // A quiet selection needs no limiter.
         let quiet = [
-            MergeTrack { ordinal: 0, gain_percent: 40.0 },
-            MergeTrack { ordinal: 1, gain_percent: 40.0 },
+            MergeTrack {
+                ordinal: 0,
+                gain_percent: 40.0,
+            },
+            MergeTrack {
+                ordinal: 1,
+                gain_percent: 40.0,
+            },
         ];
         assert!(!merge_filter(&quiet).unwrap().contains("alimiter"));
         // One track is a plain gain (no amix), silent selections vanish.
-        let single = merge_filter(&[MergeTrack { ordinal: 2, gain_percent: 80.0 }]).unwrap();
+        let single = merge_filter(&[MergeTrack {
+            ordinal: 2,
+            gain_percent: 80.0,
+        }])
+        .unwrap();
         assert!(single.contains("volume=0.800"), "{single}");
         assert!(!single.contains("amix"), "{single}");
         assert!(merge_filter(&[]).is_none());
-        assert!(merge_filter(&[MergeTrack { ordinal: 0, gain_percent: 0.0 }]).is_none());
+        assert!(merge_filter(&[MergeTrack {
+            ordinal: 0,
+            gain_percent: 0.0
+        }])
+        .is_none());
         // Args copy the video and write one titled AAC track.
-        let args = merge_audio_args(Path::new("in.mkv"), Path::new("out.mkv"), &tracks)
-            .expect("args");
+        let args =
+            merge_audio_args(Path::new("in.mkv"), Path::new("out.mkv"), &tracks).expect("args");
         let joined = args.join(" ");
         assert!(joined.contains("0:v:0"), "{joined}");
         assert!(joined.contains("title=Mixed"), "{joined}");
@@ -1108,10 +1153,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let input = dir.join("Overwatch_20261212-204747_60s.mkv");
         let first = merged_output_path(&input);
-        assert_eq!(first.file_name().unwrap(), "Overwatch_20261212-204747_60s_merged.mkv");
+        assert_eq!(
+            first.file_name().unwrap(),
+            "Overwatch_20261212-204747_60s_merged.mkv"
+        );
         std::fs::write(&first, b"x").unwrap();
         let second = merged_output_path(&input);
-        assert_eq!(second.file_name().unwrap(), "Overwatch_20261212-204747_60s_merged-2.mkv");
+        assert_eq!(
+            second.file_name().unwrap(),
+            "Overwatch_20261212-204747_60s_merged-2.mkv"
+        );
         let _ = std::fs::remove_file(&first);
         let _ = std::fs::remove_dir(&dir);
     }
@@ -1119,7 +1170,10 @@ mod tests {
     #[test]
     fn encoder_candidates_fall_back_to_cpu() {
         assert_eq!(encoder_candidates("auto", false)[0], "h264_nvenc");
-        assert_eq!(encoder_candidates("nvenc", false), vec!["h264_nvenc", "libx264"]);
+        assert_eq!(
+            encoder_candidates("nvenc", false),
+            vec!["h264_nvenc", "libx264"]
+        );
         assert_eq!(encoder_candidates("cpu", false), vec!["libx264"]);
         assert!(is_hardware_encoder("h264_nvenc"));
         assert!(!is_hardware_encoder("libx264"));
@@ -1132,7 +1186,9 @@ mod tests {
         );
         assert_eq!(encoder_candidates("cpu", true), vec!["libx264"]);
         assert!(is_hardware_encoder("av1_nvenc"));
-        assert!(encoder_args("av1_nvenc", 11, 60).join(" ").contains("-b:v 11M"));
+        assert!(encoder_args("av1_nvenc", 11, 60)
+            .join(" ")
+            .contains("-b:v 11M"));
     }
 
     #[test]
@@ -1185,7 +1241,10 @@ mod tests {
         let cfg = config();
         let args = capture_args(&cfg, "h264_nvenc", 0);
         let joined = args.join(" ");
-        assert!(joined.contains("ddagrab=output_idx=1:framerate=60"), "{joined}");
+        assert!(
+            joined.contains("ddagrab=output_idx=1:framerate=60"),
+            "{joined}"
+        );
         // CFR: duplicated frames keep the stream at the configured rate
         // even on a static desktop, so a segment's stream duration is
         // its wall-clock duration and per-segment audio windows line up.
@@ -1254,7 +1313,10 @@ mod tests {
                 (43, "seg000043.mp4".to_string()),
                 (50, "seg000050.mp4".to_string()),
             ],
-            &[(40, "init-40.mp4".to_string()), (50, "init-50.mp4".to_string())],
+            &[
+                (40, "init-40.mp4".to_string()),
+                (50, "init-50.mp4".to_string()),
+            ],
         );
         assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:42"), "{text}");
         assert!(text.contains("#EXT-X-MAP:URI=\"init-40.mp4\""), "{text}");
@@ -1282,11 +1344,22 @@ mod tests {
                 title: "Microphone".into(),
             },
         ];
-        let args = clip_assemble_args(Path::new("list.txt"), Path::new("out.mkv"), "Valorant", &tracks);
+        let args = clip_assemble_args(
+            Path::new("list.txt"),
+            Path::new("out.mkv"),
+            "Valorant",
+            &tracks,
+        );
         let joined = args.join(" ");
         assert!(joined.contains("cutgut_game=Valorant"), "{joined}");
-        assert!(joined.contains("-f s16le -ar 48000 -ac 2 -i track-0-game.raw"), "{joined}");
-        assert!(joined.contains("-f s16le -ar 44100 -ac 1 -i track-1-microphone.raw"), "{joined}");
+        assert!(
+            joined.contains("-f s16le -ar 48000 -ac 2 -i track-0-game.raw"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("-f s16le -ar 44100 -ac 1 -i track-1-microphone.raw"),
+            "{joined}"
+        );
         assert!(joined.contains("-map 0:v:0 -c:v copy"), "{joined}");
         assert!(joined.contains("-map 1:a:0"), "{joined}");
         assert!(joined.contains("-map 2:a:0"), "{joined}");
@@ -1315,15 +1388,16 @@ mod tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let write_chunk = |role: &str, rate: u32, channels: u16, start_us: i64, value: i16, frames: usize| {
-            let path = dir.join(pcm_chunk_name(role, rate, channels, start_us));
-            let mut bytes = Vec::new();
-            for _ in 0..frames * channels as usize {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-            std::fs::write(&path, bytes).unwrap();
-            path
-        };
+        let write_chunk =
+            |role: &str, rate: u32, channels: u16, start_us: i64, value: i16, frames: usize| {
+                let path = dir.join(pcm_chunk_name(role, rate, channels, start_us));
+                let mut bytes = Vec::new();
+                for _ in 0..frames * channels as usize {
+                    bytes.extend_from_slice(&value.to_le_bytes());
+                }
+                std::fs::write(&path, bytes).unwrap();
+                path
+            };
         // Window: 1.0 .. 1.5 s at 1000 Hz mono. Chunks overlap; samples must
         // land at their wall-clock offsets and silence fills the rest.
         let a = write_chunk("game", 1000, 1, 1_000_000, 100, 200);
@@ -1366,7 +1440,7 @@ mod tests {
         assert_eq!(samples[100], 200);
         assert_eq!(samples[399], 200);
         assert_eq!(samples[400], 0); // gap after the last written frame
-        // Track selection never mixes formats.
+                                     // Track selection never mixes formats.
         let mic_chunks = pcm_track_chunks(&chunks, "microphone", 1_000_000, 1_500_000);
         assert_eq!(mic_chunks.len(), 1);
         assert_eq!(mic_chunks[0].sample_rate, 1000);
@@ -1459,8 +1533,16 @@ mod tests {
         // ...and overlapping seals (backlog flushing faster than
         // realtime) shift whole instead of repeating audio.
         let bunched = vec![
-            SegmentTiming { index: 5, start_us: 0, end_us: SEGMENT_US },
-            SegmentTiming { index: 6, start_us: 250_000, end_us: 750_000 },
+            SegmentTiming {
+                index: 5,
+                start_us: 0,
+                end_us: SEGMENT_US,
+            },
+            SegmentTiming {
+                index: 6,
+                start_us: 250_000,
+                end_us: 750_000,
+            },
         ];
         assert_eq!(
             segment_windows(&[5, 6], &bunched, 0),

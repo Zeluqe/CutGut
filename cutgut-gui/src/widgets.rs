@@ -686,12 +686,7 @@ pub fn icon_button_sized(
     // Inside the settings dialog the icon sits close to its label: 12px on
     // the left, a 16px glyph, a 5px gap and 15px on the right.
     let roomy = in_settings || height > 0.0;
-    let width = text_width
-        + if roomy {
-            48.0
-        } else {
-            45.0
-        };
+    let width = text_width + if roomy { 48.0 } else { 45.0 };
     let size = vec2(
         width.max(min_width),
         if height > 0.0 {
@@ -836,8 +831,7 @@ pub fn bar_text_button(ui: &mut Ui, label: &str, height: f32) -> Response {
         .layout_no_wrap(label.to_owned(), font.clone(), palette.text)
         .size()
         .x;
-    let (rect, response) =
-        ui.allocate_exact_size(vec2(text_width + 18.0, height), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(text_width + 18.0, height), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
     let lit = if response.is_pointer_button_down_on() {
         1.0
@@ -848,8 +842,13 @@ pub fn bar_text_button(ui: &mut Ui, label: &str, height: f32) -> Response {
         ui.painter()
             .rect_filled(rect, 6, theme::glass_edge(palette, (lit * 26.0) as u8));
     }
-    ui.painter()
-        .text(rect.center(), Align2::CENTER_CENTER, label, font, palette.text);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        palette.text,
+    );
     finish(ui, response, rect, 6)
 }
 
@@ -1058,8 +1057,14 @@ fn window_button(
             painter.rect_stroke(front, 0, stroke, StrokeKind::Inside);
         }
         WindowGlyph::Close => {
-            painter.line_segment([pos2(c.x - 5.0, c.y - 5.0), pos2(c.x + 5.0, c.y + 5.0)], stroke);
-            painter.line_segment([pos2(c.x - 5.0, c.y + 5.0), pos2(c.x + 5.0, c.y - 5.0)], stroke);
+            painter.line_segment(
+                [pos2(c.x - 5.0, c.y - 5.0), pos2(c.x + 5.0, c.y + 5.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [pos2(c.x - 5.0, c.y + 5.0), pos2(c.x + 5.0, c.y - 5.0)],
+                stroke,
+            );
         }
     }
     response.clicked()
@@ -1140,10 +1145,19 @@ pub fn update_pill(ui: &mut Ui, label: &str) -> Response {
 fn paint_update_arrow(painter: &egui::Painter, center: egui::Pos2, radius: f32, color: Color32) {
     let stroke = Stroke::new(1.4_f32, color);
     let top = center.y - radius;
-    painter.line_segment([pos2(center.x, center.y + radius), pos2(center.x, top)], stroke);
+    painter.line_segment(
+        [pos2(center.x, center.y + radius), pos2(center.x, top)],
+        stroke,
+    );
     let wing = radius * 0.62;
-    painter.line_segment([pos2(center.x - wing, top + wing), pos2(center.x, top)], stroke);
-    painter.line_segment([pos2(center.x + wing, top + wing), pos2(center.x, top)], stroke);
+    painter.line_segment(
+        [pos2(center.x - wing, top + wing), pos2(center.x, top)],
+        stroke,
+    );
+    painter.line_segment(
+        [pos2(center.x + wing, top + wing), pos2(center.x, top)],
+        stroke,
+    );
 }
 
 pub fn icon_square(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {
@@ -1176,7 +1190,10 @@ fn silver_border(accent: Color32) -> Color32 {
 /// horizontal edge of the button.
 fn corner_inset(radius: f32, d: f32) -> f32 {
     let d = d.clamp(0.0, radius);
-    radius - (radius * radius - (radius - d) * (radius - d)).sqrt().max(0.0)
+    radius
+        - (radius * radius - (radius - d) * (radius - d))
+            .sqrt()
+            .max(0.0)
 }
 
 /// The beveled "silver button" from Uiverse.io by ashif_6672
@@ -1252,7 +1269,12 @@ fn paint_silver_accent(
     // edge and a bright hairline at the very bottom (the two inset shadows of
     // the source element).
     let border = icons::lerp_color(silver_border(accent), accent, 0.35 * lit);
-    painter.rect_stroke(rect, radius, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
     let inset = r * 0.6 + 1.0;
     painter.rect_filled(
         Rect::from_min_max(
@@ -1436,11 +1458,9 @@ pub fn combo(
 ) -> Response {
     ui.push_id(id, |ui| {
         let palette = Palette::get(ui);
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(width, height), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
         response.widget_info(|| {
-            let mut info =
-                WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), current);
+            let mut info = WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), current);
             info.current_text_value = Some(current.into());
             info
         });
@@ -1627,7 +1647,16 @@ pub fn filter_tab(
     selected: bool,
     paint_icon: Option<&dyn Fn(&egui::Painter, Rect)>,
 ) -> Response {
-    filter_tab_impl(ui, label, count, digits, selected, paint_icon, Sense::click(), false)
+    filter_tab_impl(
+        ui,
+        label,
+        count,
+        digits,
+        selected,
+        paint_icon,
+        Sense::click(),
+        false,
+    )
 }
 
 /// Like `filter_tab`, but the chip can be dragged (used to reorder the
@@ -1762,7 +1791,12 @@ fn filter_tab_galleys(
     digits: usize,
     color: Color32,
     has_icon: bool,
-) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>, f32, f32) {
+) -> (
+    std::sync::Arc<egui::Galley>,
+    std::sync::Arc<egui::Galley>,
+    f32,
+    f32,
+) {
     let font = FontId::proportional(12.0);
     let counter_font = FontId::monospace(10.5);
     let label_galley = painter.layout_no_wrap(label.to_owned(), font, color);
@@ -1998,7 +2032,9 @@ pub fn paint_colored_check(
         if checked {
             fill
         } else {
-            palette.raised.gamma_multiply(if hovered { 1.0 } else { 0.85 })
+            palette
+                .raised
+                .gamma_multiply(if hovered { 1.0 } else { 0.85 })
         },
     );
     if checked {
@@ -2448,15 +2484,18 @@ pub fn elide_middle(text: &str, max_chars: usize) -> String {
         // No single token dominates: elide the whole string centrally.
         let keep = (max_chars - 1) / 2;
         let head: String = chars[..keep].iter().collect();
-        let tail: String = chars[chars.len() - (max_chars - 1 - keep)..].iter().collect();
+        let tail: String = chars[chars.len() - (max_chars - 1 - keep)..]
+            .iter()
+            .collect();
         return format!("{head}…{tail}");
     }
     let budget = max_chars - others - 1;
     let head_len = budget / 2 + budget % 2;
     let tail_len = budget - head_len;
     let head: String = chars[tok_start..tok_start + head_len].iter().collect();
-    let tail: String =
-        chars[tok_start + tok_len - tail_len..tok_start + tok_len].iter().collect();
+    let tail: String = chars[tok_start + tok_len - tail_len..tok_start + tok_len]
+        .iter()
+        .collect();
     let pre: String = chars[..tok_start].iter().collect();
     let post: String = chars[tok_start + tok_len..].iter().collect();
     format!("{pre}{head}…{tail}{post}")
@@ -2524,8 +2563,7 @@ pub fn track_slider(
     muted: bool,
 ) -> Response {
     let palette = Palette::get(ui);
-    let (rect, mut response) =
-        ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+    let (rect, mut response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
     if response.enabled() && response.is_pointer_button_down_on() {
         if let Some(pos) = response.interact_pointer_pos() {
             let fraction = ((pos.x - rect.left()) / width.max(1.0)).clamp(0.0, 1.0);
@@ -2535,8 +2573,7 @@ pub fn track_slider(
     }
     let fraction = ((*value - min) / (max - min).max(f32::EPSILON)).clamp(0.0, 1.0);
     let center_y = rect.center().y;
-    let track =
-        Rect::from_center_size(pos2(rect.center().x, center_y), vec2(width, 4.0));
+    let track = Rect::from_center_size(pos2(rect.center().x, center_y), vec2(width, 4.0));
     let hover = ui.ctx().animate_bool(
         response.id.with("track_knob"),
         response.hovered() || response.dragged(),
@@ -2642,8 +2679,14 @@ impl Volume {
                     finish(ui, response, rect, 6).on_hover_text(label);
 
                     let label = t(lang, "volume");
-                    let slider =
-                        thin_slider(ui, &mut self.percent, 0.0, 100.0, width, palette.control_accent);
+                    let slider = thin_slider(
+                        ui,
+                        &mut self.percent,
+                        0.0,
+                        100.0,
+                        width,
+                        palette.control_accent,
+                    );
                     slider.widget_info(|| {
                         WidgetInfo::slider(slider.enabled(), f64::from(self.percent), label)
                     });

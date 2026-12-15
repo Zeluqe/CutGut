@@ -16,17 +16,17 @@ use std::sync::mpsc::Sender;
 use std::time::Duration;
 
 use eframe::egui;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, HANDLE, HWND, ERROR_ALREADY_EXISTS, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, OpenEventW, OpenProcess, ResetEvent, SetEvent,
-    WaitForSingleObject, EVENT_MODIFY_STATE, PROCESS_SYNCHRONIZE,
+    CreateEventW, CreateMutexW, OpenEventW, OpenProcess, ResetEvent, SetEvent, WaitForSingleObject,
+    EVENT_MODIFY_STATE, PROCESS_SYNCHRONIZE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE,
 };
-use windows::core::PCWSTR;
 
 use crate::tray::TrayEvent;
 
@@ -57,8 +57,7 @@ fn instance_names() -> (Vec<u16>, Vec<u16>, String) {
     // The suffix only exists so smoke tests can run an isolated pair of
     // instances next to the user's real one; unset in normal use, when
     // it also enables the older-build window check in `acquire`.
-    let suffix =
-        std::env::var("CUTGUT_SINGLE_INSTANCE_SUFFIX").unwrap_or_default();
+    let suffix = std::env::var("CUTGUT_SINGLE_INSTANCE_SUFFIX").unwrap_or_default();
     (
         wide(&format!("Local\\CutGutSingleInstanceMutex{suffix}")),
         wide(&format!("Local\\CutGutActivateInstance{suffix}")),
@@ -71,13 +70,7 @@ fn find_main_window() -> Option<HWND> {
     let title = wide("CutGut");
     // SAFETY: both name buffers are NUL-terminated (wide()) and live for
     // the call; a missing window yields None via the checked Result.
-    unsafe {
-        FindWindowW(
-            PCWSTR(class_name.as_ptr()),
-            PCWSTR(title.as_ptr()),
-        )
-        .ok()
-    }
+    unsafe { FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR(title.as_ptr())).ok() }
 }
 
 /// Last-resort activation for an instance that never listens on the
@@ -104,11 +97,7 @@ fn signal_existing(event_name: &[u16]) {
             // SAFETY: `event_name` is the caller's NUL-terminated name
             // buffer, alive for the call; the opened handle is closed
             // exactly once below, after the (checked) SetEvent attempt.
-            if let Ok(event) = OpenEventW(
-                EVENT_MODIFY_STATE,
-                false,
-                PCWSTR(event_name.as_ptr()),
-            ) {
+            if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(event_name.as_ptr())) {
                 if SetEvent(event).is_err() {
                     crate::log::write(
                         "single-instance",
@@ -256,13 +245,8 @@ pub(crate) fn acquire() -> Acquire {
                     let _ = CloseHandle(mutex);
                     return Acquire::AlreadyRunning;
                 }
-                let event = CreateEventW(
-                    None,
-                    true,
-                    false,
-                    PCWSTR(event_name.as_ptr()),
-                )
-                .unwrap_or_default();
+                let event = CreateEventW(None, true, false, PCWSTR(event_name.as_ptr()))
+                    .unwrap_or_default();
                 ACTIVATE_EVENT.store(event.0 as usize, Ordering::SeqCst);
                 Acquire::First(InstanceGuard {
                     _mutex: mutex,
@@ -300,8 +284,7 @@ pub(crate) fn spawn_listener(tx: Sender<TrayEvent>, ctx: egui::Context) {
         // consumes each signal before handling.
         let event = HANDLE(raw as *mut std::ffi::c_void);
         loop {
-            let signaled =
-                unsafe { WaitForSingleObject(event, u32::MAX) } == WAIT_OBJECT_0;
+            let signaled = unsafe { WaitForSingleObject(event, u32::MAX) } == WAIT_OBJECT_0;
             if !signaled {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -330,9 +313,16 @@ mod tests {
 
     #[test]
     fn wait_for_pid_parses_both_flag_forms() {
-        let separate = vec!["CutGut.exe".to_string(), WAIT_FOR_PID_FLAG.to_string(), "4242".to_string()];
+        let separate = vec![
+            "CutGut.exe".to_string(),
+            WAIT_FOR_PID_FLAG.to_string(),
+            "4242".to_string(),
+        ];
         assert_eq!(wait_pid_from_args(&separate), Some(4242));
-        let joined = vec!["CutGut.exe".to_string(), format!("{WAIT_FOR_PID_FLAG}=4242")];
+        let joined = vec![
+            "CutGut.exe".to_string(),
+            format!("{WAIT_FOR_PID_FLAG}=4242"),
+        ];
         assert_eq!(wait_pid_from_args(&joined), Some(4242));
         assert_eq!(wait_pid_from_args(&["CutGut.exe".to_string()]), None);
         assert_eq!(
@@ -365,8 +355,15 @@ mod tests {
             vec![exe.clone(), "clip.mp4".to_string()]
         );
         // The joined form drops as a single token.
-        let joined = vec![exe.clone(), format!("{WAIT_FOR_PID_FLAG}=4242"), "clip.mp4".to_string()];
-        assert_eq!(strip_wait_for_pid(&joined), vec![exe.clone(), "clip.mp4".to_string()]);
+        let joined = vec![
+            exe.clone(),
+            format!("{WAIT_FOR_PID_FLAG}=4242"),
+            "clip.mp4".to_string(),
+        ];
+        assert_eq!(
+            strip_wait_for_pid(&joined),
+            vec![exe.clone(), "clip.mp4".to_string()]
+        );
         // The --screenshot layout (out at 2, subject at 3) survives intact.
         let shot = vec![
             exe.clone(),
@@ -387,9 +384,17 @@ mod tests {
         );
         // A plain restart leaves only the program name; untouched argv is
         // returned unchanged.
-        let plain = vec![exe.clone(), WAIT_FOR_PID_FLAG.to_string(), "4242".to_string()];
+        let plain = vec![
+            exe.clone(),
+            WAIT_FOR_PID_FLAG.to_string(),
+            "4242".to_string(),
+        ];
         assert_eq!(strip_wait_for_pid(&plain), vec![exe.clone()]);
-        let untouched = vec![exe.clone(), "--screenshot".to_string(), "out.png".to_string()];
+        let untouched = vec![
+            exe.clone(),
+            "--screenshot".to_string(),
+            "out.png".to_string(),
+        ];
         assert_eq!(strip_wait_for_pid(&untouched), untouched);
     }
 }

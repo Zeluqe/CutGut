@@ -18,7 +18,7 @@ use eframe::egui::{Pos2, Rect};
 
 use crate::game_icons;
 
-use super::{dated_name, original_export_name, GameCache, GalleryScan, Groups, OUTPUT_GROUP};
+use super::{dated_name, original_export_name, GalleryScan, GameCache, Groups, OUTPUT_GROUP};
 
 pub(super) fn scan_gallery(
     roots: &[PathBuf],
@@ -179,7 +179,10 @@ pub(super) fn scan_with_output(
     (group_games(groups), paths)
 }
 
-pub(super) fn apply_game_overrides(groups: Groups, overrides: &BTreeMap<PathBuf, String>) -> Groups {
+pub(super) fn apply_game_overrides(
+    groups: Groups,
+    overrides: &BTreeMap<PathBuf, String>,
+) -> Groups {
     if overrides.is_empty() {
         return groups;
     }
@@ -305,9 +308,18 @@ mod category_order_tests {
     #[test]
     fn insertion_index_follows_rows_and_midpoints() {
         let rects: Vec<(String, Rect)> = vec![
-            ("A".into(), Rect::from_min_size(Pos2::new(0.0, 0.0), vec2(40.0, 20.0))),
-            ("B".into(), Rect::from_min_size(Pos2::new(50.0, 0.0), vec2(40.0, 20.0))),
-            ("C".into(), Rect::from_min_size(Pos2::new(0.0, 30.0), vec2(40.0, 20.0))),
+            (
+                "A".into(),
+                Rect::from_min_size(Pos2::new(0.0, 0.0), vec2(40.0, 20.0)),
+            ),
+            (
+                "B".into(),
+                Rect::from_min_size(Pos2::new(50.0, 0.0), vec2(40.0, 20.0)),
+            ),
+            (
+                "C".into(),
+                Rect::from_min_size(Pos2::new(0.0, 30.0), vec2(40.0, 20.0)),
+            ),
         ];
         // Right half of B → after B.
         assert_eq!(chip_insertion_index(&rects, Pos2::new(80.0, 10.0), "X"), 2);

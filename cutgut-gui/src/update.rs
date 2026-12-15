@@ -140,8 +140,8 @@ fn fake_release(version: &str) -> Result<Status, String> {
     let version = version.trim().trim_start_matches('v').to_owned();
     // Optional test hook: point the fake release at a local setup or a test
     // asset, e.g. CUTGUT_FAKE_UPDATE_ASSET=file:///D:/build/CutGut-Setup.exe.
-    let asset_url = crate::app::qa_env("CUTGUT_FAKE_UPDATE_ASSET")
-        .filter(|url| !url.trim().is_empty());
+    let asset_url =
+        crate::app::qa_env("CUTGUT_FAKE_UPDATE_ASSET").filter(|url| !url.trim().is_empty());
     let asset_name = asset_url.as_deref().and_then(|url| {
         url.rsplit(['/', '\\'])
             .next()
@@ -666,7 +666,10 @@ pub fn install_in_place(downloaded: &Path) -> Result<(), String> {
 /// the `Child` handle does not terminate the detached copy.
 fn restart_self(exe: &Path) -> Result<(), String> {
     let own_args: Vec<String> = std::env::args().collect();
-    let mut args = vec![WAIT_FOR_PID_FLAG.to_string(), std::process::id().to_string()];
+    let mut args = vec![
+        WAIT_FOR_PID_FLAG.to_string(),
+        std::process::id().to_string(),
+    ];
     args.extend(forwarded_args(&own_args));
     let mut command = std::process::Command::new(exe);
     command.args(&args);
@@ -958,10 +961,16 @@ mod tests {
 
     #[test]
     fn the_download_cap_tracks_the_feed_size_with_a_hard_ceiling() {
-        assert_eq!(download_max_filesize(Some(31_500_000)), 31_500_000 + 1024 * 1024);
+        assert_eq!(
+            download_max_filesize(Some(31_500_000)),
+            31_500_000 + 1024 * 1024
+        );
         assert_eq!(download_max_filesize(None), 250 * 1024 * 1024);
         assert_eq!(download_max_filesize(Some(0)), 250 * 1024 * 1024);
-        assert_eq!(download_max_filesize(Some(300 * 1024 * 1024)), 250 * 1024 * 1024);
+        assert_eq!(
+            download_max_filesize(Some(300 * 1024 * 1024)),
+            250 * 1024 * 1024
+        );
     }
 
     #[test]
@@ -970,7 +979,9 @@ mod tests {
         assert!(is_allowed_release_url(
             "https://github.com/Zeluqe/CutGut/releases/tag/v0.3.0"
         ));
-        assert!(!is_allowed_release_url("https://evil.test/releases/tag/v0.3.0"));
+        assert!(!is_allowed_release_url(
+            "https://evil.test/releases/tag/v0.3.0"
+        ));
         assert!(!is_allowed_release_url(
             "http://github.com/Zeluqe/CutGut/releases/tag/v0.3.0"
         ));

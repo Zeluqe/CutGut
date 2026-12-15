@@ -57,7 +57,8 @@ impl Gallery {
             let (back, forward, to_start, to_end) = ctx.input_mut(|input| {
                 (
                     self.keybinds.consume_with_extras(input, Action::FrameBack),
-                    self.keybinds.consume_with_extras(input, Action::FrameForward),
+                    self.keybinds
+                        .consume_with_extras(input, Action::FrameForward),
                     self.keybinds.consume(input, Action::JumpStart),
                     self.keybinds.consume(input, Action::JumpEnd),
                 )
@@ -439,7 +440,8 @@ impl Gallery {
                     if fullscreen {
                         self.fullscreen_controls(ui, ctx, lang, preview_rect, is_image);
                     } else {
-                        let controls_h = self.control_panel(ui, lang, &key, is_image, is_audio, width);
+                        let controls_h =
+                            self.control_panel(ui, lang, &key, is_image, is_audio, width);
                         // Card + trailing gap + slack, fed back into
                         // next frame's picture height above.
                         self.preview_reserve_below = controls_h + 8.0 + 12.0;
@@ -844,14 +846,32 @@ impl Gallery {
                     }
                     // Right to left: the first button added sits furthest right.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if action_button(ui, Icon::Trash, t(lang, "delete"), BtnKind::Danger, compact) {
+                        if action_button(
+                            ui,
+                            Icon::Trash,
+                            t(lang, "delete"),
+                            BtnKind::Danger,
+                            compact,
+                        ) {
                             self.stop_playback();
                             self.delete = Some(vec![key.to_owned()]);
                         }
-                        if action_button(ui, Icon::Folder, t(lang, "open_folder"), BtnKind::Secondary, compact) {
+                        if action_button(
+                            ui,
+                            Icon::Folder,
+                            t(lang, "open_folder"),
+                            BtnKind::Secondary,
+                            compact,
+                        ) {
                             reveal_path(key);
                         }
-                        if action_button(ui, Icon::Pencil, t(lang, "rename"), BtnKind::Secondary, compact) {
+                        if action_button(
+                            ui,
+                            Icon::Pencil,
+                            t(lang, "rename"),
+                            BtnKind::Secondary,
+                            compact,
+                        ) {
                             let stem = Path::new(key)
                                 .file_stem()
                                 .unwrap_or_default()
@@ -863,7 +883,13 @@ impl Gallery {
                         // A still image or audio clip has no "Edit" button.
                         if !is_image
                             && !is_audio
-                            && action_button(ui, Icon::Scissors, t(lang, "edit"), BtnKind::Primary, compact)
+                            && action_button(
+                                ui,
+                                Icon::Scissors,
+                                t(lang, "edit"),
+                                BtnKind::Primary,
+                                compact,
+                            )
                         {
                             // Straight into the editor: the fly-back animation
                             // would delay the switch for no reason here.
@@ -900,12 +926,7 @@ impl Gallery {
         {
             self.preview_tracks = Some(default_track_selection(&streams));
         }
-        if self
-            .preview_track_gains
-            .as_ref()
-            .map(|gains| gains.len())
-            != Some(streams.len())
-        {
+        if self.preview_track_gains.as_ref().map(|gains| gains.len()) != Some(streams.len()) {
             self.preview_track_gains = Some(vec![100.0; streams.len()]);
         }
         Some(streams.len())
@@ -930,15 +951,12 @@ impl Gallery {
         let label = t(lang, "preview_tracks_count")
             .replace("{on}", &on.to_string())
             .replace("{total}", &count.to_string());
-        let galley = ui.painter().layout_no_wrap(
-            label.clone(),
-            FontId::proportional(12.0),
-            palette.text,
-        );
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label.clone(), FontId::proportional(12.0), palette.text);
         let (icon_w, gap, pad_x, height) = (16.0, 6.0, 10.0, 28.0);
         let width = pad_x * 2.0 + icon_w + gap + galley.size().x;
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
         self.tracks_button_rect = Some(rect);
         if response.clicked() {
             self.tracks_popover_open = !self.tracks_popover_open;
@@ -948,12 +966,7 @@ impl Gallery {
             .ctx()
             .animate_bool(response.id.with("tracks_hover"), response.hovered());
         let alpha_of = |color: Color32, alpha: f32| {
-            Color32::from_rgba_unmultiplied(
-                color.r(),
-                color.g(),
-                color.b(),
-                (alpha * 255.0) as u8,
-            )
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (alpha * 255.0) as u8)
         };
         let base = if open {
             palette.accent_tint
@@ -1072,8 +1085,8 @@ impl Gallery {
         let est_h = if let Some(rect) = self.tracks_popover_rect {
             rect.height()
         } else {
-            let mut h = 20.0 + 30.0 + 6.0 + streams.len() as f32 * 26.0
-                + (streams.len() - 1) as f32 * 6.0;
+            let mut h =
+                20.0 + 30.0 + 6.0 + streams.len() as f32 * 26.0 + (streams.len() - 1) as f32 * 6.0;
             if estimate.is_some() {
                 h += 22.0;
             }
@@ -1183,17 +1196,12 @@ impl Gallery {
                                 ui.add_space(4.0);
                             }
                             let label = if stream.title.trim().is_empty() {
-                                format!(
-                                    "{} · {}ch",
-                                    stream.codec.to_uppercase(),
-                                    stream.channels
-                                )
+                                format!("{} · {}ch", stream.codec.to_uppercase(), stream.channels)
                             } else {
                                 stream.title.clone()
                             };
                             let mut checked = self.preview_tracks.as_ref().unwrap()[index];
-                            let mut gain =
-                                self.preview_track_gains.as_ref().unwrap()[index];
+                            let mut gain = self.preview_track_gains.as_ref().unwrap()[index];
                             let mut toggled = false;
                             let mut released = false;
                             let mut reset_gain = false;
@@ -1230,20 +1238,17 @@ impl Gallery {
                                         FontId::proportional(13.0),
                                         palette.text,
                                     );
-                                    let zone_w =
-                                        18.0 + 7.0 + 20.0 + 7.0 + label_galley.size().x;
-                                    let (zone_rect, zone_response) =
-                                        ui.allocate_exact_size(
-                                            egui::vec2(zone_w, 28.0),
-                                            Sense::click(),
-                                        );
+                                    let zone_w = 18.0 + 7.0 + 20.0 + 7.0 + label_galley.size().x;
+                                    let (zone_rect, zone_response) = ui.allocate_exact_size(
+                                        egui::vec2(zone_w, 28.0),
+                                        Sense::click(),
+                                    );
                                     if zone_response.clicked() {
                                         checked = !checked;
                                         toggled = true;
                                     }
                                     if zone_response.hovered() {
-                                        ui.ctx()
-                                            .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                     }
                                     // Only the icon and the name fade for
                                     // a muted track; the slider keeps
@@ -1265,10 +1270,7 @@ impl Gallery {
                                         &palette,
                                     );
                                     let icon_rect = Rect::from_center_size(
-                                        egui::pos2(
-                                            zone_rect.min.x + 18.0 + 7.0 + 10.0,
-                                            center_y,
-                                        ),
+                                        egui::pos2(zone_rect.min.x + 18.0 + 7.0 + 10.0, center_y),
                                         Vec2::splat(20.0),
                                     );
                                     self.paint_track_icon_styled(
@@ -1286,49 +1288,35 @@ impl Gallery {
                                         palette.text,
                                     );
                                     ui.set_opacity(1.0);
-                                    ui.with_layout(
-                                        Layout::right_to_left(Align::Center),
-                                        |ui| {
-                                            let pct_color = if checked {
-                                                palette.text
-                                            } else {
-                                                palette.muted
-                                            };
-                                            let galley = ui.painter().layout_no_wrap(
-                                                format!("{gain:.0}%"),
-                                                pct_font.clone(),
-                                                pct_color,
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let pct_color =
+                                            if checked { palette.text } else { palette.muted };
+                                        let galley = ui.painter().layout_no_wrap(
+                                            format!("{gain:.0}%"),
+                                            pct_font.clone(),
+                                            pct_color,
+                                        );
+                                        let (pct_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(pct_width, galley.size().y),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().galley(pct_rect.min, galley, pct_color);
+                                        ui.add_enabled_ui(checked, |ui| {
+                                            let slider = widgets::track_slider(
+                                                ui, &mut gain, 0.0, 200.0, 104.0, dominant,
+                                                !checked,
                                             );
-                                            let (pct_rect, _) = ui.allocate_exact_size(
-                                                egui::vec2(pct_width, galley.size().y),
-                                                Sense::hover(),
-                                            );
-                                            ui.painter()
-                                                .galley(pct_rect.min, galley, pct_color);
-                                            ui.add_enabled_ui(checked, |ui| {
-                                                let slider = widgets::track_slider(
-                                                    ui,
-                                                    &mut gain,
-                                                    0.0,
-                                                    200.0,
-                                                    104.0,
-                                                    dominant,
-                                                    !checked,
-                                                );
-                                                if slider.drag_stopped() {
-                                                    released = true;
-                                                }
-                                                if slider.double_clicked() {
-                                                    gain = 100.0;
-                                                    reset_gain = true;
-                                                }
-                                                slider.on_hover_text(t(
-                                                    lang,
-                                                    "preview_gain_reset_hint",
-                                                ));
-                                            });
-                                        },
-                                    );
+                                            if slider.drag_stopped() {
+                                                released = true;
+                                            }
+                                            if slider.double_clicked() {
+                                                gain = 100.0;
+                                                reset_gain = true;
+                                            }
+                                            slider
+                                                .on_hover_text(t(lang, "preview_gain_reset_hint"));
+                                        });
+                                    });
                                 },
                             );
                             self.preview_tracks.as_mut().unwrap()[index] = checked;
@@ -1339,11 +1327,7 @@ impl Gallery {
                         }
                         if let Some(text) = &estimate {
                             ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(text.clone())
-                                    .size(11.0)
-                                    .color(palette.muted),
-                            );
+                            ui.label(RichText::new(text.clone()).size(11.0).color(palette.muted));
                         }
                         if warning {
                             ui.add_space(4.0);
@@ -1374,7 +1358,11 @@ impl Gallery {
     /// Play/pause, shared by the modal panel and the fullscreen bar.
     fn play_button(&mut self, ui: &mut egui::Ui, lang: Lang) {
         let play_label = t(lang, if self.playing { "pause" } else { "play" });
-        let icon = if self.playing { Icon::Pause } else { Icon::Play };
+        let icon = if self.playing {
+            Icon::Pause
+        } else {
+            Icon::Play
+        };
         if widgets::icon_square(ui, icon, play_label, 32.0).clicked() {
             self.toggle_play();
         }
@@ -1432,7 +1420,14 @@ impl Gallery {
         } else {
             Color32::from_gray(175)
         };
-        widgets::thin_track(painter, track, fraction, palette.control_accent, groove, hover);
+        widgets::thin_track(
+            painter,
+            track,
+            fraction,
+            palette.control_accent,
+            groove,
+            hover,
+        );
 
         let time_at = |x: f32| -> f64 {
             ((x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64 * duration

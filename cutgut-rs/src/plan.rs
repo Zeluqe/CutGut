@@ -988,26 +988,8 @@ mod tests {
 
     #[test]
     fn quality_assessment_is_translated() {
-        let pl = assess_quality(
-            4000,
-            1920,
-            1080,
-            60.0,
-            false,
-            40.0,
-            VideoCodec::Av1,
-            "pl",
-        );
-        let en = assess_quality(
-            4000,
-            1920,
-            1080,
-            60.0,
-            false,
-            40.0,
-            VideoCodec::Av1,
-            "en",
-        );
+        let pl = assess_quality(4000, 1920, 1080, 60.0, false, 40.0, VideoCodec::Av1, "pl");
+        let en = assess_quality(4000, 1920, 1080, 60.0, false, 40.0, VideoCodec::Av1, "en");
         assert_eq!(pl.label, "OK do wysłania");
         assert_eq!(en.label, "OK for Sharing");
         assert_ne!(pl.tip, en.tip);

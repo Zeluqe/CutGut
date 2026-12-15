@@ -39,8 +39,7 @@ impl CutGutApp {
         // whether the gallery or the editor is on screen.
         let left_pad = 9.0;
         let palette = Palette::for_context(ctx, self.settings.dark_theme);
-        let mut frame =
-            egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::ZERO);
+        let mut frame = egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::ZERO);
         if palette.glass {
             frame.fill = palette.panel;
         }
@@ -53,7 +52,8 @@ impl CutGutApp {
                 let bar = ui.max_rect();
                 // The bar is the window's drag handle. It is registered before its
                 // contents, so buttons on top of it still receive their clicks.
-                let drag = ui.interact(bar, ui.id().with("title_bar_drag"), Sense::click_and_drag());
+                let drag =
+                    ui.interact(bar, ui.id().with("title_bar_drag"), Sense::click_and_drag());
 
                 // The rule under the bar runs its whole width. It is painted
                 // before the contents, so the flush buttons cover it while
@@ -83,8 +83,10 @@ impl CutGutApp {
                         ui.add_space(10.0);
                         // Both tabs take the width of the wider label so the
                         // icons and the labels line up in one column.
-                        let tab_width = widgets::tab_width(ui, t(lang, "editor"), Some(Icon::Scissors))
-                            .max(widgets::tab_width(ui, t(lang, "gallery"), Some(Icon::Gallery)));
+                        let tab_width =
+                            widgets::tab_width(ui, t(lang, "editor"), Some(Icon::Scissors)).max(
+                                widgets::tab_width(ui, t(lang, "gallery"), Some(Icon::Gallery)),
+                            );
                         if widgets::tab(
                             ui,
                             t(lang, "editor"),
@@ -197,8 +199,7 @@ impl CutGutApp {
                     let lo = left_end + 10.0;
                     let hi = right_start - 10.0;
                     if hi - lo >= width {
-                        let center =
-                            ((lo + hi) * 0.5).clamp(lo + width * 0.5, hi - width * 0.5);
+                        let center = ((lo + hi) * 0.5).clamp(lo + width * 0.5, hi - width * 0.5);
                         let pill = Rect::from_center_size(
                             egui::pos2(center, bar.center().y),
                             Vec2::new(width, widgets::UPDATE_PILL_HEIGHT),
@@ -228,7 +229,6 @@ impl CutGutApp {
                 } else if drag.drag_started() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
-
             });
     }
 
@@ -1260,119 +1260,119 @@ impl CutGutApp {
             .corner_radius(10)
             .stroke(egui::Stroke::NONE)
             .show(ui, |ui| {
-            widgets::borderless_controls(ui);
-            ui.set_width(ui.available_width());
-            let export_dir = self
-                .video
-                .as_ref()
-                .map(|video| self.export_dir_for(std::path::Path::new(&video.path)))
-                .unwrap_or_else(|| self.settings.output_dir.clone());
-            ui.horizontal(|ui| {
-                widgets::heading(ui, Icon::Upload, t(self.lang, "export"));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_square(ui, Icon::Folder, &export_dir, 28.0).clicked() {
-                        let _ = std::process::Command::new("explorer")
-                            .arg(&export_dir)
-                            .spawn();
-                    }
-                });
-            });
-            ui.add_space(5.0);
-
-            let mut changed = false;
-            let field_width = ((ui.available_width() - 5.0) / 2.0).max(95.0);
-            egui::Grid::new("export_grid")
-                .num_columns(2)
-                .spacing(Vec2::new(5.0, 5.0))
-                .show(ui, |ui| {
-                    changed |= self.profile_field(ui, field_width);
-                    changed |= self.crop_field(ui, field_width);
-                    ui.end_row();
-                    changed |= self.limit_field(ui, field_width);
-                    changed |= self.codec_field(ui, field_width);
-                    ui.end_row();
-                    changed |= self.engine_field(ui, field_width);
-                    changed |= self.format_field(ui, field_width);
-                    ui.end_row();
-                });
-
-            ui.add_space(6.0);
-            self.quality_summary(ui);
-            ui.add_space(6.0);
-            ui.vertical(|ui| {
-                let enabled = self.video.is_some()
-                    && self.encoding.is_none()
-                    && self.pending_video.is_none()
-                    && self.cleanup.is_none();
-                let mut export_clicked = false;
-                ui.add_enabled_ui(enabled, |ui| {
-                    if widgets::icon_button(
-                        ui,
-                        Icon::Scissors,
-                        t(self.lang, "export_btn"),
-                        BtnKind::Primary,
-                        ui.available_width(),
-                    )
-                    .clicked()
-                    {
-                        export_clicked = true;
-                    }
-                });
-                if export_clicked {
-                    self.start_export();
-                }
-                if let Some(output) = &self.last_output {
-                    if widgets::icon_button(
-                        ui,
-                        Icon::Folder,
-                        t(self.lang, "open_output"),
-                        BtnKind::Secondary,
-                        170.0,
-                    )
-                    .clicked()
-                    {
-                        if let Some(parent) = output.parent() {
-                            let _ = std::process::Command::new("explorer").arg(parent).spawn();
-                        }
-                    }
-                }
-            });
-
-            ui.add_space(5.0);
-            if let Some(state) = &self.encoding {
-                ui.add(
-                    egui::ProgressBar::new((self.progress / 100.0).clamp(0.0, 1.0))
-                        .fill(palette.accent_tint)
-                        .desired_width(ui.available_width())
-                        .show_percentage(),
-                );
-                let mut cancel = false;
+                widgets::borderless_controls(ui);
+                ui.set_width(ui.available_width());
+                let export_dir = self
+                    .video
+                    .as_ref()
+                    .map(|video| self.export_dir_for(std::path::Path::new(&video.path)))
+                    .unwrap_or_else(|| self.settings.output_dir.clone());
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&self.stage).size(10.5).color(palette.muted));
+                    widgets::heading(ui, Icon::Upload, t(self.lang, "export"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Close,
-                            t(self.lang, "cancel"),
-                            BtnKind::Danger,
-                            96.0,
-                        )
-                        .clicked()
-                        {
-                            cancel = true;
+                        if widgets::icon_square(ui, Icon::Folder, &export_dir, 28.0).clicked() {
+                            let _ = std::process::Command::new("explorer")
+                                .arg(&export_dir)
+                                .spawn();
                         }
                     });
                 });
-                if cancel {
-                    state.cancel.cancel();
-                }
-            }
+                ui.add_space(5.0);
 
-            if changed {
-                self.queue_settings_save();
-                self.request_plan();
-            }
-        });
+                let mut changed = false;
+                let field_width = ((ui.available_width() - 5.0) / 2.0).max(95.0);
+                egui::Grid::new("export_grid")
+                    .num_columns(2)
+                    .spacing(Vec2::new(5.0, 5.0))
+                    .show(ui, |ui| {
+                        changed |= self.profile_field(ui, field_width);
+                        changed |= self.crop_field(ui, field_width);
+                        ui.end_row();
+                        changed |= self.limit_field(ui, field_width);
+                        changed |= self.codec_field(ui, field_width);
+                        ui.end_row();
+                        changed |= self.engine_field(ui, field_width);
+                        changed |= self.format_field(ui, field_width);
+                        ui.end_row();
+                    });
+
+                ui.add_space(6.0);
+                self.quality_summary(ui);
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    let enabled = self.video.is_some()
+                        && self.encoding.is_none()
+                        && self.pending_video.is_none()
+                        && self.cleanup.is_none();
+                    let mut export_clicked = false;
+                    ui.add_enabled_ui(enabled, |ui| {
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Scissors,
+                            t(self.lang, "export_btn"),
+                            BtnKind::Primary,
+                            ui.available_width(),
+                        )
+                        .clicked()
+                        {
+                            export_clicked = true;
+                        }
+                    });
+                    if export_clicked {
+                        self.start_export();
+                    }
+                    if let Some(output) = &self.last_output {
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Folder,
+                            t(self.lang, "open_output"),
+                            BtnKind::Secondary,
+                            170.0,
+                        )
+                        .clicked()
+                        {
+                            if let Some(parent) = output.parent() {
+                                let _ = std::process::Command::new("explorer").arg(parent).spawn();
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(5.0);
+                if let Some(state) = &self.encoding {
+                    ui.add(
+                        egui::ProgressBar::new((self.progress / 100.0).clamp(0.0, 1.0))
+                            .fill(palette.accent_tint)
+                            .desired_width(ui.available_width())
+                            .show_percentage(),
+                    );
+                    let mut cancel = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&self.stage).size(10.5).color(palette.muted));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::icon_button(
+                                ui,
+                                Icon::Close,
+                                t(self.lang, "cancel"),
+                                BtnKind::Danger,
+                                96.0,
+                            )
+                            .clicked()
+                            {
+                                cancel = true;
+                            }
+                        });
+                    });
+                    if cancel {
+                        state.cancel.cancel();
+                    }
+                }
+
+                if changed {
+                    self.queue_settings_save();
+                    self.request_plan();
+                }
+            });
     }
 
     fn profile_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
@@ -1403,8 +1403,7 @@ impl CutGutApp {
             let current = labels[self.settings.export.profile.min(labels.len() - 1)];
             widgets::combo(ui, "profile_combo", current, width, 30.0, |ui| {
                 for (index, label) in labels.iter().enumerate() {
-                    changed |=
-                        select_value(ui, &mut self.settings.export.profile, index, label);
+                    changed |= select_value(ui, &mut self.settings.export.profile, index, label);
                 }
             })
             .on_hover_text(current);
@@ -1657,7 +1656,9 @@ impl CutGutApp {
             return 0;
         };
         if plan.is_remux {
-            let selected = self.selected_audio_streams().map_or(1, |streams| streams.len());
+            let selected = self
+                .selected_audio_streams()
+                .map_or(1, |streams| streams.len());
             if self.effective_audio_mode() == AudioTrackMode::Mix && selected > 1 {
                 plan.audio_kbps
             } else {
@@ -1699,10 +1700,7 @@ impl CutGutApp {
                         Some(crate::gallery::default_track_selection(&streams));
                 }
                 if multi
-                    && self
-                        .audio_track_gains
-                        .as_ref()
-                        .map(|gains| gains.len())
+                    && self.audio_track_gains.as_ref().map(|gains| gains.len())
                         != Some(streams.len())
                 {
                     self.audio_track_gains = Some(vec![100.0; streams.len()]);
@@ -1723,14 +1721,16 @@ impl CutGutApp {
                     self.effective_audio_mode(),
                 )
                 .map(|(total, per_track)| match per_track {
-                    Some(per) => format!("{total} kbps \u{00b7} {selected_count}\u{00d7}{per} kbps"),
-                    None => t(lang, "audio_bitrate_mix")
-                        .replace("{kbps}", &total.to_string()),
+                    Some(per) => {
+                        format!("{total} kbps \u{00b7} {selected_count}\u{00d7}{per} kbps")
+                    }
+                    None => t(lang, "audio_bitrate_mix").replace("{kbps}", &total.to_string()),
                 });
                 let gains_reset_needed = multi
-                    && self.audio_track_gains.as_ref().is_some_and(|gains| {
-                        gains.iter().any(|gain| (gain - 100.0).abs() > 0.01)
-                    });
+                    && self
+                        .audio_track_gains
+                        .as_ref()
+                        .is_some_and(|gains| gains.iter().any(|gain| (gain - 100.0).abs() > 0.01));
                 let mut select_all = false;
                 let mut select_none = false;
                 let mut reset_gains = false;
@@ -1870,8 +1870,7 @@ impl CutGutApp {
                                     egui::FontId::proportional(13.0),
                                     palette.text,
                                 );
-                                let zone_w =
-                                    18.0 + 7.0 + 20.0 + 7.0 + label_galley.size().x;
+                                let zone_w = 18.0 + 7.0 + 20.0 + 7.0 + label_galley.size().x;
                                 let (zone_rect, zone_response) = ui.allocate_exact_size(
                                     egui::vec2(zone_w, 26.0),
                                     egui::Sense::click(),
@@ -1881,8 +1880,7 @@ impl CutGutApp {
                                     toggled = true;
                                 }
                                 if zone_response.hovered() {
-                                    ui.ctx()
-                                        .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
                                 ui.set_opacity(if checked { 1.0 } else { 0.45 });
                                 let painter = ui.painter();
@@ -1921,11 +1919,8 @@ impl CutGutApp {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let pct_color = if checked {
-                                            palette.text
-                                        } else {
-                                            palette.muted
-                                        };
+                                        let pct_color =
+                                            if checked { palette.text } else { palette.muted };
                                         let galley = ui.painter().layout_no_wrap(
                                             format!("{gain:.0}%"),
                                             pct_font.clone(),
@@ -1935,16 +1930,10 @@ impl CutGutApp {
                                             egui::vec2(pct_width, galley.size().y),
                                             egui::Sense::hover(),
                                         );
-                                        ui.painter()
-                                            .galley(pct_rect.min, galley, pct_color);
+                                        ui.painter().galley(pct_rect.min, galley, pct_color);
                                         ui.add_enabled_ui(checked, |ui| {
                                             let slider = widgets::track_slider(
-                                                ui,
-                                                &mut gain,
-                                                0.0,
-                                                200.0,
-                                                104.0,
-                                                dominant,
+                                                ui, &mut gain, 0.0, 200.0, 104.0, dominant,
                                                 !checked,
                                             );
                                             if slider.drag_stopped() {
@@ -1954,10 +1943,8 @@ impl CutGutApp {
                                                 gain = 100.0;
                                                 gain_reset = true;
                                             }
-                                            slider.on_hover_text(t(
-                                                lang,
-                                                "preview_gain_reset_hint",
-                                            ));
+                                            slider
+                                                .on_hover_text(t(lang, "preview_gain_reset_hint"));
                                         });
                                     },
                                 );
@@ -2051,8 +2038,6 @@ impl CutGutApp {
                         self.player.set_audio_tracks(tracks);
                     }
                 }
-
-
             });
     }
 
@@ -2159,10 +2144,7 @@ impl CutGutApp {
                     palette.accent.gamma_multiply(0.9),
                 ))
             } else if !plan.is_remux && !plan.quality.tip.is_empty() {
-                Some((
-                    plan.quality.tip.clone(),
-                    palette.accent.gamma_multiply(0.9),
-                ))
+                Some((plan.quality.tip.clone(), palette.accent.gamma_multiply(0.9)))
             } else if plan.bitrate_capped && !plan.is_remux {
                 Some((t(self.lang, "limit_capped").to_owned(), palette.muted))
             } else if plan.is_remux && !plan.quality.description.is_empty() {
@@ -2418,7 +2400,10 @@ pub(super) fn preview_track_mix(
             .map(|(index, (stream, _))| {
                 (
                     stream.ordinal,
-                    gains.and_then(|gains| gains.get(index)).copied().unwrap_or(100.0),
+                    gains
+                        .and_then(|gains| gains.get(index))
+                        .copied()
+                        .unwrap_or(100.0),
                 )
             })
             .collect(),
@@ -2868,7 +2853,11 @@ const STARVED_BPPF: f64 = 0.055;
 /// Measured on a 1080p60 game clip at the same ~20 MB budget, through CutGut's
 /// own pipeline: AV1 95.2 VMAF, HEVC 94.4, H.264 93.3 on CPU and 88.9 on the
 /// hardware encoder. A starved H.264 export is exactly the case worth flagging.
-pub(super) fn codec_hint(codec: cutgut::plan::VideoCodec, bppf: f64, is_remux: bool) -> Option<&'static str> {
+pub(super) fn codec_hint(
+    codec: cutgut::plan::VideoCodec,
+    bppf: f64,
+    is_remux: bool,
+) -> Option<&'static str> {
     use cutgut::plan::VideoCodec;
     if is_remux || bppf >= STARVED_BPPF {
         return None;

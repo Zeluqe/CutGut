@@ -204,8 +204,7 @@ impl Gallery {
                 }
             }
             if middle.1 {
-                let released_inside =
-                    middle.4.is_some_and(|pos| grid_rect.contains(pos));
+                let released_inside = middle.4.is_some_and(|pos| grid_rect.contains(pos));
                 if let Some((press_pos, pressed_at, _, was_on)) = self.middle_press.take() {
                     let click = released_inside
                         && !was_on
@@ -873,9 +872,8 @@ impl Gallery {
                         .map(|(_, clips)| clips.len())
                         .unwrap_or(0);
                     let selected = matches!(&self.filter, Filter::Group(g) if g == &name);
-                    let icon = |p: &egui::Painter, rect: Rect| {
-                        self.game_icons.paint(p, &name, rect)
-                    };
+                    let icon =
+                        |p: &egui::Painter, rect: Rect| self.game_icons.paint(p, &name, rect);
                     widgets::paint_filter_tab(
                         ui,
                         Rect::from_center_size(center, size),
@@ -1710,8 +1708,7 @@ impl Gallery {
             if input.modifiers.ctrl || input.modifiers.alt || input.modifiers.command {
                 return (false, None);
             }
-            let open =
-                input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space);
+            let open = input.key_pressed(egui::Key::Enter) || input.key_pressed(egui::Key::Space);
             let key = if input.key_pressed(egui::Key::ArrowLeft) {
                 Some(NavKey::Left)
             } else if input.key_pressed(egui::Key::ArrowRight) {

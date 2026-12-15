@@ -696,10 +696,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                     p(0.5 + 0.11 * angle.cos(), 0.50 + 0.11 * angle.sin())
                 })
                 .collect();
-            painter.add(Shape::line(
-                smile,
-                Stroke::new(width * 0.9, blurple),
-            ));
+            painter.add(Shape::line(smile, Stroke::new(width * 0.9, blurple)));
         }
         Icon::Chrome => {
             // Three pie segments around the blue centre (brand colours).
@@ -711,14 +708,17 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             ] {
                 let mut points = vec![center];
                 for step in 0..=12 {
-                    let angle = (from_deg + (to_deg - from_deg) * step as f32 / 12.0)
-                        .to_radians();
+                    let angle = (from_deg + (to_deg - from_deg) * step as f32 / 12.0).to_radians();
                     points.push(center + Vec2::new(angle.cos(), angle.sin()) * r);
                 }
                 painter.add(Shape::convex_polygon(points, segment, Stroke::NONE));
             }
             painter.circle_filled(center, rect.width() * 0.20, Color32::WHITE);
-            painter.circle_filled(center, rect.width() * 0.155, Color32::from_rgb(66, 133, 244));
+            painter.circle_filled(
+                center,
+                rect.width() * 0.155,
+                Color32::from_rgb(66, 133, 244),
+            );
         }
         Icon::Spotify => {
             // Green disc with the three stacked arcs (brand colours).

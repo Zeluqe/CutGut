@@ -41,20 +41,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cutgut::clipcap::{self, ClipManifest, ClipTrack, RawAudioTrack, RecorderConfig};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::Media::Audio::{
-    ActivateAudioInterfaceAsync, AUDCLNT_SHAREMODE_SHARED, AUDIOCLIENT_ACTIVATION_PARAMS,
-    AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-    AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, eCapture, eMultimedia, eRender,
-    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
-    IActivateAudioInterfaceAsyncOperation,
-    IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
-    DEVICE_STATE_ACTIVE, IAudioCaptureClient, IAudioClient, IMMDevice,
-    IMMDeviceEnumerator, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-    IAudioSessionControl2, IAudioSessionManager2, AudioSessionStateActive,
-};
-use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
 use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, MONITORINFOEXW};
+use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
+use windows::Win32::Media::Audio::{
+    eCapture, eMultimedia, eRender, ActivateAudioInterfaceAsync, AudioSessionStateActive,
+    IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
+    IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
+    IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
+    AUDCLNT_SHAREMODE_SHARED, AUDIOCLIENT_ACTIVATION_PARAMS, AUDIOCLIENT_ACTIVATION_PARAMS_0,
+    AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
+    DEVICE_STATE_ACTIVE, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
@@ -159,26 +158,58 @@ impl Drop for ComApartment {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn CreateEventW(attrs: *const c_void, manual_reset: i32, initial: i32, name: *const u16) -> *mut c_void;
+    fn CreateEventW(
+        attrs: *const c_void,
+        manual_reset: i32,
+        initial: i32,
+        name: *const u16,
+    ) -> *mut c_void;
     fn SetEvent(handle: *mut c_void) -> i32;
     fn WaitForSingleObject(handle: *mut c_void, ms: u32) -> u32;
-    fn WaitForMultipleObjects(count: u32, handles: *const *const c_void, wait_all: i32, ms: u32) -> u32;
+    fn WaitForMultipleObjects(
+        count: u32,
+        handles: *const *const c_void,
+        wait_all: i32,
+        ms: u32,
+    ) -> u32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
-    fn QueryFullProcessImageNameW(handle: *mut c_void, flags: u32, buffer: *mut u16, size: *mut u32) -> i32;
+    fn QueryFullProcessImageNameW(
+        handle: *mut c_void,
+        flags: u32,
+        buffer: *mut u16,
+        size: *mut u32,
+    ) -> i32;
     fn TerminateProcess(handle: *mut c_void, code: u32) -> i32;
     fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> *mut c_void;
-    fn SetInformationJobObject(handle: *mut c_void, class: u32, info: *const c_void, len: u32) -> i32;
+    fn SetInformationJobObject(
+        handle: *mut c_void,
+        class: u32,
+        info: *const c_void,
+        len: u32,
+    ) -> i32;
     fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
     fn GetLastError() -> u32;
     fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
     fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
     fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
-    fn ReadProcessMemory(handle: *mut c_void, base: *const c_void, buffer: *mut c_void, size: usize, read: *mut usize) -> i32;
+    fn ReadProcessMemory(
+        handle: *mut c_void,
+        base: *const c_void,
+        buffer: *mut c_void,
+        size: usize,
+        read: *mut usize,
+    ) -> i32;
 }
 
 #[link(name = "ntdll")]
 unsafe extern "system" {
-    fn NtQueryInformationProcess(handle: *mut c_void, class: u32, info: *mut c_void, len: u32, returned: *mut u32) -> i32;
+    fn NtQueryInformationProcess(
+        handle: *mut c_void,
+        class: u32,
+        info: *mut c_void,
+        len: u32,
+        returned: *mut u32,
+    ) -> i32;
 }
 
 #[repr(C)]
@@ -255,7 +286,8 @@ unsafe fn process_command_line(handle: *mut c_void) -> Option<String> {
     if status != 0 || basic.peb_base_address.is_null() {
         return None;
     }
-    let params: usize = unsafe { read_process_memory(handle, basic.peb_base_address as usize + 0x20)? };
+    let params: usize =
+        unsafe { read_process_memory(handle, basic.peb_base_address as usize + 0x20)? };
     let command: UnicodeStringView = unsafe { read_process_memory(handle, params + 0x70)? };
     if command.buffer.is_null() || command.length == 0 {
         return None;
@@ -282,10 +314,7 @@ unsafe fn process_command_line(handle: *mut c_void) -> Option<String> {
 /// line only — unrelated ffmpeg work is never touched. Runs before the
 /// ring is cleared; this process has not spawned its own capture yet.
 fn sweep_orphan_captures(ring_dir: &Path) {
-    let needle = ring_dir
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_lowercase();
+    let needle = ring_dir.to_string_lossy().replace('\\', "/").to_lowercase();
     // SAFETY: the snapshot handle is validated (null / INVALID_HANDLE_VALUE)
     // and closed exactly once below; entry.dwSize is set before First/Next
     // (with the 560-byte fallback on ERROR_BAD_LENGTH); every OpenProcess
@@ -393,7 +422,10 @@ fn create_capture_job() -> usize {
             std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
         );
         if ok == 0 {
-            warn(format!("capture job setup failed (error {})", GetLastError()));
+            warn(format!(
+                "capture job setup failed (error {})",
+                GetLastError()
+            ));
             let _ = CloseHandle(HANDLE(job));
             return 0;
         }
@@ -409,10 +441,7 @@ fn assign_capture_to_job(shared: &Shared, child: &std::process::Child) {
     // SAFETY: capture_job != 0 was checked above and `child` is alive for
     // the call; on success the job holds the process until it exits/closes.
     let ok = unsafe {
-        AssignProcessToJobObject(
-            shared.capture_job as *mut c_void,
-            child.as_raw_handle(),
-        )
+        AssignProcessToJobObject(shared.capture_job as *mut c_void, child.as_raw_handle())
     };
     if ok == 0 {
         warn(format!(
@@ -444,7 +473,20 @@ struct WndClassW {
 #[link(name = "user32")]
 unsafe extern "system" {
     fn RegisterClassW(class: *const WndClassW) -> u16;
-    fn CreateWindowExW(ex_style: u32, class: *const u16, name: *const u16, style: u32, x: i32, y: i32, w: i32, h: i32, parent: *mut c_void, menu: *mut c_void, instance: *mut c_void, param: *const c_void) -> *mut c_void;
+    fn CreateWindowExW(
+        ex_style: u32,
+        class: *const u16,
+        name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: *mut c_void,
+        menu: *mut c_void,
+        instance: *mut c_void,
+        param: *const c_void,
+    ) -> *mut c_void;
     fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetMessageW(msg: *mut Msg, hwnd: *mut c_void, min: u32, max: u32) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
@@ -456,7 +498,12 @@ unsafe extern "system" {
     fn GetForegroundWindow() -> *mut c_void;
     fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
     fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
-    fn EnumDisplayMonitors(dc: *mut c_void, rect: *const c_void, callback: usize, param: isize) -> i32;
+    fn EnumDisplayMonitors(
+        dc: *mut c_void,
+        rect: *const c_void,
+        callback: usize,
+        param: isize,
+    ) -> i32;
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
 }
 
@@ -568,7 +615,12 @@ fn foreground_label() -> (u32, String) {
     (pid, stem)
 }
 
-extern "system" fn enum_monitors_proc(monitor: *mut c_void, _dc: *mut c_void, _rect: *const c_void, param: isize) -> i32 {
+extern "system" fn enum_monitors_proc(
+    monitor: *mut c_void,
+    _dc: *mut c_void,
+    _rect: *const c_void,
+    param: isize,
+) -> i32 {
     // SAFETY: `param` is the &mut Vec<usize> from foreground_monitor_idx,
     // valid for the whole EnumDisplayMonitors call; the push stays in-bounds.
     unsafe {
@@ -665,7 +717,10 @@ fn foreground_monitor_idx() -> Option<u32> {
             enum_monitors_proc as *const () as usize,
             &mut monitors as *mut Vec<usize> as isize,
         );
-        monitors.iter().position(|&m| m == target).map(|index| index as u32)
+        monitors
+            .iter()
+            .position(|&m| m == target)
+            .map(|index| index as u32)
     }
 }
 
@@ -826,7 +881,11 @@ pub fn list_audio_session_apps() -> Vec<AudioSessionApp> {
                 })
             })
             .collect();
-        apps.sort_by(|a, b| b.peak.partial_cmp(&a.peak).unwrap_or(std::cmp::Ordering::Equal));
+        apps.sort_by(|a, b| {
+            b.peak
+                .partial_cmp(&a.peak)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         apps
     }
 }
@@ -884,9 +943,8 @@ struct QualifyParams<'a> {
 /// at/above threshold even when auto-detect is off. Always-included
 /// tracks are kept first when the cap bites, then the loudest win.
 fn desired_app_pids(sessions: &[AudioSessionApp], params: &QualifyParams) -> Vec<u32> {
-    let listed = |list: &[String], stem: &str| {
-        list.iter().any(|entry| entry.eq_ignore_ascii_case(stem))
-    };
+    let listed =
+        |list: &[String], stem: &str| list.iter().any(|entry| entry.eq_ignore_ascii_case(stem));
     let mut qualified: Vec<&AudioSessionApp> = sessions
         .iter()
         .filter(|s| {
@@ -942,10 +1000,7 @@ fn default_endpoint_id(render: bool) -> Result<String, String> {
             CoCreateInstance(&CLSID_MMDEVICE_ENUMERATOR, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator: {e}"))?;
         let device: IMMDevice = enumerator
-            .GetDefaultAudioEndpoint(
-                if render { eRender } else { eCapture },
-                eMultimedia,
-            )
+            .GetDefaultAudioEndpoint(if render { eRender } else { eCapture }, eMultimedia)
             .map_err(|e| format!("default endpoint: {e}"))?;
         let id = device.GetId().map_err(|e| format!("endpoint id: {e}"))?;
         Ok(pwstr_to_string(id.0))
@@ -965,22 +1020,17 @@ fn endpoint_label(device: &IMMDevice) -> String {
             fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
             pid: 14,
         };
-        let Ok(store) = device.OpenPropertyStore(
-            windows::Win32::System::Com::STGM_READ,
-        ) else {
+        let Ok(store) = device.OpenPropertyStore(windows::Win32::System::Com::STGM_READ) else {
             return fallback;
         };
         let Ok(mut value) = store.GetValue(&key) else {
             return fallback;
         };
-        let label = windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(
-            &value,
-        )
-        .map(|ptr| pwstr_to_string(ptr.0))
-        .unwrap_or_default();
-        let _ = windows::Win32::System::Com::StructuredStorage::PropVariantClear(
-            &mut value,
-        );
+        let label =
+            windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(&value)
+                .map(|ptr| pwstr_to_string(ptr.0))
+                .unwrap_or_default();
+        let _ = windows::Win32::System::Com::StructuredStorage::PropVariantClear(&mut value);
         if label.trim().is_empty() {
             fallback
         } else {
@@ -1002,8 +1052,7 @@ pub fn list_capture_devices() -> Vec<CaptureDevice> {
         else {
             return Vec::new();
         };
-        let Ok(collection) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)
-        else {
+        let Ok(collection) = enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else {
             return Vec::new();
         };
         let Ok(count) = collection.GetCount() else {
@@ -1059,10 +1108,7 @@ fn device_client(render: bool) -> Result<IAudioClient, String> {
             CoCreateInstance(&CLSID_MMDEVICE_ENUMERATOR, None, CLSCTX_ALL)
                 .map_err(|e| format!("MMDeviceEnumerator: {e}"))?;
         let device: IMMDevice = enumerator
-            .GetDefaultAudioEndpoint(
-                if render { eRender } else { eCapture },
-                eMultimedia,
-            )
+            .GetDefaultAudioEndpoint(if render { eRender } else { eCapture }, eMultimedia)
             .map_err(|e| format!("default endpoint: {e}"))?;
         device
             .Activate::<IAudioClient>(CLSCTX_ALL, None)
@@ -1181,7 +1227,9 @@ struct MixFormat {
     block_align: u16,
 }
 
-fn read_mix_format(ptr: *mut windows::Win32::Media::Audio::WAVEFORMATEX) -> Result<MixFormat, String> {
+fn read_mix_format(
+    ptr: *mut windows::Win32::Media::Audio::WAVEFORMATEX,
+) -> Result<MixFormat, String> {
     // SAFETY: ptr is a GetMixFormat buffer (cbSize + 18 bytes) owned by
     // the caller, who frees it; WAVE_FORMAT_EXTENSIBLE implies the
     // extensible layout (>= 40 bytes), so SubFormat bytes 24..26 are in-bounds.
@@ -1193,8 +1241,8 @@ fn read_mix_format(ptr: *mut windows::Win32::Media::Audio::WAVEFORMATEX) -> Resu
         let (tag, bits) = if fmt.wFormatTag == 0xFFFE {
             // WAVE_FORMAT_EXTENSIBLE: SubFormat GUID starts at byte 24;
             // its first field is 3 (IEEE float) or 1 (PCM).
-            let sub = *(ptr as *const u8).add(24) as u16
-                | ((*(ptr as *const u8).add(25) as u16) << 8);
+            let sub =
+                *(ptr as *const u8).add(24) as u16 | ((*(ptr as *const u8).add(25) as u16) << 8);
             (sub, fmt.wBitsPerSample)
         } else {
             (fmt.wFormatTag, fmt.wBitsPerSample)
@@ -1204,7 +1252,9 @@ fn read_mix_format(ptr: *mut windows::Win32::Media::Audio::WAVEFORMATEX) -> Resu
             (1, 16) => "s16le".to_string(),
             (1, 8) => "u8".to_string(),
             _ => {
-                return Err(format!("unsupported WASAPI mix format tag={tag} bits={bits}"));
+                return Err(format!(
+                    "unsupported WASAPI mix format tag={tag} bits={bits}"
+                ));
             }
         };
         Ok(MixFormat {
@@ -1284,9 +1334,7 @@ fn init_client(source: &AudioSource, render_id: &str) -> Result<(IAudioClient, M
         let format = read_mix_format(ptr);
         // SAFETY: Initialize copies the format during the call; the
         // CoTaskMem buffer is freed exactly once right below, on every path.
-        let init = unsafe {
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, ptr, None)
-        };
+        let init = unsafe { client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, ptr, None) };
         unsafe {
             CoTaskMemFree(ptr as *mut c_void);
         }
@@ -1321,8 +1369,7 @@ fn probe_audio(source: &AudioSource, render_id: &str) -> Result<MixFormat, Strin
 // SAFETY: callers pass a validated, owned, non-zero event handle; the
 // zero-timeout probe never blocks and is compared to WAIT_OBJECT_0.
 fn session_stopped(stop_event: usize) -> bool {
-    stop_event != 0
-        && unsafe { WaitForSingleObject(stop_event as *mut c_void, 0) } == WAIT_OBJECT_0
+    stop_event != 0 && unsafe { WaitForSingleObject(stop_event as *mut c_void, 0) } == WAIT_OBJECT_0
 }
 
 /// How often an audio slot re-checks the clock and pads silence (ms). WASAPI
@@ -1366,12 +1413,7 @@ struct PcmWriter {
 }
 
 impl PcmWriter {
-    fn new(
-        role: &str,
-        dir: &Path,
-        sample_rate: u32,
-        channels: u16,
-    ) -> std::io::Result<Self> {
+    fn new(role: &str, dir: &Path, sample_rate: u32, channels: u16) -> std::io::Result<Self> {
         let mut writer = Self {
             role: role.to_string(),
             dir: dir.to_path_buf(),
@@ -1392,12 +1434,7 @@ impl PcmWriter {
     fn open_chunk(&mut self) -> std::io::Result<()> {
         let start_us = self.origin_us
             + (self.chunk_start_frame as i128 * 1_000_000 / self.sample_rate as i128) as i64;
-        let name = clipcap::pcm_chunk_name(
-            &self.role,
-            self.sample_rate,
-            self.channels,
-            start_us,
-        );
+        let name = clipcap::pcm_chunk_name(&self.role, self.sample_rate, self.channels, start_us);
         // Direct writes (no user-space buffering): a clip can be requested at
         // any moment and must see every sample that has already been captured.
         self.file = Some(std::fs::File::create(self.dir.join(name))?);
@@ -1459,8 +1496,8 @@ impl PcmWriter {
     /// the clock (a driver burst), the packet is dropped instead of letting
     /// the track run into the future.
     fn packet(&mut self, data: &[u8], frames: u64, spec_format: &str) -> std::io::Result<()> {
-        let expected = (self.started.elapsed().as_nanos() * self.sample_rate as u128
-            / 1_000_000_000) as u64;
+        let expected =
+            (self.started.elapsed().as_nanos() * self.sample_rate as u128 / 1_000_000_000) as u64;
         if self.written_frames > expected.saturating_add(self.sample_rate as u64 / 25) {
             return Ok(());
         }
@@ -1591,25 +1628,21 @@ fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_even
                 }
                 continue 'reconnect;
             }
-            let mut writer = match PcmWriter::new(
-                &plan.role,
-                &ring_dir,
-                format.sample_rate,
-                format.channels,
-            ) {
-                Ok(writer) => writer,
-                Err(error) => {
-                    engine_log(&format!("audio {}: pcm writer: {error}", plan.role));
-                    if let Err(error) = client.Stop() {
-                        engine_log(&format!("audio {}: stop: {error}", plan.role));
+            let mut writer =
+                match PcmWriter::new(&plan.role, &ring_dir, format.sample_rate, format.channels) {
+                    Ok(writer) => writer,
+                    Err(error) => {
+                        engine_log(&format!("audio {}: pcm writer: {error}", plan.role));
+                        if let Err(error) = client.Stop() {
+                            engine_log(&format!("audio {}: stop: {error}", plan.role));
+                        }
+                        let _ = CloseHandle(HANDLE(event));
+                        if WaitForSingleObject(stop_event as *mut c_void, 1_000) == WAIT_OBJECT_0 {
+                            break;
+                        }
+                        continue 'reconnect;
                     }
-                    let _ = CloseHandle(HANDLE(event));
-                    if WaitForSingleObject(stop_event as *mut c_void, 1_000) == WAIT_OBJECT_0 {
-                        break;
-                    }
-                    continue 'reconnect;
-                }
-            };
+                };
             engine_log(&format!(
                 "audio {}: streaming {} Hz {} ch {}",
                 plan.role, format.sample_rate, format.channels, format.spec_format
@@ -1628,10 +1661,7 @@ fn audio_thread(plan: AudioPlan, render_id: String, ring_dir: PathBuf, stop_even
                     let packet_frames = match capture.GetNextPacketSize() {
                         Ok(frames) => frames,
                         Err(error) => {
-                            engine_log(&format!(
-                                "audio {}: packet size: {error}",
-                                plan.role
-                            ));
+                            engine_log(&format!("audio {}: packet size: {error}", plan.role));
                             break 'stream;
                         }
                     };
@@ -1727,7 +1757,9 @@ fn stop_audio_handle(mut handle: AudioTrackHandle) {
     if handle.stop_event != 0 {
         // SAFETY: the thread was joined above and this handle owns the
         // event's only reference, so closing here is exactly-once.
-        unsafe { let _ = CloseHandle(HANDLE(handle.stop_event as *mut c_void)); };
+        unsafe {
+            let _ = CloseHandle(HANDLE(handle.stop_event as *mut c_void));
+        };
     }
 }
 
@@ -2066,7 +2098,8 @@ fn start_engine_inner(shared: Arc<Shared>) {
         Some(existing_codec)
     };
     if chosen.is_none() {
-        for candidate in clipcap::encoder_candidates(&config.encoder, config.video_format == "av1") {
+        for candidate in clipcap::encoder_candidates(&config.encoder, config.video_format == "av1")
+        {
             if run_ffmpeg_probe(&config.ffmpeg_path, candidate) {
                 chosen = Some(candidate.to_string());
                 break;
@@ -2146,7 +2179,11 @@ fn start_engine_inner(shared: Arc<Shared>) {
         }
     }
     let args = clipcap::capture_args(&resolved, &codec, segment_start);
-    engine_log(&format!("ffmpeg capture: {} {}", config.ffmpeg_path, args.join(" ")));
+    engine_log(&format!(
+        "ffmpeg capture: {} {}",
+        config.ffmpeg_path,
+        args.join(" ")
+    ));
     let log_path = crate::settings::config_dir().join("recorder-ffmpeg.log");
     let ffmpeg_stderr = std::fs::OpenOptions::new()
         .create(true)
@@ -2177,7 +2214,9 @@ fn start_engine_inner(shared: Arc<Shared>) {
                     warn("capture session stop event signal failed");
                 }
             }
-            unsafe { let _ = CloseHandle(HANDLE(session_stop as *mut c_void)); };
+            unsafe {
+                let _ = CloseHandle(HANDLE(session_stop as *mut c_void));
+            };
             post_action(Action::Shutdown);
             return;
         }
@@ -2214,8 +2253,7 @@ fn start_engine_inner(shared: Arc<Shared>) {
             // dies again within seconds; back off so the loop cannot churn
             // (the buffer survives restarts now, so a slower retry costs
             // nothing). A session that lived a while retries quickly.
-            let alive_for =
-                unix_now() - shared_watcher.spawned_at_unix.load(Ordering::SeqCst);
+            let alive_for = unix_now() - shared_watcher.spawned_at_unix.load(Ordering::SeqCst);
             let delay_ms = if alive_for < 15 {
                 match streak {
                     1 => 3_000,
@@ -2294,8 +2332,8 @@ fn start_engine_inner(shared: Arc<Shared>) {
             // Prune init segments no surviving segment references: keep the
             // init covering the oldest surviving segment and all later ones.
             if !segments.is_empty() {
-                let oldest = segments[segments.len().saturating_sub(keep).min(segments.len() - 1)]
-                    .0;
+                let oldest =
+                    segments[segments.len().saturating_sub(keep).min(segments.len() - 1)].0;
                 let mut inits = shared_house.ring_inits.lock().unwrap();
                 let cover = inits
                     .iter()
@@ -2323,11 +2361,13 @@ fn start_engine_inner(shared: Arc<Shared>) {
             }
             let max_index = segments.last().map(|(index, _)| *index).unwrap_or(0);
             let now = unix_now();
-            if max_index > shared_house.last_max_index.swap(max_index, Ordering::SeqCst) {
+            if max_index
+                > shared_house
+                    .last_max_index
+                    .swap(max_index, Ordering::SeqCst)
+            {
                 // New footage is flowing: death/starvation streaks are over.
-                shared_house
-                    .last_growth_unix
-                    .store(now, Ordering::SeqCst);
+                shared_house.last_growth_unix.store(now, Ordering::SeqCst);
                 shared_house.fail_streak.store(0, Ordering::SeqCst);
                 shared_house.starve_warned.store(false, Ordering::SeqCst);
             } else if shared_house.engine.lock().unwrap().is_some()
@@ -2360,8 +2400,8 @@ fn start_engine_inner(shared: Arc<Shared>) {
                     post_action(Action::RestartCapture);
                 }
             }
-            let buffered = (segments.len().saturating_sub(1)
-                / clipcap::SEGMENTS_PER_SECOND as usize) as u32;
+            let buffered =
+                (segments.len().saturating_sub(1) / clipcap::SEGMENTS_PER_SECOND as usize) as u32;
             emit(serde_json::json!({ "event": "buffering", "seconds": buffered }));
             sync_audio_tracks(&shared_house);
             maybe_follow_monitor(&shared_house);
@@ -2446,7 +2486,12 @@ fn maybe_follow_monitor(shared: &Shared) {
     let fg_pid = foreground_pid();
     let stem_of = |pid: u32| {
         process_name(pid)
-            .map(|name| name.strip_suffix(".exe").unwrap_or(&name).trim().to_ascii_lowercase())
+            .map(|name| {
+                name.strip_suffix(".exe")
+                    .unwrap_or(&name)
+                    .trim()
+                    .to_ascii_lowercase()
+            })
             .unwrap_or_default()
     };
     let own_stem = stem_of(std::process::id());
@@ -2616,14 +2661,20 @@ fn assemble_clip(shared: Arc<Shared>) {
             })
             .collect()
     };
-    let gaps = windows.windows(2).filter(|pair| pair[1].0 > pair[0].1).count();
+    let gaps = windows
+        .windows(2)
+        .filter(|pair| pair[1].0 > pair[0].1)
+        .count();
     let union_start_us = windows.first().map(|w| w.0).unwrap_or(start_us);
     let union_end_us = windows.last().map(|w| w.1).unwrap_or(end_us);
     let pcm_chunks = clipcap::list_pcm_chunks(ring_dir);
 
     let (fg_pid, fg_name) = foreground_label();
     let own_name = process_name(std::process::id()).unwrap_or_default();
-    let own_stem = own_name.strip_suffix(".exe").unwrap_or(&own_name).to_string();
+    let own_stem = own_name
+        .strip_suffix(".exe")
+        .unwrap_or(&own_name)
+        .to_string();
     let label_raw = if fg_pid == std::process::id()
         || fg_name.is_empty()
         || fg_name.eq_ignore_ascii_case(&own_stem)
@@ -2680,10 +2731,7 @@ fn assemble_clip(shared: Arc<Shared>) {
             })
             .collect();
         let inits = shared.ring_inits.lock().unwrap().clone();
-        let playlist_path = ring_dir.join(format!(
-            "playlist-{}-{unique}.m3u8",
-            std::process::id()
-        ));
+        let playlist_path = ring_dir.join(format!("playlist-{}-{unique}.m3u8", std::process::id()));
         let text = clipcap::hls_playlist_text(&picked_idx, &inits);
         if let Err(error) = std::fs::write(&playlist_path, text) {
             fail(format!("write playlist: {error}"));
@@ -2715,8 +2763,7 @@ fn assemble_clip(shared: Arc<Shared>) {
     let mut rendered_roles: Vec<(String, String)> = Vec::new();
     let mut render_error: Option<String> = None;
     for (role, track_label) in &tracks {
-        let chunks =
-            clipcap::pcm_track_chunks(&pcm_chunks, role, union_start_us, union_end_us);
+        let chunks = clipcap::pcm_track_chunks(&pcm_chunks, role, union_start_us, union_end_us);
         let Some(first) = chunks.first() else {
             continue;
         };
@@ -2763,7 +2810,9 @@ fn assemble_clip(shared: Arc<Shared>) {
         raw_tracks.len(),
         args.join(" ")
     ));
-    let output = cutgut::ffmpeg::command(&config.ffmpeg_path).args(&args).output();
+    let output = cutgut::ffmpeg::command(&config.ffmpeg_path)
+        .args(&args)
+        .output();
     let _ = std::fs::remove_file(&input_path);
     for track in &raw_tracks {
         let _ = std::fs::remove_file(&track.path);
@@ -2814,7 +2863,10 @@ fn assemble_clip(shared: Arc<Shared>) {
             let _ = std::fs::remove_file(&part_path);
             fail(format!(
                 "clip assembly failed: {}",
-                String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or_default()
+                String::from_utf8_lossy(&out.stderr)
+                    .lines()
+                    .last()
+                    .unwrap_or_default()
             ));
         }
         Err(error) => {
@@ -2835,9 +2887,7 @@ fn register_current_hotkey(hwnd: *mut c_void, shared: &Shared) {
         .as_ref()
         .map(|engine| engine.config.hotkey.clone())
         .unwrap_or_else(|| "ctrl+alt+f9".into());
-    match crate::keybinds::Binding::decode(&binding)
-        .and_then(crate::keybinds::vk_for_binding)
-    {
+    match crate::keybinds::Binding::decode(&binding).and_then(crate::keybinds::vk_for_binding) {
         Some((modifiers, vk)) => {
             if unsafe { RegisterHotKey(hwnd, HOTKEY_ID, modifiers, vk) } == 0 {
                 warn(format!(
@@ -2845,18 +2895,15 @@ fn register_current_hotkey(hwnd: *mut c_void, shared: &Shared) {
                 ));
             }
         }
-        None => warn(format!("hotkey {binding} cannot be registered; recording continues")),
+        None => warn(format!(
+            "hotkey {binding} cannot be registered; recording continues"
+        )),
     }
 }
 
 // SAFETY: plain OS callback — hwnd/msg/wparam/lparam come from the
 // window manager; anything not handled forwards to DefWindowProcW below.
-extern "system" fn window_proc(
-    hwnd: *mut c_void,
-    msg: u32,
-    wparam: usize,
-    lparam: isize,
-) -> isize {
+extern "system" fn window_proc(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize {
     match msg {
         WM_HOTKEY if wparam as i32 == HOTKEY_ID => {
             post_action(Action::Clip);
@@ -2920,7 +2967,9 @@ fn teardown_session(shared: &Shared) {
         let _ = child.wait();
     }
     if session_stop != 0 {
-        unsafe { let _ = CloseHandle(HANDLE(session_stop as *mut c_void)); };
+        unsafe {
+            let _ = CloseHandle(HANDLE(session_stop as *mut c_void));
+        };
     }
 }
 
@@ -3143,7 +3192,9 @@ pub fn run(config_path: &Path) -> i32 {
                                     !engine.codec.is_empty(),
                                     engine
                                         .first_segment_at
-                                        .map(|at| at.elapsed().map(|d| d.as_secs()).unwrap_or(0) as u32)
+                                        .map(|at| {
+                                            at.elapsed().map(|d| d.as_secs()).unwrap_or(0) as u32
+                                        })
                                         .unwrap_or(0),
                                 ),
                                 None => (false, 0),
@@ -3170,8 +3221,7 @@ pub fn run(config_path: &Path) -> i32 {
                             engine_log("capture restarting");
                             let shared_retry = Arc::clone(&shared);
                             let retry_stop = shared.stop_event;
-                            let delay_ms =
-                                shared.respawn_delay_ms.load(Ordering::SeqCst) as u32;
+                            let delay_ms = shared.respawn_delay_ms.load(Ordering::SeqCst) as u32;
                             std::thread::spawn(move || {
                                 let stopped = unsafe {
                                     WaitForSingleObject(retry_stop as *mut c_void, delay_ms)
@@ -3195,7 +3245,9 @@ pub fn run(config_path: &Path) -> i32 {
     if shared.capture_job != 0 {
         // Closing the job terminates any capture ffmpeg still assigned
         // (graceful teardown already reaped it in the normal path).
-        unsafe { let _ = CloseHandle(HANDLE(shared.capture_job as *mut c_void)); };
+        unsafe {
+            let _ = CloseHandle(HANDLE(shared.capture_job as *mut c_void));
+        };
     }
     0
 }
@@ -3351,14 +3403,14 @@ mod tests {
             own_pid: 999,
         };
         let sessions = vec![
-            session_app(10, "deepai-code", 0.0),     // silent foreground: no track
-            session_app(20, "chrome", 0.0),          // always-included, even silent
-            session_app(30, "spotify", 0.5),         // sounding in background: tracked
-            session_app(40, "discord", 0.0),         // toggled Discord: tracked silent
-            session_app(50, "teams", 0.9),           // excluded wins over loudness
+            session_app(10, "deepai-code", 0.0), // silent foreground: no track
+            session_app(20, "chrome", 0.0),      // always-included, even silent
+            session_app(30, "spotify", 0.5),     // sounding in background: tracked
+            session_app(40, "discord", 0.0),     // toggled Discord: tracked silent
+            session_app(50, "teams", 0.9),       // excluded wins over loudness
             session_app(60, "quiet-app", threshold * 0.5), // below threshold: silent
-            session_app(70, "game", threshold),      // exactly at threshold: sounding
-            session_app(999, "self", 1.0),           // own process: never
+            session_app(70, "game", threshold),  // exactly at threshold: sounding
+            session_app(999, "self", 1.0),       // own process: never
         ];
         let mut got = desired_app_pids(&sessions, &params);
         got.sort_unstable();
@@ -3433,7 +3485,11 @@ mod tests {
         eprintln!("capture devices: {devices:?}");
         for device in &devices {
             assert!(!device.id.is_empty());
-            assert!(!device.label.is_empty(), "device {} has no label", device.id);
+            assert!(
+                !device.label.is_empty(),
+                "device {} has no label",
+                device.id
+            );
         }
     }
 }

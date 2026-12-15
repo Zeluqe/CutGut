@@ -451,10 +451,7 @@ fn info_from_flat(map: &HashMap<String, String>) -> Option<VideoInfo> {
         Some(h) if h > 0 => h,
         _ => return None,
     };
-    let codec = match map
-        .get(&format!("{prefix}.codec_name"))
-        .map(|s| s.as_str())
-    {
+    let codec = match map.get(&format!("{prefix}.codec_name")).map(|s| s.as_str()) {
         Some(c) if !c.trim().is_empty() => c.to_string(),
         _ => return None,
     };
@@ -1089,7 +1086,10 @@ mod tests {
         assert!(clips.iter().any(|clip| clip.path.ends_with("deep16.mp4")));
         assert!(!clips.iter().any(|clip| clip.path.ends_with("deep18.mp4")));
         assert_eq!(
-            clips.iter().filter(|clip| clip.path.ends_with("top.mp4")).count(),
+            clips
+                .iter()
+                .filter(|clip| clip.path.ends_with("top.mp4"))
+                .count(),
             1,
             "a linked directory must be scanned only once"
         );

@@ -368,7 +368,9 @@ impl Player {
             None
         };
         let want_audio = info.has_audio()
-            && effective_tracks.as_ref().map_or(true, |list| !list.is_empty());
+            && effective_tracks
+                .as_ref()
+                .map_or(true, |list| !list.is_empty());
         let job_tracks = effective_tracks.clone();
         let audio_stop = Arc::new(AtomicBool::new(false));
         let audio_thread = want_audio.then(|| {
@@ -1338,7 +1340,14 @@ mod tests {
         let mut player = Player::new(egui::Context::default());
         player.set_volume(0.0);
         for start in [0.0, 1.0, 0.5] {
-            player.start(&path, &info, start, info.duration, PlaybackRate::Normal, None);
+            player.start(
+                &path,
+                &info,
+                start,
+                info.duration,
+                PlaybackRate::Normal,
+                None,
+            );
             let deadline = Instant::now() + Duration::from_secs(4);
             let frame = loop {
                 if let Some(frame) = player.poll() {

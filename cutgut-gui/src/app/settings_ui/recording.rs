@@ -81,8 +81,7 @@ pub(super) fn app_list_editor(
     let heading_rect = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let (tick, _) =
-                ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
+            let (tick, _) = ui.allocate_exact_size(egui::vec2(10.0, 18.0), egui::Sense::hover());
             ui.painter().rect_filled(
                 egui::Rect::from_center_size(tick.center(), egui::vec2(10.0, 10.0)),
                 3,
@@ -125,9 +124,7 @@ pub(super) fn app_list_editor(
                         .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(stem).size(12.5).color(palette.text),
-                                );
+                                ui.label(RichText::new(stem).size(12.5).color(palette.text));
                                 // Bare × (no button chrome): muted at
                                 // rest, plain text color and slightly
                                 // larger on hover.
@@ -135,8 +132,7 @@ pub(super) fn app_list_editor(
                                     egui::vec2(18.0, 18.0),
                                     egui::Sense::click(),
                                 );
-                                let xresp =
-                                    xresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let xresp = xresp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 let hovered = xresp.hovered();
                                 let icon_size = if hovered { 14.5 } else { 12.0 };
                                 let ink = if hovered { palette.text } else { palette.muted };
@@ -269,13 +265,8 @@ pub(super) fn sounding_apps_picker(
                 .color(palette.muted),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_square(
-                ui,
-                Icon::Refresh,
-                &t(lang, "recorder_audio_refresh"),
-                24.0,
-            )
-            .clicked()
+            if widgets::icon_square(ui, Icon::Refresh, &t(lang, "recorder_audio_refresh"), 24.0)
+                .clicked()
             {
                 *cache = crate::recorder_engine::list_audio_session_apps();
             }
@@ -330,93 +321,117 @@ pub(super) fn sounding_apps_picker(
                 let db = 20.0 * app.peak.max(1e-6).log10();
                 ui.allocate_ui(egui::vec2(cell_w, 0.0), |ui| {
                     ui.vertical(|ui| {
-        egui::Frame::new()
-            .fill(palette.raised)
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    // The app's native exe icon (cached by the
-                    // recorder's session scan), else a quiet glyph.
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                    if !game_icons.paint_app_if_present(ui.painter(), &app.label, icon_rect) {
-                        icons::paint(ui.painter(), Icon::Audio, icon_rect, palette.muted, 1.6);
-                    }
-                    ui.add_space(6.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&app.label)
-                                .size(12.5)
-                                .color(palette.text),
-                        )
-                        .truncate(),
-                    );
-                    ui.add_space(6.0);
-                    ui.label(
-                        theme::mono(format!("{db:.0} dB"))
-                            .size(11.5)
-                            .color(palette.muted),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        // Deep tinted fills with a bright glyph on top.
-                        // The Never action uses a ban sign, not × — ×
-                        // already means "remove this tag" everywhere
-                        // else, and read as "dismiss this row" here.
-                        let never_bg =
-                            icons::lerp_color(palette.danger, egui::Color32::BLACK, 0.55);
-                        let never_fg =
-                            icons::lerp_color(palette.danger, egui::Color32::WHITE, 0.2);
-                        let always_bg =
-                            icons::lerp_color(palette.good, egui::Color32::BLACK, 0.55);
-                        let always_fg =
-                            icons::lerp_color(palette.good, egui::Color32::WHITE, 0.2);
-                        // Right-to-left: the ban button is added first
-                        // so it lands at the far right, green + to its left.
-                        let never_resp = ui
-                            .add(
-                                egui::Button::new("")
-                                    .fill(never_bg)
-                                    .stroke(egui::Stroke::NONE)
-                                    .min_size(egui::vec2(26.0, 24.0)),
-                            )
-                            .on_hover_text(t(lang, "recorder_audio_add_to_never"));
-                        // Ban glyph painted by hand (circle + slash):
-                        // the UI font has no ⊘ codepoint.
-                        let center = never_resp.rect.center();
-                        let stroke = egui::Stroke::new(1.8_f32, never_fg);
-                        ui.painter().circle_stroke(center, 6.0, stroke);
-                        ui.painter().line_segment(
-                            [
-                                center + egui::vec2(-4.2, 4.2),
-                                center + egui::vec2(4.2, -4.2),
-                            ],
-                            stroke,
-                        );
-                        if never_resp.clicked() {
-                            exclude_list.push(app.stem.clone());
-                            changed = true;
-                        }
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("+").size(14.0).color(always_fg),
-                                )
-                                .fill(always_bg)
-                                .stroke(egui::Stroke::NONE)
-                                .min_size(egui::vec2(26.0, 24.0)),
-                            )
-                            .on_hover_text(t(lang, "recorder_audio_add_to_always"))
-                            .clicked()
-                        {
-                            include_list.push(app.stem.clone());
-                            changed = true;
-                        }
-                    });
-                });
-            });
+                        egui::Frame::new()
+                            .fill(palette.raised)
+                            .corner_radius(6)
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    // The app's native exe icon (cached by the
+                                    // recorder's session scan), else a quiet glyph.
+                                    let (icon_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(20.0, 20.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    if !game_icons.paint_app_if_present(
+                                        ui.painter(),
+                                        &app.label,
+                                        icon_rect,
+                                    ) {
+                                        icons::paint(
+                                            ui.painter(),
+                                            Icon::Audio,
+                                            icon_rect,
+                                            palette.muted,
+                                            1.6,
+                                        );
+                                    }
+                                    ui.add_space(6.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&app.label)
+                                                .size(12.5)
+                                                .color(palette.text),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        theme::mono(format!("{db:.0} dB"))
+                                            .size(11.5)
+                                            .color(palette.muted),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        // Deep tinted fills with a bright glyph on top.
+                                        // The Never action uses a ban sign, not × — ×
+                                        // already means "remove this tag" everywhere
+                                        // else, and read as "dismiss this row" here.
+                                        let never_bg = icons::lerp_color(
+                                            palette.danger,
+                                            egui::Color32::BLACK,
+                                            0.55,
+                                        );
+                                        let never_fg = icons::lerp_color(
+                                            palette.danger,
+                                            egui::Color32::WHITE,
+                                            0.2,
+                                        );
+                                        let always_bg = icons::lerp_color(
+                                            palette.good,
+                                            egui::Color32::BLACK,
+                                            0.55,
+                                        );
+                                        let always_fg = icons::lerp_color(
+                                            palette.good,
+                                            egui::Color32::WHITE,
+                                            0.2,
+                                        );
+                                        // Right-to-left: the ban button is added first
+                                        // so it lands at the far right, green + to its left.
+                                        let never_resp = ui
+                                            .add(
+                                                egui::Button::new("")
+                                                    .fill(never_bg)
+                                                    .stroke(egui::Stroke::NONE)
+                                                    .min_size(egui::vec2(26.0, 24.0)),
+                                            )
+                                            .on_hover_text(t(lang, "recorder_audio_add_to_never"));
+                                        // Ban glyph painted by hand (circle + slash):
+                                        // the UI font has no ⊘ codepoint.
+                                        let center = never_resp.rect.center();
+                                        let stroke = egui::Stroke::new(1.8_f32, never_fg);
+                                        ui.painter().circle_stroke(center, 6.0, stroke);
+                                        ui.painter().line_segment(
+                                            [
+                                                center + egui::vec2(-4.2, 4.2),
+                                                center + egui::vec2(4.2, -4.2),
+                                            ],
+                                            stroke,
+                                        );
+                                        if never_resp.clicked() {
+                                            exclude_list.push(app.stem.clone());
+                                            changed = true;
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("+").size(14.0).color(always_fg),
+                                                )
+                                                .fill(always_bg)
+                                                .stroke(egui::Stroke::NONE)
+                                                .min_size(egui::vec2(26.0, 24.0)),
+                                            )
+                                            .on_hover_text(t(lang, "recorder_audio_add_to_always"))
+                                            .clicked()
+                                        {
+                                            include_list.push(app.stem.clone());
+                                            changed = true;
+                                        }
+                                    });
+                                });
+                            });
                     });
                 });
             }
@@ -525,7 +540,6 @@ pub(super) const KEYBIND_GROUPS: [KeybindGroup; 3] = [
     },
 ];
 
-
 /// A keybind row matches when its action or any of its key caps does, so
 /// typing `space` finds Play/pause.
 fn keybind_hit(lang: Lang, query: &str, row: &KeybindRowDef, keybinds: &kb::Keybinds) -> bool {
@@ -547,7 +561,6 @@ fn keybind_hit(lang: Lang, query: &str, row: &KeybindRowDef, keybinds: &kb::Keyb
             .contains(&keys_query)
     })
 }
-
 
 /// Read-only shortcut list: the keys themselves are edited on the keyboard
 /// sheet, which the button at the bottom opens.
@@ -682,10 +695,9 @@ fn keybind_row(
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
     let painter = ui.painter();
     // No rule between the rows: the row lights up under the pointer instead.
-    let lit = ui.ctx().animate_bool(
-        response.id.with("hover"),
-        ui.rect_contains_pointer(rect),
-    );
+    let lit = ui
+        .ctx()
+        .animate_bool(response.id.with("hover"), ui.rect_contains_pointer(rect));
     if lit > 0.01 {
         painter.rect_filled(
             rect.expand2(Vec2::new(3.0, 1.0)),
@@ -756,12 +768,7 @@ fn keybind_row(
             ),
         );
         if matches!(binding.key, kb::Key::ArrowLeft | kb::Key::ArrowRight) {
-            key_arrow(
-                painter,
-                cap,
-                palette,
-                binding.key == kb::Key::ArrowLeft,
-            );
+            key_arrow(painter, cap, palette, binding.key == kb::Key::ArrowLeft);
         } else {
             painter.galley(cap.center() - galley.size() * 0.5, galley, palette.text);
         }

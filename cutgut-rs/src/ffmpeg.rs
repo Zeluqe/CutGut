@@ -851,10 +851,7 @@ pub fn build_audio_stream_args_selected(
     }
     let mut args = vec!["-map".to_string(), "0:v:0".to_string()];
     if gains_active(gains) {
-        args.extend([
-            "-filter_complex".into(),
-            audio_gain_chain(selected, gains),
-        ]);
+        args.extend(["-filter_complex".into(), audio_gain_chain(selected, gains)]);
         for index in 0..selected.len() {
             args.push("-map".into());
             args.push(format!("[ag{index}]"));
@@ -896,7 +893,10 @@ fn audio_mix_filter(selected: &[u32], gains: Option<&[f32]>) -> String {
             .iter()
             .map(|ordinal| format!("[0:a:{ordinal}]"))
             .collect();
-        format!("{inputs}amix=inputs={}:duration=longest:dropout_transition=0[aout]", selected.len())
+        format!(
+            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0[aout]",
+            selected.len()
+        )
     }
 }
 
@@ -1701,13 +1701,10 @@ pub fn encode_video_with_game_mode(
             // Mixing several tracks cannot be copied, so only the audio is
             // re-encoded (summed into one stereo stream) and the video
             // stays a copy, exactly like the 5.1 case below.
-            let mix_selected: Option<&Vec<u32>> =
-                match (&plan.include_audio, plan.audio_mode) {
-                    (Some(selected), AudioTrackMode::Mix) if selected.len() > 1 => {
-                        Some(selected)
-                    }
-                    _ => None,
-                };
+            let mix_selected: Option<&Vec<u32>> = match (&plan.include_audio, plan.audio_mode) {
+                (Some(selected), AudioTrackMode::Mix) if selected.len() > 1 => Some(selected),
+                _ => None,
+            };
             let codec_args: Vec<String> = if let Some(selected) = mix_selected {
                 vec![
                     "-map".into(),
@@ -2138,13 +2135,14 @@ pub fn encode_audio_mode(
     // The single extracted track still rides a volume filter when its
     // gain is off 100%; at exactly 100% the plain mapping is untouched.
     let first_gain = gain_at(gains, 0);
-    let single_gain_filter = (mix_filter.is_none() && (first_gain - 100.0).abs() > 0.01).then(|| {
-        format!(
-            "[0:a:{}]volume={}[aout]",
-            selected[0],
-            gain_literal(first_gain)
-        )
-    });
+    let single_gain_filter =
+        (mix_filter.is_none() && (first_gain - 100.0).abs() > 0.01).then(|| {
+            format!(
+                "[0:a:{}]volume={}[aout]",
+                selected[0],
+                gain_literal(first_gain)
+            )
+        });
     let audio_map = format!("0:a:{}", selected.first().copied().unwrap_or(0));
 
     let result = (|| -> Result<PathBuf, String> {
@@ -2470,7 +2468,10 @@ mod tests {
         let result = run_process_timeout_capped(&program, &args, Duration::from_secs(30), 1024);
         match result {
             Err(error) => assert!(error.contains("exceeded"), "unexpected error: {error}"),
-            Ok(out) => panic!("a flooding process must fail, got {} stdout bytes", out.stdout.len()),
+            Ok(out) => panic!(
+                "a flooding process must fail, got {} stdout bytes",
+                out.stdout.len()
+            ),
         }
     }
 
@@ -2510,14 +2511,24 @@ mod tests {
             for encoder in ["h264_nvenc", "hevc_nvenc", "av1_nvenc"] {
                 let args = build_encoder_video_args(encoder, 2000, speed, 0, "stats");
                 let joined = args.join(" ");
-                assert!(!joined.contains("-tune fast"), "{encoder}/{speed}: {joined}");
-                assert!(!joined.contains("-tune medium"), "{encoder}/{speed}: {joined}");
-                assert!(joined.contains(&format!("-preset {preset}")), "{encoder}/{speed}: {joined}");
+                assert!(
+                    !joined.contains("-tune fast"),
+                    "{encoder}/{speed}: {joined}"
+                );
+                assert!(
+                    !joined.contains("-tune medium"),
+                    "{encoder}/{speed}: {joined}"
+                );
+                assert!(
+                    joined.contains(&format!("-preset {preset}")),
+                    "{encoder}/{speed}: {joined}"
+                );
             }
         }
         // The balanced speed keeps the explicit hq tune; fast omits `-tune`
         // (and the probed quality set for non-hq speeds never adds one).
-        let balanced = build_encoder_video_args("h264_nvenc", 2000, "balanced", 0, "stats").join(" ");
+        let balanced =
+            build_encoder_video_args("h264_nvenc", 2000, "balanced", 0, "stats").join(" ");
         assert!(balanced.contains("-tune hq"), "{balanced}");
         let fast = build_encoder_video_args("h264_nvenc", 2000, "fast", 0, "stats").join(" ");
         assert!(!fast.contains("-tune"), "{fast}");
@@ -2859,11 +2870,30 @@ mod tests {
         let dir = scratch("track-modes");
         let input = dir.join("multi.mp4");
         let fixture: Vec<String> = [
-            "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-            "testsrc2=size=320x180:rate=24:duration=3", "-f", "lavfi", "-i",
-            "sine=frequency=440:duration=3", "-f", "lavfi", "-i",
-            "sine=frequency=220:sample_rate=48000:duration=3", "-c:v", "libx264",
-            "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:sample_rate=48000:duration=3",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -2919,7 +2949,11 @@ mod tests {
         encode(&separate_path, AudioTrackMode::Separate, None);
         let separate =
             crate::media::probe_video_strict(&separate_path.to_string_lossy()).expect("probe");
-        assert_eq!(separate.audio_streams.len(), 2, "separate keeps both tracks");
+        assert_eq!(
+            separate.audio_streams.len(),
+            2,
+            "separate keeps both tracks"
+        );
 
         // Per-track gains ride volume filters in both layouts; the
         // exports still succeed end to end.
@@ -2927,7 +2961,11 @@ mod tests {
         encode(&gained_mix_path, AudioTrackMode::Mix, Some(&[50.0, 150.0]));
         let gained_mix =
             crate::media::probe_video_strict(&gained_mix_path.to_string_lossy()).expect("probe");
-        assert_eq!(gained_mix.audio_streams.len(), 1, "gained mix sums to one track");
+        assert_eq!(
+            gained_mix.audio_streams.len(),
+            1,
+            "gained mix sums to one track"
+        );
 
         let gained_separate_path = dir.join("gained_separate.mp4");
         encode(

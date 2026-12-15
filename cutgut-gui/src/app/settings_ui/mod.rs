@@ -61,35 +61,180 @@ struct SearchEntry {
 
 /// Every row of every page, in reading order.
 const SEARCH_INDEX: &[SearchEntry] = &[
-    SearchEntry { page: SettingsPage::General, section: "appearance", group: "settings_appearance", label: "theme" },
-    SearchEntry { page: SettingsPage::General, section: "appearance", group: "settings_appearance", label: "settings_accent" },
-    SearchEntry { page: SettingsPage::General, section: "appearance", group: "settings_appearance", label: "language" },
-    SearchEntry { page: SettingsPage::General, section: "appearance", group: "settings_appearance", label: "settings_background" },
-    SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "pause_overlay" },
-    SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "pause_on_minimize" },
-    SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "gallery_startup" },
-    SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "launch_on_startup" },
-    SearchEntry { page: SettingsPage::General, section: "playback", group: "settings_playback_export", label: "original_cleanup" },
-    SearchEntry { page: SettingsPage::General, section: "storage", group: "storage", label: "storage" },
-    SearchEntry { page: SettingsPage::Folders, section: "output", group: "output_dir", label: "output_dir" },
-    SearchEntry { page: SettingsPage::Folders, section: "folders", group: "gallery_dir", label: "gallery_dir" },
-    SearchEntry { page: SettingsPage::Folders, section: "folders", group: "gallery_dir", label: "add_watch_folder" },
-    SearchEntry { page: SettingsPage::Updates, section: "updates", group: "updates", label: "check_now" },
-    SearchEntry { page: SettingsPage::Updates, section: "updates", group: "updates", label: "check_updates_startup" },
-    SearchEntry { page: SettingsPage::Updates, section: "channel", group: "release_channel", label: "release_channel" },
-    SearchEntry { page: SettingsPage::Updates, section: "history", group: "release_history", label: "release_history" },
-    SearchEntry { page: SettingsPage::Keybinds, section: "keybinds", group: "keybinds", label: "keybinds" },
-    SearchEntry { page: SettingsPage::Keybinds, section: "keybinds", group: "keybinds", label: "edit_keybinds" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_enable" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_hotkey" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_seconds" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_fps" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_audio" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_mic" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_discord" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_mic_device" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_bitrate" },
-    SearchEntry { page: SettingsPage::Clips, section: "recorder", group: "recorder_clips", label: "recorder_clips_dir" },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "appearance",
+        group: "settings_appearance",
+        label: "theme",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "appearance",
+        group: "settings_appearance",
+        label: "settings_accent",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "appearance",
+        group: "settings_appearance",
+        label: "language",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "appearance",
+        group: "settings_appearance",
+        label: "settings_background",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "playback",
+        group: "settings_playback_export",
+        label: "pause_overlay",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "playback",
+        group: "settings_playback_export",
+        label: "pause_on_minimize",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "playback",
+        group: "settings_playback_export",
+        label: "gallery_startup",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "playback",
+        group: "settings_playback_export",
+        label: "launch_on_startup",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "playback",
+        group: "settings_playback_export",
+        label: "original_cleanup",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "storage",
+        group: "storage",
+        label: "storage",
+    },
+    SearchEntry {
+        page: SettingsPage::Folders,
+        section: "output",
+        group: "output_dir",
+        label: "output_dir",
+    },
+    SearchEntry {
+        page: SettingsPage::Folders,
+        section: "folders",
+        group: "gallery_dir",
+        label: "gallery_dir",
+    },
+    SearchEntry {
+        page: SettingsPage::Folders,
+        section: "folders",
+        group: "gallery_dir",
+        label: "add_watch_folder",
+    },
+    SearchEntry {
+        page: SettingsPage::Updates,
+        section: "updates",
+        group: "updates",
+        label: "check_now",
+    },
+    SearchEntry {
+        page: SettingsPage::Updates,
+        section: "updates",
+        group: "updates",
+        label: "check_updates_startup",
+    },
+    SearchEntry {
+        page: SettingsPage::Updates,
+        section: "channel",
+        group: "release_channel",
+        label: "release_channel",
+    },
+    SearchEntry {
+        page: SettingsPage::Updates,
+        section: "history",
+        group: "release_history",
+        label: "release_history",
+    },
+    SearchEntry {
+        page: SettingsPage::Keybinds,
+        section: "keybinds",
+        group: "keybinds",
+        label: "keybinds",
+    },
+    SearchEntry {
+        page: SettingsPage::Keybinds,
+        section: "keybinds",
+        group: "keybinds",
+        label: "edit_keybinds",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_enable",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_hotkey",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_seconds",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_fps",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_audio",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_mic",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_discord",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_mic_device",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_bitrate",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
+        label: "recorder_clips_dir",
+    },
 ];
 
 /// A live search hit, already translated.
@@ -266,11 +411,7 @@ impl CutGutApp {
                                     // pinned under the list, so the button
                                     // is reachable without scrolling.
                                     let pinned = page == SettingsPage::Keybinds && !searching;
-                                    let scroll_height = if pinned {
-                                        height - 54.0
-                                    } else {
-                                        height
-                                    };
+                                    let scroll_height = if pinned { height - 54.0 } else { height };
                                     egui::ScrollArea::vertical()
                                         .id_salt((
                                             "settings_page",
@@ -288,8 +429,7 @@ impl CutGutApp {
                                             // Fill whatever the viewport
                                             // leaves after the scrollbar
                                             // gutter, so no card is clipped.
-                                            let width =
-                                                ui.available_width().min(PANEL_WIDTH);
+                                            let width = ui.available_width().min(PANEL_WIDTH);
                                             ui.set_width(width);
                                             ui.add_space(9.0);
                                             let entered = self.settings_page_time;
@@ -299,42 +439,39 @@ impl CutGutApp {
                                                     self.search_results(ui, lang, hits);
                                                 });
                                             } else {
-                                            page_in(ui, entered, |ui| {
-                                                page_changed = match page {
-                                                    SettingsPage::General => {
-                                                        self.general_settings(ui, ctx, lang)
-                                                    }
-                                                    SettingsPage::Folders => {
-                                                        self.folder_settings(ui, lang)
-                                                    }
-                                                    SettingsPage::Updates => {
-                                                        self.update_settings(ui, lang)
-                                                    }
-                                                    SettingsPage::Keybinds => {
-                                                        keybind_settings(
-                                                            ui,
-                                                            lang,
-                                                            &query,
-                                                            &self.settings.keybinds,
-                                                            self.search_flash,
-                                                        );
-                                                        false
-                                                    }
-                                                    SettingsPage::Clips => {
-                                                        self.clips_settings(ui, lang)
-                                                    }
-                                                };
-                                            });
+                                                page_in(ui, entered, |ui| {
+                                                    page_changed = match page {
+                                                        SettingsPage::General => {
+                                                            self.general_settings(ui, ctx, lang)
+                                                        }
+                                                        SettingsPage::Folders => {
+                                                            self.folder_settings(ui, lang)
+                                                        }
+                                                        SettingsPage::Updates => {
+                                                            self.update_settings(ui, lang)
+                                                        }
+                                                        SettingsPage::Keybinds => {
+                                                            keybind_settings(
+                                                                ui,
+                                                                lang,
+                                                                &query,
+                                                                &self.settings.keybinds,
+                                                                self.search_flash,
+                                                            );
+                                                            false
+                                                        }
+                                                        SettingsPage::Clips => {
+                                                            self.clips_settings(ui, lang)
+                                                        }
+                                                    };
+                                                });
                                             }
                                             changed = page_changed;
                                         });
                                     if pinned {
                                         ui.add_space(6.0);
                                         if edit_keybinds_button(ui, lang, palette) {
-                                            self.keyboard.open(
-                                                None,
-                                                &self.settings.keybinds,
-                                            );
+                                            self.keyboard.open(None, &self.settings.keybinds);
                                         }
                                     }
                                 });
@@ -408,11 +545,9 @@ impl CutGutApp {
             .iter()
             .position(|(page, _, _)| *page == self.settings_page)
         {
-            let position = ui.ctx().animate_value_with_time(
-                ui.id().with("selected_tab"),
-                index as f32,
-                0.18,
-            );
+            let position =
+                ui.ctx()
+                    .animate_value_with_time(ui.id().with("selected_tab"), index as f32, 0.18);
             let top = ui.available_rect_before_wrap().min + Vec2::new(0.0, row_step * position);
             let highlight =
                 egui::Rect::from_min_size(top, Vec2::new(ui.available_width(), row_height));
@@ -573,7 +708,6 @@ impl CutGutApp {
             ui.ctx().request_repaint();
         }
     }
-
 }
 
 /// Content of a freshly selected page slips into place: it starts a little
@@ -615,10 +749,13 @@ fn circled_info_button(
     hover: egui::Color32,
     height: f32,
 ) -> bool {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(22.0, height), egui::Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, height), egui::Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let ink = if response.hovered() { hover } else { palette.muted };
+    let ink = if response.hovered() {
+        hover
+    } else {
+        palette.muted
+    };
     // Kept small (12.5 px across) so the badge sits at the same visual
     // weight as the other iconography instead of shouting over it; the
     // 22 px hit area above stays generous.
@@ -685,11 +822,7 @@ fn settings_card(palette: Palette) -> egui::Frame {
 }
 
 /// Shows a card and paints its glass rim on top, once its size is known.
-fn glass_card<R>(
-    ui: &mut egui::Ui,
-    frame: egui::Frame,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
+fn glass_card<R>(ui: &mut egui::Ui, frame: egui::Frame, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     glass_card_key(ui, frame, "", None, add)
 }
 
@@ -859,4 +992,3 @@ fn settings_search_field(ui: &mut egui::Ui, lang: Lang, query: &mut String) {
 fn matches_query(query: &str, label: &str) -> bool {
     query.is_empty() || label.to_lowercase().contains(query)
 }
-

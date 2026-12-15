@@ -18,11 +18,11 @@ use crate::i18n::{t, Lang};
 use crate::icons::{self, Icon};
 use crate::player::{self, PlaybackRate, Player, PreviewSize};
 use crate::recorder_service::{RecorderEvent, RecorderService, RecorderState};
-use crate::tray::{TrayEvent, TrayIcon};
 use crate::scrub::ScrubCache;
 use crate::settings::{OriginalCleanup, Settings};
 use crate::still_preview::StillPreview;
 use crate::theme::{self, Palette};
+use crate::tray::{TrayEvent, TrayIcon};
 use crate::widgets::{self, BtnKind, Volume};
 
 mod export;
@@ -30,21 +30,25 @@ mod keyboard;
 mod playback;
 mod settings_ui;
 pub(crate) mod system;
-mod ui_chrome;
 #[cfg(test)]
 mod tests;
+mod ui_chrome;
+use export::{Cleanup, EncodeState};
+#[allow(unused_imports)]
+// CleanupRequest/OriginalFile are used by the inline tests via super::
+use export::{CleanupRequest, OriginalFile};
 use keyboard::KeyboardEditor;
-use settings_ui::SettingsPage;
-#[allow(unused_imports)] // used by settings_ui (super::{...}) and tests via super::
-use ui_chrome::{audio_bitrate_split, codec_hint, preset_thumb, preview_track_mix, storage_usage_ui, tick_label, tick_step, timeline_window, zoomed_window};
-#[allow(unused_imports)] // used by the inline tests via super::
-use system::{ribbon_paper_texture, ribbon_path, size_delta, update_is_silenced, version_line};
-use playback::{DragMode, Playback};
 #[allow(unused_imports)] // frame_step_position is used by the inline tests via super::
 use playback::frame_step_position;
-use export::{Cleanup, EncodeState};
-#[allow(unused_imports)] // CleanupRequest/OriginalFile are used by the inline tests via super::
-use export::{CleanupRequest, OriginalFile};
+use playback::{DragMode, Playback};
+use settings_ui::SettingsPage;
+#[allow(unused_imports)] // used by the inline tests via super::
+use system::{ribbon_paper_texture, ribbon_path, size_delta, update_is_silenced, version_line};
+#[allow(unused_imports)] // used by settings_ui (super::{...}) and tests via super::
+use ui_chrome::{
+    audio_bitrate_split, codec_hint, preset_thumb, preview_track_mix, storage_usage_ui, tick_label,
+    tick_step, timeline_window, zoomed_window,
+};
 
 const LIMIT_VALUES: [f64; 5] = [10.0, 20.0, 50.0, 500.0, 0.0];
 /// Quiet period before a settings change is written to disk.
@@ -399,7 +403,7 @@ impl CutGutApp {
             history: Vec::new(),
             history_loaded: false,
             settings_search: String::new(),
-        search_flash: None,
+            search_flash: None,
             ribbon_paper: None,
             github_mark: None,
             storage_pie: false,
@@ -454,9 +458,8 @@ impl CutGutApp {
         // file path at index 1 and an "open with" video (or the
         // `--screenshot` layout) passed after it is silently missed.
         #[cfg(windows)]
-        let args = crate::single_instance::strip_wait_for_pid(
-            &std::env::args().collect::<Vec<_>>(),
-        );
+        let args =
+            crate::single_instance::strip_wait_for_pid(&std::env::args().collect::<Vec<_>>());
         #[cfg(not(windows))]
         let args: Vec<String> = std::env::args().collect();
         let video_arg = match args.get(1).map(String::as_str) {
@@ -518,8 +521,7 @@ impl CutGutApp {
                 if qa_env("CUTGUT_AUDIO_PICKERS").is_some() {
                     app.audio_include_picker_open = true;
                     app.audio_exclude_picker_open = true;
-                    app.audio_apps_cache =
-                        crate::recorder_engine::list_audio_session_apps();
+                    app.audio_apps_cache = crate::recorder_engine::list_audio_session_apps();
                     app.audio_lists_qa_scroll = true;
                 }
                 if qa_env("CUTGUT_AUDIO_INFO").is_some() {
@@ -660,16 +662,15 @@ impl CutGutApp {
         self.overlay = None;
         // "Edit in CutGut" from the gallery preview opens on the frame the
         // preview was showing; everything else starts at zero.
-        self.position = std::mem::take(&mut self.pending_start).clamp(0.0, info.duration.max(0.001));
+        self.position =
+            std::mem::take(&mut self.pending_start).clamp(0.0, info.duration.max(0.001));
         self.in_s = 0.0;
         self.out_s = info.duration.max(0.001);
         self.preview_tex = None;
         self.plan = None;
         self.audio_plan = None;
         self.audio_track_selection = if info.audio_streams.len() > 1 {
-            Some(crate::gallery::default_track_selection(
-                &info.audio_streams,
-            ))
+            Some(crate::gallery::default_track_selection(&info.audio_streams))
         } else {
             None
         };
@@ -889,7 +890,6 @@ impl CutGutApp {
             self.view_start = 0.0;
         }
     }
-
 }
 
 impl eframe::App for CutGutApp {
@@ -1034,12 +1034,15 @@ impl eframe::App for CutGutApp {
             self.settings.recorder.enabled,
             self.settings.recorder.hotkey.clone(),
         );
-        let remapped = self.keyboard.show(ctx, self.lang, &mut self.settings, &mut self.recorder);
+        let remapped = self
+            .keyboard
+            .show(ctx, self.lang, &mut self.settings, &mut self.recorder);
         if remapped {
             self.queue_settings_save();
         }
         if self.settings.recorder.hotkey != clips_before.1 {
-            self.recorder.set_hotkey(&self.settings.recorder.hotkey.clone());
+            self.recorder
+                .set_hotkey(&self.settings.recorder.hotkey.clone());
         }
         if self.settings.recorder.enabled != clips_before.0 {
             let enabled = self.settings.recorder.enabled;
@@ -1126,4 +1129,3 @@ impl Drop for CutGutApp {
         }
     }
 }
-

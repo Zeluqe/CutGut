@@ -257,12 +257,7 @@ impl CutGutApp {
         // instead of being stamped with the day it was cut.
         let date = self.gallery.recording_day(Path::new(&video.path));
         let export_dir = self.export_dir_for(std::path::Path::new(&video.path));
-        let output = media::generate_output_filepath_dated(
-            &export_dir,
-            &base,
-            &extension,
-            &date,
-        );
+        let output = media::generate_output_filepath_dated(&export_dir, &base, &extension, &date);
 
         let path = video.path.clone();
         let game = self.gallery.source_game(Path::new(&path));
