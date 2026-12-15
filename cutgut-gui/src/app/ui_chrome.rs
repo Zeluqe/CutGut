@@ -349,39 +349,12 @@ impl CutGutApp {
                         }
                     });
 
-                // Export, quality and audio tracks sit below the player, so
-                // the editor needs a short scroll to reach them. Wide enough
-                // windows put all three cards side by side (the audio card
-                // is a peer of the other two, not a footnote in Quality);
-                // narrower ones keep the two original columns and give the
-                // audio card the full row below, so nothing is squeezed.
+                // Export (carrying its quality summary) and audio tracks
+                // sit below the player as the two peer cards of the
+                // bottom row, so the editor needs a short scroll to
+                // reach them; narrower windows stack them full-width.
                 ui.add_space(gap);
-                if width >= 1080.0 {
-                    let column = ((width - 2.0 * gap) / 3.0).max(300.0);
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(column, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                self.export_card(ui);
-                            },
-                        );
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(column, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                self.quality_card(ui);
-                            },
-                        );
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(column, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                self.audio_tracks_card(ui);
-                            },
-                        );
-                    });
-                } else {
+                if width >= 860.0 {
                     let column = ((width - gap) / 2.0).max(300.0);
                     ui.horizontal_top(|ui| {
                         ui.allocate_ui_with_layout(
@@ -395,10 +368,18 @@ impl CutGutApp {
                             Vec2::new(column, 0.0),
                             Layout::top_down(Align::Min),
                             |ui| {
-                                self.quality_card(ui);
+                                self.audio_tracks_card(ui);
                             },
                         );
                     });
+                } else {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            self.export_card(ui);
+                        },
+                    );
                     ui.add_space(gap);
                     ui.allocate_ui_with_layout(
                         Vec2::new(width, 0.0),
@@ -1309,7 +1290,9 @@ impl CutGutApp {
                     ui.end_row();
                 });
 
-            ui.add_space(5.0);
+            ui.add_space(6.0);
+            self.quality_summary(ui);
+            ui.add_space(6.0);
             ui.vertical(|ui| {
                 let enabled = self.video.is_some()
                     && self.encoding.is_none()
@@ -1377,8 +1360,6 @@ impl CutGutApp {
                 if cancel {
                     state.cancel.cancel();
                 }
-            } else {
-                ui.label(RichText::new(&self.status).size(10.5).color(palette.muted));
             }
 
             if changed {
@@ -1414,19 +1395,13 @@ impl CutGutApp {
         ui.vertical(|ui| {
             field_label(ui, t(self.lang, "profile"));
             let current = labels[self.settings.export.profile.min(labels.len() - 1)];
-            egui::ComboBox::from_id_salt("profile_combo")
-                .selected_text(current)
-                .width(width)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    widgets::animate_menu(ui);
-                    for (index, label) in labels.iter().enumerate() {
-                        changed |=
-                            select_value(ui, &mut self.settings.export.profile, index, label);
-                    }
-                })
-                .response
-                .on_hover_text(current);
+            widgets::combo(ui, "profile_combo", current, width, 30.0, |ui| {
+                for (index, label) in labels.iter().enumerate() {
+                    changed |=
+                        select_value(ui, &mut self.settings.export.profile, index, label);
+                }
+            })
+            .on_hover_text(current);
         });
         if changed {
             match self.settings.export.profile {
@@ -1466,18 +1441,19 @@ impl CutGutApp {
         let mut changed = false;
         ui.vertical(|ui| {
             field_label(ui, t(self.lang, "framing"));
-            egui::ComboBox::from_id_salt("crop_combo")
-                .selected_text(options[self.settings.export.crop])
-                .width(width)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    widgets::animate_menu(ui);
+            widgets::combo(
+                ui,
+                "crop_combo",
+                options[self.settings.export.crop],
+                width,
+                30.0,
+                |ui| {
                     for (index, label) in options.iter().enumerate() {
                         changed |= select_value(ui, &mut self.settings.export.crop, index, label);
                     }
-                })
-                .response
-                .on_hover_text(options[self.settings.export.crop]);
+                },
+            )
+            .on_hover_text(options[self.settings.export.crop]);
         });
         changed
     }
@@ -1497,18 +1473,13 @@ impl CutGutApp {
         let mut changed = false;
         ui.vertical(|ui| {
             field_label(ui, t(self.lang, "limit"));
-            egui::ComboBox::from_id_salt("limit_combo")
-                .selected_text(&labels[self.settings.export.limit.min(labels.len() - 1)])
-                .width(width)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    widgets::animate_menu(ui);
-                    for (index, label) in labels.iter().enumerate() {
-                        changed |= select_value(ui, &mut self.settings.export.limit, index, label);
-                    }
-                })
-                .response
-                .on_hover_text(&labels[self.settings.export.limit.min(labels.len() - 1)]);
+            let current = &labels[self.settings.export.limit.min(labels.len() - 1)];
+            widgets::combo(ui, "limit_combo", current, width, 30.0, |ui| {
+                for (index, label) in labels.iter().enumerate() {
+                    changed |= select_value(ui, &mut self.settings.export.limit, index, label);
+                }
+            })
+            .on_hover_text(current.clone());
             if self.settings.export.limit == 4 {
                 if ui
                     .add(
@@ -1537,18 +1508,12 @@ impl CutGutApp {
                 VideoCodec::Av1 => 2,
             };
             let mut value = selected;
-            egui::ComboBox::from_id_salt("codec_combo")
-                .selected_text(options[selected])
-                .width(width)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    widgets::animate_menu(ui);
-                    for (index, label) in options.iter().enumerate() {
-                        select_value(ui, &mut value, index, label);
-                    }
-                })
-                .response
-                .on_hover_text(options[selected]);
+            widgets::combo(ui, "codec_combo", options[selected], width, 30.0, |ui| {
+                for (index, label) in options.iter().enumerate() {
+                    select_value(ui, &mut value, index, label);
+                }
+            })
+            .on_hover_text(options[selected]);
             if value != selected {
                 self.settings.export.codec = match value {
                     1 => VideoCodec::Hevc,
@@ -1571,18 +1536,19 @@ impl CutGutApp {
         let mut changed = false;
         ui.vertical(|ui| {
             field_label(ui, t(self.lang, "engine"));
-            egui::ComboBox::from_id_salt("engine_combo")
-                .selected_text(options[self.settings.export.engine])
-                .width(width)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    widgets::animate_menu(ui);
+            widgets::combo(
+                ui,
+                "engine_combo",
+                options[self.settings.export.engine],
+                width,
+                30.0,
+                |ui| {
                     for (index, label) in options.iter().enumerate() {
                         changed |= select_value(ui, &mut self.settings.export.engine, index, label);
                     }
-                })
-                .response
-                .on_hover_text(options[self.settings.export.engine]);
+                },
+            )
+            .on_hover_text(options[self.settings.export.engine]);
         });
         changed
     }
@@ -1598,18 +1564,19 @@ impl CutGutApp {
         let mut changed = false;
         ui.vertical(|ui| {
             field_label(ui, t(self.lang, "format"));
-            egui::ComboBox::from_id_salt("format_combo")
-                .selected_text(labels[self.settings.export.format])
-                .width(width)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    widgets::animate_menu(ui);
+            widgets::combo(
+                ui,
+                "format_combo",
+                labels[self.settings.export.format],
+                width,
+                30.0,
+                |ui| {
                     for (index, label) in labels.iter().enumerate() {
                         changed |= select_value(ui, &mut self.settings.export.format, index, label);
                     }
-                })
-                .response
-                .on_hover_text(labels[self.settings.export.format]);
+                },
+            )
+            .on_hover_text(labels[self.settings.export.format]);
         });
         changed
     }
@@ -1735,10 +1702,15 @@ impl CutGutApp {
 
                 if !multi {
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 7.0;
                         let (icon_rect, _) =
-                            ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                        self.gallery
-                            .paint_track_icon(ui.painter(), &streams[0], icon_rect);
+                            ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                        self.gallery.paint_track_icon_styled(
+                            ui.painter(),
+                            &streams[0],
+                            icon_rect,
+                            palette.text,
+                        );
                         ui.label(
                             RichText::new(audio_track_label(&streams[0]))
                                 .size(12.0)
@@ -1764,19 +1736,33 @@ impl CutGutApp {
                     }
                     for (index, stream) in streams.iter().enumerate() {
                         let mut checked = self.audio_track_selection.as_ref().unwrap()[index];
+                        let label_text = audio_track_label(stream);
+                        let dominant = self.gallery.track_dominant_color(stream);
                         ui.horizontal(|ui| {
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                            self.gallery.paint_track_icon(ui.painter(), stream, icon_rect);
-                            if widgets::borderless_check(
-                                ui,
-                                &mut checked,
-                                &audio_track_label(stream),
-                            ) {
+                            ui.spacing_mut().item_spacing.x = 7.0;
+                            // Same language as the gallery mixer popover:
+                            // the coloured square, the app icon, the name;
+                            // icon and name fade while the track is off.
+                            if widgets::colored_check(ui, &mut checked, dominant, &label_text) {
                                 self.audio_track_selection.as_mut().unwrap()[index] = checked;
                                 changed = true;
                                 selection_changed = true;
                             }
+                            ui.set_opacity(if checked { 1.0 } else { 0.45 });
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                            self.gallery.paint_track_icon_styled(
+                                ui.painter(),
+                                stream,
+                                icon_rect,
+                                palette.text,
+                            );
+                            ui.label(
+                                RichText::new(label_text)
+                                    .size(13.0)
+                                    .color(palette.text),
+                            );
+                            ui.set_opacity(1.0);
                         });
                     }
                     if crate::gallery::selection_doubles_system(
@@ -1809,24 +1795,24 @@ impl CutGutApp {
                             );
                         } else {
                             field_label(ui, t(lang, "audio_mode"));
-                            let mode = self.audio_track_mode;
-                            let mix = widgets::choice(
+                            let selected = match self.audio_track_mode {
+                                AudioTrackMode::Mix => 0,
+                                AudioTrackMode::Separate => 1,
+                            };
+                            if let Some(index) = widgets::segmented(
                                 ui,
-                                t(lang, "audio_mix_one"),
-                                mode == AudioTrackMode::Mix,
-                            );
-                            if mix.clicked() && mode != AudioTrackMode::Mix {
-                                self.audio_track_mode = AudioTrackMode::Mix;
-                                changed = true;
-                            }
-                            let separate = widgets::choice(
-                                ui,
-                                t(lang, "audio_keep_separate"),
-                                mode == AudioTrackMode::Separate,
-                            );
-                            if separate.clicked() && mode != AudioTrackMode::Separate {
-                                self.audio_track_mode = AudioTrackMode::Separate;
-                                changed = true;
+                                &[t(lang, "audio_mix_one"), t(lang, "audio_keep_separate")],
+                                selected,
+                            ) {
+                                let mode = if index == 0 {
+                                    AudioTrackMode::Mix
+                                } else {
+                                    AudioTrackMode::Separate
+                                };
+                                if mode != self.audio_track_mode {
+                                    self.audio_track_mode = mode;
+                                    changed = true;
+                                }
                             }
                             let hint = match self.audio_track_mode {
                                 AudioTrackMode::Mix => "audio_mix_hint",
@@ -1882,151 +1868,92 @@ impl CutGutApp {
             });
     }
 
-    fn quality_card(&mut self, ui: &mut egui::Ui) {
+    /// Compact quality line inside the Export card, directly above
+    /// the Export button: resolution, fps, codec bitrate and bppf,
+    /// the plan's verdict beside it, and at most one hint line under
+    /// it (fallback reason first, then HDR, codec hint, tip, cap).
+    fn quality_summary(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
-        theme::surface(ui)
-            .corner_radius(0)
-            .stroke(egui::Stroke::NONE)
-            .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            if self.video.is_none()
-                || self.is_audio_export()
-                || self.plan_error.is_some()
-                || self.plan.is_none()
-            {
-                ui.horizontal(|ui| {
-                    widgets::heading(ui, Icon::Star, t(self.lang, "quality"));
-                    if self.plan_rx.is_some() {
-                        ui.spinner();
-                    }
-                });
-            }
-
-            if self.video.is_none() {
-                ui.label(RichText::new(t(self.lang, "select_video")).color(palette.muted));
-                return;
-            }
-
-            if self.is_audio_export() {
-                if let Some(audio) = &self.audio_plan {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} · {} kb/s · {:.1} s",
-                            audio.format.to_uppercase(),
-                            audio.audio_kbps,
-                            audio.duration_s
-                        ))
-                        .size(12.0)
-                        .color(palette.text),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(if self.lang == Lang::Pl {
-                            "Opus = najmniejszy plik. M4A = najlepsza zgodność."
-                        } else {
-                            "Opus = smallest file. M4A = best compatibility."
-                        })
-                        .size(11.0)
-                        .color(palette.muted),
-                    );
-                } else {
-                    ui.label(
-                        RichText::new(t(self.lang, "analyzing"))
-                            .size(11.0)
-                            .color(palette.muted),
-                    );
-                }
-                return;
-            }
-
-            if let Some(error) = &self.plan_error {
-                ui.label(RichText::new(error).size(11.5).color(palette.danger));
-                return;
-            }
-
-            let Some(plan) = &self.plan else {
+        if self.video.is_none() {
+            ui.label(
+                RichText::new(t(self.lang, "select_video"))
+                    .size(11.0)
+                    .color(palette.muted),
+            );
+            return;
+        }
+        if self.is_audio_export() {
+            if let Some(audio) = &self.audio_plan {
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {} kb/s · {:.1} s",
+                        audio.format.to_uppercase(),
+                        audio.audio_kbps,
+                        audio.duration_s
+                    ))
+                    .size(11.0)
+                    .color(palette.muted),
+                );
+            } else {
                 ui.label(
                     RichText::new(t(self.lang, "analyzing"))
                         .size(11.0)
                         .color(palette.muted),
                 );
-                return;
-            };
-
-            let raw = parse_hex_color(&plan.quality.color);
-            let color = if palette.dark {
-                raw
-            } else {
-                icons::lerp_color(raw, palette.text, 0.63)
-            };
-            ui.horizontal_wrapped(|ui| {
-                widgets::heading(ui, Icon::Star, t(self.lang, "quality"));
-                ui.label(
-                    RichText::new(&plan.quality.label)
-                        .size(12.0)
-                        .strong()
-                        .color(color),
-                );
-                if self.plan_rx.is_some() {
-                    ui.spinner();
-                }
-            });
-            let audio = if plan.has_audio {
-                format!("AAC {} kb/s", plan.audio_kbps)
-            } else {
-                t(self.lang, "no_audio").to_owned()
-            };
-            let codec = if plan.is_remux {
-                "Remux"
-            } else {
-                plan.codec.upper()
-            };
-            let density = if plan.is_remux {
-                String::new()
-            } else {
-                format!(" · {:.4} bppf", plan.quality.bppf)
-            };
-            let metrics = [
-                format!(
-                    "{}×{} · {:.0} FPS",
-                    plan.out_width, plan.out_height, plan.out_fps
-                ),
-                format!("{codec} · {} kb/s", plan.video_kbps),
-                format!("{} MB · {audio}", self.target_mb()),
-                format!("{}{density}", plan.encoder_name),
-            ];
-            egui::Grid::new("quality_metrics")
-                .num_columns(2)
-                .min_col_width((ui.available_width() - 8.0) * 0.46)
-                .spacing([5.0, 3.0])
-                .show(ui, |ui| {
-                    for pair in metrics.chunks_exact(2) {
-                        for value in pair {
-                            ui.label(RichText::new(value).size(11.5).color(palette.text));
-                        }
-                        ui.end_row();
-                    }
-                });
-            if plan.is_remux {
-                ui.label(
-                    RichText::new(&plan.quality.description)
-                        .size(11.0)
-                        .color(palette.muted),
-                );
             }
+            return;
+        }
+        if let Some(error) = &self.plan_error {
+            ui.label(RichText::new(error).size(11.0).color(palette.danger));
+            return;
+        }
+        let Some(plan) = &self.plan else {
+            ui.label(
+                RichText::new(t(self.lang, "analyzing"))
+                    .size(11.0)
+                    .color(palette.muted),
+            );
+            return;
+        };
+        let raw = parse_hex_color(&plan.quality.color);
+        let verdict_color = if palette.dark {
+            raw
+        } else {
+            icons::lerp_color(raw, palette.text, 0.63)
+        };
+        let summary = if plan.is_remux {
+            format!(
+                "{}×{} · {:.0} FPS · Remux",
+                plan.out_width, plan.out_height, plan.out_fps
+            )
+        } else {
+            format!(
+                "{}×{} · {:.0} FPS · {} {} kb/s · {:.4} bppf",
+                plan.out_width,
+                plan.out_height,
+                plan.out_fps,
+                plan.codec.upper(),
+                plan.video_kbps,
+                plan.quality.bppf
+            )
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(summary).size(11.5).color(palette.text));
+            ui.label(
+                RichText::new(&plan.quality.label)
+                    .size(11.5)
+                    .strong()
+                    .color(verdict_color),
+            );
+            if self.plan_rx.is_some() {
+                ui.spinner();
+            }
+        });
+        // One hint line at most, most important first.
+        let hint: Option<(String, Color32)> =
             if let Some(reason) = plan.fallback_reason.as_ref().filter(|_| plan.is_fallback) {
-                ui.label(RichText::new(reason).size(11.0).color(palette.accent));
-            }
-            // HDR either gets mapped to SDR (good) or cannot be (worth knowing
-            // before the export, not after).
-            if plan.bitrate_capped && !plan.is_remux {
-                ui.label(
-                    RichText::new(t(self.lang, "limit_capped"))
-                        .size(10.5)
-                        .color(palette.muted),
-                );
-            }
-            if plan.hdr_tonemapped || plan.hdr_untouched {
+                Some((reason.clone(), palette.accent))
+            } else if plan.hdr_tonemapped || plan.hdr_untouched {
                 let key = if plan.hdr_tonemapped {
                     "hdr_tonemapped"
                 } else {
@@ -2037,24 +1964,27 @@ impl CutGutApp {
                 } else {
                     palette.accent
                 };
-                ui.label(RichText::new(t(self.lang, key)).size(10.5).color(color));
-            }
-
-            if let Some(key) = codec_hint(plan.codec, plan.quality.bppf, plan.is_remux) {
-                ui.label(
-                    RichText::new(t(self.lang, key))
-                        .size(10.5)
-                        .color(palette.accent.gamma_multiply(0.9)),
-                );
-            }
-            if !plan.is_remux && !plan.quality.tip.is_empty() {
-                ui.label(
-                    RichText::new(&plan.quality.tip)
-                        .size(10.5)
-                        .color(palette.accent.gamma_multiply(0.9)),
-                );
-            }
-        });
+                Some((t(self.lang, key).to_owned(), color))
+            } else if let Some(key) = codec_hint(plan.codec, plan.quality.bppf, plan.is_remux) {
+                Some((
+                    t(self.lang, key).to_owned(),
+                    palette.accent.gamma_multiply(0.9),
+                ))
+            } else if !plan.is_remux && !plan.quality.tip.is_empty() {
+                Some((
+                    plan.quality.tip.clone(),
+                    palette.accent.gamma_multiply(0.9),
+                ))
+            } else if plan.bitrate_capped && !plan.is_remux {
+                Some((t(self.lang, "limit_capped").to_owned(), palette.muted))
+            } else if plan.is_remux && !plan.quality.description.is_empty() {
+                Some((plan.quality.description.clone(), palette.muted))
+            } else {
+                None
+            };
+        if let Some((text, color)) = hint {
+            ui.add(egui::Label::new(RichText::new(text).size(10.5).color(color)).truncate());
+        }
     }
 
     pub(super) fn error_window(&mut self, ctx: &egui::Context) {
@@ -2117,7 +2047,7 @@ impl CutGutApp {
 {report}"
                 ),
             );
-            self.show_toast(t(lang, "report_copied"));
+            self.show_toast_kind(ToastKind::Success, t(lang, "report_copied"));
         }
         if open_logs {
             let _ = std::process::Command::new("explorer")
@@ -2170,57 +2100,76 @@ impl CutGutApp {
     }
 
     pub(super) fn toast_window(&mut self, ctx: &egui::Context) {
-        let Some((message, created)) = &self.toast else {
+        let Some((message, created, kind)) = &self.toast else {
             return;
         };
         if created.elapsed() > Duration::from_secs(4) {
             self.toast = None;
             return;
         }
-        let text = message.clone();
-        // Centred at the top, just under the app bar: the middle of the
-        // window's top edge is empty in both the gallery (between the
-        // path and the search box) and the editor (over the preview),
-        // unlike the top-right corner, which sat on the toolbar buttons.
+        let kind = *kind;
+        // Long paths give up their middle directories, not the ends.
+        let text = widgets::elide_middle(message, 58);
+        // Bottom-right, floating just above the bottom bar: the top of
+        // the window carries the navigation and toolbars in both views,
+        // while the corner above the transport bar stays free.
         egui::Area::new(egui::Id::new("toast"))
-            .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 52.0))
+            .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-16.0, -62.0))
             .order(egui::Order::Tooltip)
             .show(ctx, |ui| {
                 let palette = Palette::get(ui);
-                // Fully opaque: a glass wash let whatever sat underneath
-                // show through the text.
-                let fill =
-                    Color32::from_rgb(palette.well.r(), palette.well.g(), palette.well.b());
+                // Dark translucent card with no outline: the shadow and
+                // the coloured status disc carry the separation.
+                let fill = Color32::from_rgb(26, 26, 31).gamma_multiply(0.94);
                 egui::Frame::new()
                     .fill(fill)
-                    .stroke(Stroke::new(1.0_f32, palette.line))
-                    .corner_radius(8)
-                    .inner_margin(egui::Margin::symmetric(14, 10))
+                    .stroke(Stroke::NONE)
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(14, 11))
                     .shadow(egui::epaint::Shadow {
-                        offset: [0, 6],
-                        blur: 18,
+                        offset: [0, 8],
+                        blur: 22,
                         spread: 1,
-                        color: Color32::from_black_alpha(110),
+                        color: Color32::from_black_alpha(140),
                     })
                     .show(ui, |ui| {
-                        ui.set_max_width(420.0);
+                        ui.set_max_width(360.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = Vec2::new(10.0, 4.0);
-                            // Info badge: an accent disc with an `i`, so the
-                            // toast reads as a notification at a glance.
+                            // Status disc: red for an error, green for a
+                            // success, blue for plain information.
+                            let (disc_color, glyph) = match kind {
+                                ToastKind::Error => (palette.danger, "!"),
+                                ToastKind::Success => (palette.good, ""),
+                                ToastKind::Info => (palette.accent, "i"),
+                            };
                             let (badge, _) =
-                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                                ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
                             let painter = ui.painter();
-                            painter.circle_filled(badge.center(), 10.0, palette.accent);
-                            painter.text(
-                                badge.center(),
-                                Align2::CENTER_CENTER,
-                                "i",
-                                FontId::proportional(13.0),
-                                Color32::WHITE,
-                            );
+                            painter.circle_filled(badge.center(), 11.0, disc_color);
+                            if kind == ToastKind::Success {
+                                let c = badge.center();
+                                painter.add(egui::Shape::line(
+                                    vec![
+                                        egui::pos2(c.x - 4.5, c.y + 0.5),
+                                        egui::pos2(c.x - 1.5, c.y + 3.2),
+                                        egui::pos2(c.x + 4.5, c.y - 3.2),
+                                    ],
+                                    Stroke::new(2.0_f32, Color32::WHITE),
+                                ));
+                            } else {
+                                painter.text(
+                                    badge.center(),
+                                    Align2::CENTER_CENTER,
+                                    glyph,
+                                    FontId::proportional(13.0),
+                                    Color32::WHITE,
+                                );
+                            }
                             ui.label(
-                                RichText::new(text).size(13.0).color(palette.text),
+                                RichText::new(text)
+                                    .size(13.0)
+                                    .color(Color32::from_rgb(238, 238, 242)),
                             );
                         });
                     });

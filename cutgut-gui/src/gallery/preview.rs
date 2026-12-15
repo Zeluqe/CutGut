@@ -129,8 +129,10 @@ impl Gallery {
         /// Width of the black bar the picture keeps free on each side for the
         /// previous/next arrows, so they never cover the video itself.
         const ARROW_RESERVE: f32 = 50.0;
-        // The control panel: scrubber, transport and actions in one card.
-        const CONTROL_PANEL: f32 = 92.0;
+        // The control panel below the picture (scrubber, transport and
+        // actions) is measured each frame into `preview_reserve_below`,
+        // so the picture shrinks to fit it instead of pushing the panel
+        // off the dialog's bottom.
         const DIALOG_MARGIN: f32 = 5.0;
         let view = view.shrink(outer_gap);
         let dialog_margin = if fullscreen { 0.0 } else { DIALOG_MARGIN };
@@ -182,7 +184,7 @@ impl Gallery {
                         // transport and actions float on top of it instead.
                         inner_height
                     } else {
-                        (inner_height - HEADER_ROW - CONTROL_PANEL - 12.0).max(150.0)
+                        (inner_height - HEADER_ROW - self.preview_reserve_below).max(150.0)
                     };
                     let palette = Palette::get(ui);
                     if !fullscreen {
@@ -437,7 +439,10 @@ impl Gallery {
                     if fullscreen {
                         self.fullscreen_controls(ui, ctx, lang, preview_rect, is_image);
                     } else {
-                        self.control_panel(ui, lang, &key, is_image, is_audio, width);
+                        let controls_h = self.control_panel(ui, lang, &key, is_image, is_audio, width);
+                        // Card + trailing gap + slack, fed back into
+                        // next frame's picture height above.
+                        self.preview_reserve_below = controls_h + 8.0 + 12.0;
                         ui.add_space(8.0);
                     }
                 });
@@ -446,12 +451,45 @@ impl Gallery {
                 let pointer = ctx
                     .input(|input| input.pointer.interact_pos())
                     .unwrap_or(egui::Pos2::new(-1.0, -1.0));
-                if backdrop.clicked() && !panel.response.rect.contains(pointer) {
+                if backdrop.clicked()
+                    && !panel.response.rect.contains(pointer)
+                    && !self
+                        .tracks_popover_rect
+                        .is_some_and(|rect| rect.contains(pointer))
+                {
                     close = true;
                 }
             });
+        // The audio-tracks popover floats above the transport bar. It is
+        // drawn after the preview panel (same Foreground layer), and a
+        // press outside both it and its button closes only the popover —
+        // the click still lands on whatever is underneath.
+        if self.tracks_popover_open {
+            let pressed_at = ctx.input(|input| {
+                input
+                    .pointer
+                    .primary_pressed()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
+            });
+            let inside = |rect: Option<Rect>| {
+                pressed_at.is_some_and(|pos| rect.is_some_and(|rect| rect.contains(pos)))
+            };
+            if pressed_at.is_some()
+                && !inside(self.tracks_popover_rect)
+                && !inside(self.tracks_button_rect)
+            {
+                self.tracks_popover_open = false;
+            }
+        }
+        if self.tracks_popover_open {
+            self.tracks_popover(ctx, lang, view);
+        }
         let escape = ctx.input(|input| input.key_pressed(egui::Key::Escape));
-        if escape && fullscreen && self.rename.is_none() && self.delete.is_none() {
+        if escape && self.tracks_popover_open && self.rename.is_none() && self.delete.is_none() {
+            // First Escape closes the popover, the next one the preview.
+            self.tracks_popover_open = false;
+        } else if escape && fullscreen && self.rename.is_none() && self.delete.is_none() {
             // First Escape gives the window frame back, the second closes the clip.
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             self.preview_fullscreen = false;
@@ -782,11 +820,11 @@ impl Gallery {
         is_image: bool,
         is_audio: bool,
         width: f32,
-    ) {
+    ) -> f32 {
         let palette = Palette::get(ui);
         // Narrow panels drop the action labels so both halves fit on one row.
         let compact = width < 760.0;
-        egui::Frame::new()
+        let frame = egui::Frame::new()
             .fill(palette.well)
             .corner_radius(6)
             .inner_margin(egui::Margin::symmetric(10, 8))
@@ -836,27 +874,23 @@ impl Gallery {
                         }
                     });
                 });
-                if !is_image {
-                    self.preview_tracks_ui(ui, lang);
-                }
             });
+        frame.response.rect.height()
     }
 
-    /// Per-track controls for multi-track clips (game / Discord / mic):
-    /// each checked track plays in the preview mix at its slider gain,
-    /// and "Merge tracks" bakes that exact balance into one audio track
-    /// in a sibling clip (video copied, size drops by the removed
-    /// tracks plus the re-encoded single track).
-    fn preview_tracks_ui(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        let Some(streams) = self
+    /// Lazily (re)initialise the preview track selection and gains for
+    /// the opened clip: every track checked at the recorded level (the
+    /// system-output track dropped when app tracks are present, see
+    /// `default_track_selection`). Returns the track count for
+    /// multi-track clips; `None` until the probe lands or when the clip
+    /// has a single audio track.
+    fn ensure_preview_tracks(&mut self) -> Option<usize> {
+        let streams = self
             .selected_info
             .as_ref()
-            .map(|info| info.audio_streams.clone())
-        else {
-            return;
-        };
+            .map(|info| info.audio_streams.clone())?;
         if streams.len() < 2 {
-            return;
+            return None;
         }
         if self
             .preview_tracks
@@ -874,7 +908,131 @@ impl Gallery {
         {
             self.preview_track_gains = Some(vec![100.0; streams.len()]);
         }
+        Some(streams.len())
+    }
+
+    /// Pill button in the transport bar, right after the volume, that
+    /// opens the audio-tracks popover. Only multi-track clips get one;
+    /// the label counts the checked (active) tracks, e.g. "2/3 tracks".
+    /// Its live rect is remembered every frame so the popover can anchor
+    /// above it in the same frame.
+    fn tracks_button(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let Some(count) = self.ensure_preview_tracks() else {
+            self.tracks_button_rect = None;
+            return;
+        };
+        let on = self
+            .preview_tracks
+            .as_ref()
+            .map(|selection| selection.iter().filter(|checked| **checked).count())
+            .unwrap_or(count);
         let palette = Palette::get(ui);
+        let label = t(lang, "preview_tracks_count")
+            .replace("{on}", &on.to_string())
+            .replace("{total}", &count.to_string());
+        let galley = ui.painter().layout_no_wrap(
+            label.clone(),
+            FontId::proportional(12.0),
+            palette.text,
+        );
+        let (icon_w, gap, pad_x, height) = (16.0, 6.0, 10.0, 28.0);
+        let width = pad_x * 2.0 + icon_w + gap + galley.size().x;
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+        self.tracks_button_rect = Some(rect);
+        if response.clicked() {
+            self.tracks_popover_open = !self.tracks_popover_open;
+        }
+        let open = self.tracks_popover_open;
+        let hover = ui
+            .ctx()
+            .animate_bool(response.id.with("tracks_hover"), response.hovered());
+        let alpha_of = |color: Color32, alpha: f32| {
+            Color32::from_rgba_unmultiplied(
+                color.r(),
+                color.g(),
+                color.b(),
+                (alpha * 255.0) as u8,
+            )
+        };
+        let base = if open {
+            palette.accent_tint
+        } else {
+            alpha_of(palette.panel, 0.86)
+        };
+        let painter = ui.painter();
+        painter.rect_filled(
+            rect,
+            CornerRadius::same(14),
+            icons::lerp_color(base, palette.text, hover * 0.08),
+        );
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(14),
+            Stroke::new(
+                1.0_f32,
+                if open {
+                    palette.control_accent
+                } else {
+                    alpha_of(palette.line, 0.55)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        let icon_rect = Rect::from_min_size(
+            egui::pos2(rect.min.x + pad_x, rect.center().y - icon_w * 0.5),
+            Vec2::splat(icon_w),
+        );
+        let icon_color = if open {
+            icons::lerp_color(palette.control_accent, Color32::WHITE, 0.45)
+        } else {
+            palette.text
+        };
+        icons::paint(painter, Icon::Audio, icon_rect, icon_color, 1.5);
+        painter.galley(
+            egui::pos2(
+                rect.min.x + pad_x + icon_w + gap,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            palette.text,
+        );
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::WidgetType::Button,
+                response.enabled(),
+                open,
+                label.clone(),
+            )
+        });
+        response
+            .on_hover_text(t(lang, "preview_tracks_hint"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+
+    /// Floating popover with the opened clip's audio tracks, anchored
+    /// above the transport's tracks pill: its right edge aligns with
+    /// the pill's right edge (clamped inside the preview view). One
+    /// vertical row per track — checkbox in the track's dominant
+    /// colour, source icon, name, gain slider — with the title and the
+    /// Merge tracks button in the header.
+    fn tracks_popover(&mut self, ctx: &egui::Context, lang: Lang, view: Rect) {
+        // No anchor yet (the probe is still running, or the fullscreen
+        // transport bar is faded out): stay open and draw next frame.
+        let Some(anchor) = self.tracks_button_rect else {
+            return;
+        };
+        let Some(streams) = self
+            .selected_info
+            .as_ref()
+            .map(|info| info.audio_streams.clone())
+        else {
+            return;
+        };
+        if streams.len() < 2 || self.ensure_preview_tracks().is_none() {
+            self.tracks_popover_open = false;
+            return;
+        }
         let merge_tracks = self.preview_merge_tracks();
         let audible = merge_tracks
             .iter()
@@ -905,114 +1063,299 @@ impl Gallery {
             .preview_track_gains
             .as_ref()
             .is_some_and(|gains| gains.iter().any(|gain| (gain - 100.0).abs() > 0.01));
+        let warning = selection_doubles_system(&streams, self.preview_tracks.as_ref().unwrap());
+        // The popover is positioned before its first layout. After the
+        // first frame the measured rect from the previous frame gives
+        // the exact height; before that, estimate from the rows.
+        const POP_W: f32 = 440.0;
+        let outer_w = POP_W + 24.0;
+        let est_h = if let Some(rect) = self.tracks_popover_rect {
+            rect.height()
+        } else {
+            let mut h = 20.0 + 30.0 + 6.0 + streams.len() as f32 * 26.0
+                + (streams.len() - 1) as f32 * 6.0;
+            if estimate.is_some() {
+                h += 22.0;
+            }
+            if warning {
+                h += 52.0;
+            }
+            h
+        };
+        let mut x = anchor.right() - outer_w;
+        x = x.clamp(
+            view.min.x + 8.0,
+            (view.max.x - outer_w - 8.0).max(view.min.x + 8.0),
+        );
+        let y = (anchor.top() - est_h - 8.0).max(view.min.y + 8.0);
         let mut merge_clicked = false;
         let mut reset_clicked = false;
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-            icons::paint(ui.painter(), Icon::Audio, rect, palette.control_accent, 1.6);
-            ui.label(
-                RichText::new(t(lang, "preview_audio_tracks"))
-                    .size(12.0)
-                    .strong()
-                    .color(palette.text),
-            );
-            ui.label(
-                RichText::new(t(lang, "preview_tracks_hint"))
-                    .size(11.0)
-                    .color(palette.muted),
-            );
-            let compact = ui.available_width() < 760.0;
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let merge_label = if self.audio_merging {
-                    t(lang, "preview_merging")
-                } else {
-                    t(lang, "preview_merge_tracks")
-                };
-                // Same action buttons as Rename / Open folder / Delete
-                // above: icon + label, square when the panel is narrow.
-                ui.add_enabled_ui(!self.audio_merging && audible > 0, |ui| {
-                    if action_button(ui, Icon::Merge, &merge_label, BtnKind::Secondary, compact) {
-                        merge_clicked = true;
-                    }
-                });
-                if gains_reset_needed
-                    && action_button(
-                        ui,
-                        Icon::Refresh,
-                        &t(lang, "preview_reset_levels"),
-                        BtnKind::Secondary,
-                        compact,
-                    )
-                {
-                    reset_clicked = true;
-                }
-            });
-        });
         let mut changed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            for (index, stream) in streams.iter().enumerate() {
-                let label = if stream.title.trim().is_empty() {
-                    format!("{} · {}ch", stream.codec.to_uppercase(), stream.channels)
-                } else {
-                    stream.title.clone()
+        let response = egui::Area::new(egui::Id::new("preview_tracks_popover"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(x, y))
+            .show(ctx, |ui| {
+                let palette = Palette::get(ui);
+                let alpha_of = |color: Color32, alpha: f32| {
+                    Color32::from_rgba_unmultiplied(
+                        color.r(),
+                        color.g(),
+                        color.b(),
+                        (alpha * 255.0) as u8,
+                    )
                 };
-                let mut checked = self.preview_tracks.as_ref().unwrap()[index];
-                let mut gain = self.preview_track_gains.as_ref().unwrap()[index];
-                let mut toggled = false;
-                let mut released = false;
-                // The chip wears the app's dominant colour; a checked
-                // track gets the stronger tint, an unchecked one the
-                // quieter shade of the same hue.
-                let dominant = self.track_dominant_color(stream);
-                egui::Frame::new()
-                    .fill(icons::lerp_color(
-                        palette.panel,
-                        dominant,
-                        if checked { 0.50 } else { 0.26 },
-                    ))
-                    .corner_radius(6)
-                    .inner_margin(egui::Margin::symmetric(10, 7))
+                let _frame = egui::Frame::new()
+                    .fill(alpha_of(palette.panel, 0.92))
+                    .stroke(Stroke::NONE)
+                    .corner_radius(8)
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 4],
+                        blur: 14,
+                        spread: 2,
+                        color: Color32::from_black_alpha(110),
+                    })
+                    .inner_margin(egui::Margin {
+                        left: 12,
+                        right: 12,
+                        top: 10,
+                        bottom: 16,
+                    })
                     .show(ui, |ui| {
+                        ui.set_width(POP_W);
                         ui.horizontal(|ui| {
-                            let (icon_rect, _) =
-                                ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                            self.paint_track_icon(ui.painter(), stream, icon_rect);
-                            if widgets::borderless_check(ui, &mut checked, &label) {
-                                toggled = true;
-                            }
-                            ui.add_enabled_ui(checked, |ui| {
-                                let slider =
-                                    widgets::rail_slider(ui, &mut gain, 0.0, 200.0, 104.0, false);
-                                if slider.drag_stopped() {
-                                    released = true;
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                            icons::paint(
+                                ui.painter(),
+                                Icon::Audio,
+                                rect,
+                                palette.control_accent,
+                                1.6,
+                            );
+                            ui.label(
+                                RichText::new(t(lang, "preview_audio_tracks"))
+                                    .size(12.0)
+                                    .strong()
+                                    .color(palette.text),
+                            )
+                            .on_hover_text(t(lang, "preview_tracks_hint_long"));
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let merge_label = if self.audio_merging {
+                                    t(lang, "preview_merging")
+                                } else {
+                                    t(lang, "preview_merge_tracks")
+                                };
+                                ui.add_enabled_ui(!self.audio_merging && audible > 0, |ui| {
+                                    if action_button(
+                                        ui,
+                                        Icon::Merge,
+                                        &merge_label,
+                                        BtnKind::Glass,
+                                        false,
+                                    ) {
+                                        merge_clicked = true;
+                                    }
+                                });
+                                if gains_reset_needed
+                                    && action_button(
+                                        ui,
+                                        Icon::Refresh,
+                                        &t(lang, "preview_reset_levels"),
+                                        BtnKind::Glass,
+                                        false,
+                                    )
+                                {
+                                    reset_clicked = true;
                                 }
                             });
-                            ui.label(
-                                theme::mono(format!("{gain:.0}%"))
-                                    .size(11.5)
-                                    .color(if checked { palette.text } else { palette.muted }),
-                            );
                         });
+                        ui.add_space(6.0);
+                        // The "%" readout reserves its widest form ("200%")
+                        // so the slider never shifts while dragging.
+                        let pct_font = FontId::monospace(11.5);
+                        let pct_width = ui
+                            .painter()
+                            .layout_no_wrap("200%".to_owned(), pct_font.clone(), palette.text)
+                            .size()
+                            .x;
+                        for (index, stream) in streams.iter().enumerate() {
+                            if index > 0 {
+                                ui.add_space(4.0);
+                            }
+                            let label = if stream.title.trim().is_empty() {
+                                format!(
+                                    "{} · {}ch",
+                                    stream.codec.to_uppercase(),
+                                    stream.channels
+                                )
+                            } else {
+                                stream.title.clone()
+                            };
+                            let mut checked = self.preview_tracks.as_ref().unwrap()[index];
+                            let mut gain =
+                                self.preview_track_gains.as_ref().unwrap()[index];
+                            let mut toggled = false;
+                            let mut released = false;
+                            let mut reset_gain = false;
+                            let dominant = self.track_dominant_color(stream);
+                            let opacity = if checked { 1.0 } else { 0.45 };
+                            // Borderless row: at rest there is no
+                            // outline at all; hover only lightens the
+                            // row's background. The track's dominant
+                            // colour lives in the checkbox.
+                            let (row_rect, row_response) = ui.allocate_exact_size(
+                                egui::vec2(ui.available_width(), 28.0),
+                                Sense::hover(),
+                            );
+                            if row_response.hovered() {
+                                ui.painter().rect_filled(
+                                    row_rect,
+                                    CornerRadius::same(6),
+                                    Color32::from_white_alpha(12),
+                                );
+                            }
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(row_rect)
+                                    .layout(Layout::left_to_right(Align::Center)),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 7.0;
+                                    // The whole left section — checkbox,
+                                    // source icon and name — is one click
+                                    // target toggling the track; the
+                                    // slider zone stays separate, so
+                                    // dragging a volume never toggles.
+                                    let label_galley = ui.painter().layout_no_wrap(
+                                        label.clone(),
+                                        FontId::proportional(13.0),
+                                        palette.text,
+                                    );
+                                    let zone_w =
+                                        18.0 + 7.0 + 20.0 + 7.0 + label_galley.size().x;
+                                    let (zone_rect, zone_response) =
+                                        ui.allocate_exact_size(
+                                            egui::vec2(zone_w, 28.0),
+                                            Sense::click(),
+                                        );
+                                    if zone_response.clicked() {
+                                        checked = !checked;
+                                        toggled = true;
+                                    }
+                                    if zone_response.hovered() {
+                                        ui.ctx()
+                                            .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    // Only the icon and the name fade for
+                                    // a muted track; the slider keeps
+                                    // fully opaque greys (see
+                                    // `widgets::track_slider`).
+                                    ui.set_opacity(opacity);
+                                    let painter = ui.painter();
+                                    let center_y = zone_rect.center().y;
+                                    let box_rect = Rect::from_center_size(
+                                        egui::pos2(zone_rect.min.x + 9.0, center_y),
+                                        Vec2::splat(18.0),
+                                    );
+                                    widgets::paint_colored_check(
+                                        painter,
+                                        box_rect,
+                                        checked,
+                                        dominant,
+                                        zone_response.hovered(),
+                                        &palette,
+                                    );
+                                    let icon_rect = Rect::from_center_size(
+                                        egui::pos2(
+                                            zone_rect.min.x + 18.0 + 7.0 + 10.0,
+                                            center_y,
+                                        ),
+                                        Vec2::splat(20.0),
+                                    );
+                                    self.paint_track_icon_styled(
+                                        painter,
+                                        stream,
+                                        icon_rect,
+                                        palette.text,
+                                    );
+                                    painter.galley(
+                                        egui::pos2(
+                                            zone_rect.min.x + 18.0 + 7.0 + 20.0 + 7.0,
+                                            center_y - label_galley.size().y * 0.5,
+                                        ),
+                                        label_galley,
+                                        palette.text,
+                                    );
+                                    ui.set_opacity(1.0);
+                                    ui.with_layout(
+                                        Layout::right_to_left(Align::Center),
+                                        |ui| {
+                                            let pct_color = if checked {
+                                                palette.text
+                                            } else {
+                                                palette.muted
+                                            };
+                                            let galley = ui.painter().layout_no_wrap(
+                                                format!("{gain:.0}%"),
+                                                pct_font.clone(),
+                                                pct_color,
+                                            );
+                                            let (pct_rect, _) = ui.allocate_exact_size(
+                                                egui::vec2(pct_width, galley.size().y),
+                                                Sense::hover(),
+                                            );
+                                            ui.painter()
+                                                .galley(pct_rect.min, galley, pct_color);
+                                            ui.add_enabled_ui(checked, |ui| {
+                                                let slider = widgets::track_slider(
+                                                    ui,
+                                                    &mut gain,
+                                                    0.0,
+                                                    200.0,
+                                                    104.0,
+                                                    dominant,
+                                                    !checked,
+                                                );
+                                                if slider.drag_stopped() {
+                                                    released = true;
+                                                }
+                                                if slider.double_clicked() {
+                                                    gain = 100.0;
+                                                    reset_gain = true;
+                                                }
+                                                slider.on_hover_text(t(
+                                                    lang,
+                                                    "preview_gain_reset_hint",
+                                                ));
+                                            });
+                                        },
+                                    );
+                                },
+                            );
+                            self.preview_tracks.as_mut().unwrap()[index] = checked;
+                            self.preview_track_gains.as_mut().unwrap()[index] = gain;
+                            if toggled || released || reset_gain {
+                                changed = true;
+                            }
+                        }
+                        if let Some(text) = &estimate {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(text.clone())
+                                    .size(11.0)
+                                    .color(palette.muted),
+                            );
+                        }
+                        if warning {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(t(lang, "tracks_system_double"))
+                                    .size(11.0)
+                                    .color(palette.muted),
+                            );
+                        }
                     });
-                self.preview_tracks.as_mut().unwrap()[index] = checked;
-                self.preview_track_gains.as_mut().unwrap()[index] = gain;
-                if toggled || released {
-                    changed = true;
-                }
-            }
-        });
-        if let Some(text) = estimate {
-            ui.label(RichText::new(text).size(11.0).color(palette.muted));
-        }
-        if selection_doubles_system(&streams, self.preview_tracks.as_ref().unwrap()) {
-            ui.label(
-                RichText::new(t(lang, "tracks_system_double"))
-                    .size(11.0)
-                    .color(palette.muted),
-            );
-        }
+            });
+        self.tracks_popover_rect = Some(response.response.rect);
         if reset_clicked {
             if let Some(gains) = self.preview_track_gains.as_mut() {
                 gains.iter_mut().for_each(|gain| *gain = 100.0);
@@ -1054,6 +1397,7 @@ impl Gallery {
             self.player.set_volume(volume);
             self.volume_change = Some(volume);
         }
+        self.tracks_button(ui, lang);
     }
 
     fn controls_row(&mut self, ui: &mut egui::Ui, lang: Lang, width: f32) {
@@ -1080,26 +1424,15 @@ impl Gallery {
 
         let duration = self.duration.max(0.1);
         let fraction = (self.position / duration).clamp(0.0, 1.0) as f32;
-        let track_h = 6.0 + 2.0 * hover;
-        let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), track_h));
-        let radius = CornerRadius::same((track_h / 2.0) as u8);
+        // The shared thin-slider look (`widgets::thin_track`): 4 px
+        // track, accent fill, 12-to-14 px white knob.
+        let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 4.0));
         let groove = if palette.dark {
             Color32::from_gray(96)
         } else {
-            Color32::from_gray(168)
+            Color32::from_gray(175)
         };
-        painter.rect_filled(track, radius, groove);
-        let filled = Rect::from_min_size(
-            track.min,
-            Vec2::new(track.width() * fraction, track.height()),
-        );
-        if fraction > 0.0 {
-            painter.rect_filled(filled, radius, palette.control_accent);
-        }
-        let knob = Pos2::new(track.left() + track.width() * fraction, track.center().y);
-        let knob_radius = 6.5 + 1.5 * hover;
-        painter.circle_filled(knob, knob_radius, palette.accent);
-        painter.circle_stroke(knob, knob_radius, Stroke::new(1.0_f32, palette.panel));
+        widgets::thin_track(painter, track, fraction, palette.control_accent, groove, hover);
 
         let time_at = |x: f32| -> f64 {
             ((x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64 * duration

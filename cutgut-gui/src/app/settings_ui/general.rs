@@ -10,6 +10,7 @@
 
 use super::*;
 use super::recording::{app_list_editor, sounding_apps_picker};
+use crate::app::ToastKind;
 
 impl CutGutApp {
     pub(super) fn general_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang) -> bool {
@@ -189,7 +190,7 @@ impl CutGutApp {
         if let Some(preset) = custom_preset {
             if let Some(path) = picked {
                 if let Err(error) = self.background.use_recent_image(preset, &path) {
-                    self.show_toast(format!("{failure} · {error}"));
+                    self.show_toast_kind(ToastKind::Error, format!("{failure} · {error}"));
                 }
             }
             let (choose, reset_clicked) = ui
@@ -232,17 +233,17 @@ impl CutGutApp {
                     .pick_file()
                 {
                     if let Err(error) = self.background.set_custom_image(ctx, preset, &path) {
-                        self.show_toast(format!("{failure} · {error}"));
+                        self.show_toast_kind(ToastKind::Error, format!("{failure} · {error}"));
                     }
                 }
             }
             if reset_clicked {
                 if let Err(error) = self.background.reset_custom_image(preset) {
-                    self.show_toast(format!("{failure} · {error}"));
+                    self.show_toast_kind(ToastKind::Error, format!("{failure} · {error}"));
                 }
             }
             if let Some(error) = self.background.take_custom_error() {
-                self.show_toast(format!("{failure} · {error}"));
+                self.show_toast_kind(ToastKind::Error, format!("{failure} · {error}"));
             }
         }
 
@@ -255,6 +256,12 @@ impl CutGutApp {
             ui,
             &mut self.settings.pause_overlay,
             t(lang, "pause_overlay"),
+        )
+        .changed();
+        changed |= widgets::switch_row(
+            ui,
+            &mut self.settings.pause_on_minimize,
+            t(lang, "pause_on_minimize"),
         )
         .changed();
         changed |= widgets::switch_row(
@@ -338,7 +345,7 @@ impl CutGutApp {
             }
             Some(OutputAction::Open) => {
                 if let Some(message) = open_settings_folder(path, lang) {
-                    self.show_toast(message);
+                    self.show_toast_kind(ToastKind::Error, message);
                 }
             }
             Some(OutputAction::Reset) => {
@@ -556,7 +563,7 @@ impl CutGutApp {
                         .add_gallery_folder(path.to_string_lossy().into_owned());
                 }
                 if !changed {
-                    self.show_toast(t(lang, "gallery_folder_duplicate"));
+                    self.show_toast_kind(ToastKind::Error, t(lang, "gallery_folder_duplicate"));
                 }
                 changed
             }
@@ -567,7 +574,7 @@ impl CutGutApp {
                 if let Some(message) =
                     open_settings_folder(&self.settings.gallery_dirs[index], lang)
                 {
-                    self.show_toast(message);
+                    self.show_toast_kind(ToastKind::Error, message);
                 }
                 false
             }
@@ -583,7 +590,7 @@ impl CutGutApp {
                     return false;
                 }
                 if self.settings.has_gallery_folder(&path) {
-                    self.show_toast(t(lang, "gallery_folder_duplicate"));
+                    self.show_toast_kind(ToastKind::Error, t(lang, "gallery_folder_duplicate"));
                     return false;
                 }
                 self.settings.gallery_dirs[index] = path;
@@ -730,8 +737,14 @@ impl CutGutApp {
                         palette.text,
                     );
                     let mut seconds = shown as f32;
-                    let slider =
-                        widgets::rail_slider(ui, &mut seconds, 10.0, 300.0, 132.0, true);
+                    let slider = widgets::thin_slider(
+                        ui,
+                        &mut seconds,
+                        10.0,
+                        300.0,
+                        132.0,
+                        palette.control_accent,
+                    );
                     let seconds = seconds.round() as u32;
                     if slider.changed() && seconds != previous {
                         self.settings.recorder.clip_seconds = seconds;
@@ -917,7 +930,14 @@ impl CutGutApp {
                             palette.text,
                         );
                         let mut db = previous;
-                        let slider = widgets::rail_slider(ui, &mut db, -60.0, 0.0, 96.0, true);
+                        let slider = widgets::thin_slider(
+                            ui,
+                            &mut db,
+                            -60.0,
+                            0.0,
+                            96.0,
+                            palette.control_accent,
+                        );
                         let db = db.round().clamp(-60.0, 0.0);
                         if slider.changed() && db != previous {
                             *threshold_db = db;
@@ -957,6 +977,7 @@ impl CutGutApp {
                     let list_info = &mut self.audio_list_info;
                     let qa_scroll = self.audio_lists_qa_scroll;
                     let apps_cache = &mut self.audio_apps_cache;
+                    let app_icons = self.gallery.game_icons();
                     let col_w = (ui.available_width() - 17.0) / 2.0;
                     let mut sep_x = 0.0f32;
                     let mut cols_top = 0.0f32;
@@ -1054,6 +1075,7 @@ impl CutGutApp {
                                     ui,
                                     lang,
                                     &palette,
+                                    app_icons,
                                     &mut *apps_cache,
                                     include_list,
                                     exclude_list,
@@ -1302,7 +1324,14 @@ impl CutGutApp {
                         palette.text,
                     );
                     let mut mbps = shown as f32;
-                    let slider = widgets::rail_slider(ui, &mut mbps, 2.0, 50.0, 96.0, true);
+                    let slider = widgets::thin_slider(
+                        ui,
+                        &mut mbps,
+                        2.0,
+                        50.0,
+                        96.0,
+                        palette.control_accent,
+                    );
                     let mbps = mbps.round() as u32;
                     if slider.changed() && mbps != previous {
                         self.settings.recorder.bitrate_mbps = mbps;

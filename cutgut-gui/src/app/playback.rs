@@ -272,20 +272,23 @@ impl CutGutApp {
                         if let Some(image) = image {
                             self.ctx.copy_image(image);
                         }
-                        self.show_toast(format!(
-                            "{} · {}",
-                            t(
-                                self.lang,
-                                if copied {
-                                    "snapshot_clipboard"
-                                } else {
-                                    "snapshot"
-                                }
+                        self.show_toast_kind(
+                            ToastKind::Success,
+                            format!(
+                                "{} · {}",
+                                t(
+                                    self.lang,
+                                    if copied {
+                                        "snapshot_clipboard"
+                                    } else {
+                                        "snapshot"
+                                    }
+                                ),
+                                path.file_name().unwrap_or_default().to_string_lossy()
                             ),
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        ));
+                        );
                     }
-                    Err(error) => self.show_toast(error),
+                    Err(error) => self.show_toast_kind(ToastKind::Error, error),
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
