@@ -630,6 +630,10 @@ pub struct BackgroundPreset {
     pub name: &'static str,
 }
 
+/// The built-in background themes: the custom-media pseudo-preset
+/// plus the five dark themes that ship on disk (see
+/// `background_loops`). The empty settings id is the flat `Default`
+/// look — no entry needed.
 pub const BACKGROUND_PRESETS: &[BackgroundPreset] = &[
     BackgroundPreset {
         id: "custom-media",
@@ -644,24 +648,8 @@ pub const BACKGROUND_PRESETS: &[BackgroundPreset] = &[
         name: "Ember Dusk",
     },
     BackgroundPreset {
-        id: "paper-mesh-gradient-beach",
-        name: "Mesh Gradient Beach",
-    },
-    BackgroundPreset {
         id: "aurora-blobs",
         name: "Aurora Blobs",
-    },
-    BackgroundPreset {
-        id: "1960s-rust",
-        name: "1960s Rust",
-    },
-    BackgroundPreset {
-        id: "paper-static-mesh-gradient-1960s",
-        name: "Static Mesh Gradient 1960s",
-    },
-    BackgroundPreset {
-        id: "paper-smoke-ring-cloud",
-        name: "Smoke Ring Cloud",
     },
     BackgroundPreset {
         id: "light-leak",
@@ -670,94 +658,6 @@ pub const BACKGROUND_PRESETS: &[BackgroundPreset] = &[
     BackgroundPreset {
         id: "halo-veil",
         name: "Halo Veil",
-    },
-    BackgroundPreset {
-        id: "plasma-pink",
-        name: "Plasma Pink",
-    },
-    BackgroundPreset {
-        id: "cloud-sky",
-        name: "Cloud Sky",
-    },
-    BackgroundPreset {
-        id: "paper-neuro-noise-ghost",
-        name: "Neuro Noise Ghost",
-    },
-    BackgroundPreset {
-        id: "paper-warp-live-ink",
-        name: "Warp Live Ink",
-    },
-    BackgroundPreset {
-        id: "paper-warp-cauldron-pot",
-        name: "Warp Cauldron Pot",
-    },
-    BackgroundPreset {
-        id: "ribbed-sunset",
-        name: "Ribbed Sunset",
-    },
-    BackgroundPreset {
-        id: "paper-fluted-glass-default",
-        name: "Fluted Glass",
-    },
-    BackgroundPreset {
-        id: "paper-water-slow-mo",
-        name: "Water Slow Mo",
-    },
-    BackgroundPreset {
-        id: "halftone-sunset",
-        name: "Halftone Sunset",
-    },
-    BackgroundPreset {
-        id: "paper-halftone-cmyk-vintage",
-        name: "Halftone CMYK Vintage",
-    },
-    BackgroundPreset {
-        id: "crimson-dither",
-        name: "Crimson Dither",
-    },
-    BackgroundPreset {
-        id: "gold-drift-dither",
-        name: "Gold Drift Dither",
-    },
-    BackgroundPreset {
-        id: "paper-dithering-swirl",
-        name: "Dithering Swirl",
-    },
-    BackgroundPreset {
-        id: "paper-image-dithering-default",
-        name: "Image Dithering",
-    },
-    BackgroundPreset {
-        id: "paper-swirl-default",
-        name: "Swirl",
-    },
-    BackgroundPreset {
-        id: "paper-spiral-jungle",
-        name: "Spiral Jungle",
-    },
-    BackgroundPreset {
-        id: "paper-gem-smoke-infrared",
-        name: "Gem Smoke Infrared",
-    },
-    BackgroundPreset {
-        id: "paper-warp-passion",
-        name: "Warp Passion",
-    },
-    BackgroundPreset {
-        id: "ripple-cursor",
-        name: "Ripple Cursor",
-    },
-    BackgroundPreset {
-        id: "dot-swell",
-        name: "Dot Swell",
-    },
-    BackgroundPreset {
-        id: "paper-grain-gradient-truchet",
-        name: "Grain Gradient Truchet",
-    },
-    BackgroundPreset {
-        id: "grain-gradient-ember",
-        name: "Grain Gradient Ember",
     },
 ];
 
@@ -768,8 +668,6 @@ pub fn background_preset(id: &str) -> Option<&'static BackgroundPreset> {
 #[derive(Clone, Copy)]
 enum ImageEffect {
     Plain,
-    Water,
-    FlutedGlass,
 }
 
 impl BackgroundPreset {
@@ -803,8 +701,6 @@ impl BackgroundPreset {
     fn image_effect(&self) -> Option<ImageEffect> {
         match self.id {
             "custom-media" => Some(ImageEffect::Plain),
-            "paper-water-slow-mo" => Some(ImageEffect::Water),
-            "paper-fluted-glass-default" => Some(ImageEffect::FlutedGlass),
             _ => None,
         }
     }
@@ -984,26 +880,12 @@ impl ImageEffect {
     fn sample(self, x: f32, y: f32) -> (f32, f32, f32) {
         match self {
             ImageEffect::Plain => (x, y, 1.0),
-            ImageEffect::Water => {
-                let wave = (27.0 * y + (11.0 * x - 5.0 * y).sin() * 1.8).sin();
-                let crossing = (17.0 * x - 23.0 * y + (9.0 * y).sin()).sin();
-                (
-                    x + 0.014 * wave + 0.008 * crossing,
-                    y + 0.012 * crossing,
-                    1.0 + 0.09 * (wave * crossing).max(0.0),
-                )
-            }
-            ImageEffect::FlutedGlass => {
-                let rib = std::f32::consts::TAU * 26.0 * x;
-                (x + 0.012 * rib.sin(), y, 0.94 + 0.11 * rib.cos())
-            }
         }
     }
 }
 
 #[derive(Default)]
 pub struct Background {
-    swirl: Option<std::sync::Arc<crate::swirl::Swirl>>,
     texture: Option<(&'static str, egui::TextureHandle)>,
     recent_previews: Option<(&'static str, Vec<RecentBackground>)>,
     motion: Option<crate::background_motion::MotionBackground>,
@@ -1025,11 +907,8 @@ pub struct RecentBackground {
 }
 
 impl Background {
-    pub fn new(gl: Option<std::sync::Arc<eframe::glow::Context>>) -> Self {
-        Self {
-            swirl: gl.and_then(crate::swirl::Swirl::new),
-            ..Self::default()
-        }
+    pub fn new(_gl: Option<std::sync::Arc<eframe::glow::Context>>) -> Self {
+        Self::default()
     }
 
     pub fn recent_previews(
@@ -1203,10 +1082,7 @@ impl Background {
                         .ok()
                     })
                     .flatten();
-                if custom.is_none()
-                    && self.motion_file.is_none()
-                    && preset.id != "paper-swirl-default"
-                {
+                if custom.is_none() && self.motion_file.is_none() {
                     if let Some(path) = crate::background_loops::preset_loop_path(preset.id) {
                         self.motion_file = Some((path, ImageEffect::Plain));
                         self.built_in_loop = true;
@@ -1285,38 +1161,19 @@ impl Background {
             let canvas = Palette::new(dark).canvas;
             painter.rect_filled(area, 0, canvas);
             let tint = Color32::from_white_alpha((255.0 * opacity).round() as u8);
-            if selected == "paper-swirl-default" {
-                let angle =
-                    ctx.input(|input| (input.time * 0.18).rem_euclid(std::f64::consts::TAU)) as f32;
-                if let Some(swirl) = &self.swirl {
-                    swirl.paint(&painter, area, angle * 3.0, opacity);
-                } else {
-                    paint_swirl(&painter, area, texture.id(), angle, opacity);
-                }
-                if !inactive {
-                    // The animated swirl is decorative: 30 FPS is smooth enough and
-                    // avoids keeping the whole UI at display rate while it is up.
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 30.0));
-                }
-            } else if let Some((_, effect @ (ImageEffect::Water | ImageEffect::FlutedGlass))) =
-                &self.motion_file
-            {
-                paint_motion_effect(&painter, area, texture.id(), *effect, opacity);
-            } else {
+            painter.image(
+                texture.id(),
+                area,
+                Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                tint,
+            );
+            if let Some(next) = &self.next_motion_texture {
                 painter.image(
-                    texture.id(),
+                    next.id(),
                     area,
                     Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
-                    tint,
+                    Color32::from_white_alpha((255.0 * opacity * mix).round() as u8),
                 );
-                if let Some(next) = &self.next_motion_texture {
-                    painter.image(
-                        next.id(),
-                        area,
-                        Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
-                        Color32::from_white_alpha((255.0 * opacity * mix).round() as u8),
-                    );
-                }
             }
             let veil = if dark { 0.52 } else { 0.62 };
             painter.rect_filled(
@@ -1331,66 +1188,6 @@ impl Background {
             );
         }
     }
-}
-
-fn swirl_uv(x: f32, y: f32, angle: f32) -> egui::Pos2 {
-    // Fit the rotating rectangle inside the source image so its edges
-    // never reach the texture sampler's clamped border.
-    let dx = (x - 0.5) * 0.70;
-    let dy = (y - 0.5) * 0.70;
-    let (sin, cos) = angle.sin_cos();
-    pos2(0.5 + dx * cos - dy * sin, 0.5 + dx * sin + dy * cos)
-}
-
-fn paint_swirl(painter: &egui::Painter, area: Rect, id: egui::TextureId, angle: f32, opacity: f32) {
-    let mut mesh = egui::Mesh::with_texture(id);
-    for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: area.min + area.size() * vec2(x, y),
-            uv: swirl_uv(x, y, angle),
-            color: Color32::from_white_alpha((255.0 * opacity).round() as u8),
-        });
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-fn paint_motion_effect(
-    painter: &egui::Painter,
-    area: Rect,
-    id: egui::TextureId,
-    effect: ImageEffect,
-    opacity: f32,
-) {
-    const COLUMNS: u32 = 104;
-    const ROWS: u32 = 28;
-    let mut mesh = egui::Mesh::with_texture(id);
-    for row in 0..=ROWS {
-        for column in 0..=COLUMNS {
-            let x = column as f32 / COLUMNS as f32;
-            let y = row as f32 / ROWS as f32;
-            let (u, v, gain) = effect.sample(x, y);
-            let color = (255.0 * opacity * (gain * 0.94).min(1.0)).round() as u8;
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: area.min + area.size() * vec2(x, y),
-                uv: pos2(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)),
-                color: Color32::from_rgba_premultiplied(
-                    color,
-                    color,
-                    color,
-                    (255.0 * opacity).round() as u8,
-                ),
-            });
-            if row > 0 && column > 0 {
-                let right = row * (COLUMNS + 1) + column;
-                let above = right - COLUMNS - 1;
-                mesh.add_triangle(above - 1, above, right);
-                mesh.add_triangle(above - 1, right, right - 1);
-            }
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
 }
 
 pub fn rounded_image(
@@ -1426,14 +1223,35 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn custom_background_effects_render_the_photo_differently() {
+    fn custom_background_renders_the_photo_cover_cropped() {
         let source = image::RgbImage::from_pixel(10, 10, image::Rgb([120, 70, 30]));
-        let water = render_custom_image(&source, ImageEffect::Water);
-        let glass = render_custom_image(&source, ImageEffect::FlutedGlass);
-        assert_eq!(water.dimensions(), (1920, 1080));
-        assert_eq!(glass.dimensions(), water.dimensions());
-        assert_ne!(glass.get_pixel(0, 0), glass.get_pixel(35, 0));
-        assert_ne!(water.get_pixel(0, 0), glass.get_pixel(0, 0));
+        let rendered = render_custom_image(&source, ImageEffect::Plain);
+        assert_eq!(rendered.dimensions(), (1920, 1080));
+        // A uniform photo stays uniform under the Plain effect.
+        assert_eq!(rendered.get_pixel(0, 0), &image::Rgb([120, 70, 30]));
+        assert_eq!(rendered.get_pixel(1919, 1079), &image::Rgb([120, 70, 30]));
+    }
+
+    #[test]
+    fn background_presets_are_custom_media_plus_the_five_dark_themes() {
+        let ids: Vec<&str> = BACKGROUND_PRESETS.iter().map(|preset| preset.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "custom-media",
+                "orchid-dusk",
+                "ember-dusk",
+                "aurora-blobs",
+                "light-leak",
+                "halo-veil",
+            ]
+        );
+        // Removed theme ids (including ones an older settings.ini may
+        // still name) resolve to nothing — the caller falls back to
+        // the flat Default look.
+        assert!(background_preset("crimson-dither").is_none());
+        assert!(background_preset("paper-swirl-default").is_none());
+        assert!(background_preset("").is_none());
     }
 
     #[test]
