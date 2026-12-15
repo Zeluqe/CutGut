@@ -88,10 +88,14 @@ boundary). Clips are filed under the game/app that was in the foreground
   their first sample; idle endpoints are padded with silence and bursts
   more than 40 ms ahead of the clock are dropped, so a track neither drifts
   nor runs away. A reconnect starts a fresh chunk timeline.
-- **Clip assembly** anchors the audio window to the last selected video
-  segment's mtime, renders every role's chunks overlapping that exact
-  window (silence-filled to the video length), and encodes them to AAC while
-  stream-copying the video. It writes
+- **Clip assembly** cuts each selected video segment's audio over that
+  segment's own sealed wall-clock window (`SegmentTiming`;
+  `clipcap::segment_windows`), rendering every role's chunks overlapping
+  each window (silence-filled where a window has no surviving chunks) and
+  concatenating the per-segment renders, so restart gaps in the ring are
+  skipped rather than played and audio never drifts off its picture.
+  The rendered tracks are encoded to AAC while the video is
+  stream-copied. It writes
   `<ClipsDir>/<Label>/<label>_<timestamp>_<n>s.mkv` plus a
   `<clip>.cutgut.json` manifest (label, source exe, monitor, encoder,
   per-track titles). `explorer`/`[no foreground]` map to `Desktop`.
@@ -114,8 +118,10 @@ boundary). Clips are filed under the game/app that was in the foreground
 
 Pure planning logic (encoder choice, `ddagrab` arguments, segment ring
 selection, labels, manifests) lives in `cutgut-rs/src/clipcap.rs` and is unit
-tested. The process/engine glue lives in `cutgut-gui/src/recorder_engine.rs`
-and `cutgut-gui/src/recorder_service.rs`.
+tested. The process/engine glue lives in `cutgut-gui/src/recorder_engine/`
+(`mod.rs` main loop/IPC/housekeeping, `video_capture.rs` ddagrab
+supervision, `audio_capture.rs` WASAPI threads, `assembly.rs` clip
+assembly) and `cutgut-gui/src/recorder_service.rs`.
 
 ## Hotkey and IPC
 
@@ -185,10 +191,16 @@ testing).
   PCM chunks on disk (default clips folder's sibling `recorder-ring` under
   `%APPDATA%\CutGut`), not a RAM arena yet; old files are deleted as they age
   out and the whole ring is cleared on shutdown.
-- Audio is anchored per chunk to the wall clock. Device reconnects leave a
-  short silent gap instead of stretching/drift, and a video respawn splices
-  the picture over the gap without preserving it on the audio timeline, so
-  clips spanning a respawn can have a small A/V offset after the splice.
+- Audio is anchored per segment, not per clip. Housekeeping seals each
+  closed segment's wall-clock span (`SegmentTiming`, derived from the
+  segment file's mtime) as segments close, and clip assembly cuts every
+  track's audio per selected segment window (`clipcap::segment_windows`),
+  skipping the wall-clock gaps a session restart leaves in the ring
+  instead of playing them — a window with no surviving chunks renders
+  as silence, so audio stays glued to the video segment it was cut for
+  across respawns, with no A/V offset after a splice. Device reconnects
+  still leave a short silent gap inside their chunks instead of
+  stretching/drifting.
 - An auto-monitor switch splices segments captured at possibly
   different resolutions into one clip. The segment grid and timestamps
   stay exact, but mid-stream resolution changes are handled unevenly
@@ -227,9 +239,9 @@ used to fail on missing init segments. Three layers prevent that:
 
 ## Testing
 
-- `cd cutgut-rs && cargo test` — planning logic, segment ring, encoder and
-  track-selection argument tests.
-- `cd cutgut-gui && cargo test` — settings round-trip/clamping tests.
+- `cargo test --workspace` — planning logic, segment ring, encoder and
+  track-selection argument tests (`cutgut-rs`) plus settings
+  round-trip/clamping and recorder-engine tests (`cutgut-gui`).
 - Manual smoke: run `CutGut.exe --recorder <config.json>`, send
   `{"cmd":"clip"}` on stdin, verify `clip_ready` and the resulting file with
   `ffprobe` (video stream, one AAC track per audio source, titles intact).

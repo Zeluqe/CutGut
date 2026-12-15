@@ -81,9 +81,10 @@ fn main() -> eframe::Result<()> {
     log::startup();
     // QA hook: CUTGUT_QA_SIZE=WxH picks the startup window size so
     // tall modals fit the screenshot frame.
+    #[allow(unused_mut)] // reassigned by the QA hook below when that cfg is on
     let mut qa_inner_size = [1240.0, 860.0];
     #[cfg(any(debug_assertions, feature = "qa"))]
-    if let Some(size) = std::env::var("CUTGUT_QA_SIZE").ok() {
+    if let Ok(size) = std::env::var("CUTGUT_QA_SIZE") {
         let mut parts = size.split('x');
         let w = parts.next().and_then(|v| v.parse().ok());
         let h = parts.next().and_then(|v| v.parse().ok());

@@ -435,9 +435,10 @@ impl CutGutApp {
                                         crate::app::qa_env("CUTGUT_FOLDER_MENU").is_some()
                                     }) && index + 1 == folders.len()
                                     {
-                                        ui.ctx().memory_mut(|mem| {
-                                            mem.open_popup(egui::Popup::default_response_id(&menu))
-                                        });
+                                        egui::Popup::open_id(
+                                            ui.ctx(),
+                                            egui::Popup::default_response_id(&menu),
+                                        );
                                     }
                                     // As wide as the longest label, not the
                                     // whole card: without an explicit popup
@@ -521,7 +522,7 @@ impl CutGutApp {
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     ui.label(
-                                                        theme::mono(&folder_stats_label(
+                                                        theme::mono(folder_stats_label(
                                                             lang, clips, bytes,
                                                         ))
                                                         .size(10.5)
@@ -1456,9 +1457,7 @@ impl CutGutApp {
             self.mic_devices = crate::recorder_engine::list_capture_devices();
             self.mic_devices_loaded = true;
         }
-        if restart_now {
-            self.restart_recorder();
-        } else if restart {
+        if restart_now || restart {
             self.restart_recorder();
         }
         if self.encoder_info_open {
@@ -1479,7 +1478,7 @@ impl CutGutApp {
         let palette = Palette::get(ui);
         let frame = egui::Frame::new()
             .fill(theme::opaque_window_fill(ui.style()))
-            .stroke(Stroke::new(1.0, palette.line))
+            .stroke(Stroke::new(1.0_f32, palette.line))
             .corner_radius(egui::CornerRadius::same(10))
             .shadow(egui::Shadow::default())
             .inner_margin(18.0);

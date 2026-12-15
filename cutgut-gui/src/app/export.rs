@@ -69,9 +69,7 @@ impl CutGutApp {
         if self.settings.export.limit == 5 {
             return f64::INFINITY;
         }
-        if self.settings.export.limit >= LIMIT_VALUES.len() {
-            self.settings.export.custom_mb
-        } else if self.settings.export.limit == 4 {
+        if self.settings.export.limit >= LIMIT_VALUES.len() || self.settings.export.limit == 4 {
             self.settings.export.custom_mb
         } else {
             LIMIT_VALUES[self.settings.export.limit]

@@ -5,7 +5,7 @@
 //!
 //! Extracted from `app/mod.rs` as the system slice, so the Windows
 //! touchpoints of `app/` collect in one layer (the `unsafe` audit
-//! will find them here next to `recorder_engine.rs`, `drag_out.rs`,
+//! will find them here next to `recorder_engine/`, `drag_out.rs`,
 //! `audio.rs`, `single_instance.rs` and `tray.rs`).
 
 use super::*;
@@ -29,7 +29,7 @@ pub(super) fn sync_autostart(enabled: bool) {
         Ok(exe) => sync_autostart_at(enabled, &exe),
         Err(error) => crate::log::write(
             "app",
-            &format!("autostart: cannot locate the running exe: {error}"),
+            format!("autostart: cannot locate the running exe: {error}"),
         ),
     }
 }
@@ -91,7 +91,7 @@ fn set_run_value(exe: &std::path::Path) {
     if result != ERROR_SUCCESS {
         crate::log::write(
             "app",
-            &format!("autostart: cannot open the Run key: {result:?}"),
+            format!("autostart: cannot open the Run key: {result:?}"),
         );
         return;
     }
@@ -110,11 +110,11 @@ fn set_run_value(exe: &std::path::Path) {
     };
     let _ = unsafe { RegCloseKey(handle) };
     if result == ERROR_SUCCESS {
-        crate::log::write("app", &format!("autostart: {AUTOSTART_VALUE} = {command}"));
+        crate::log::write("app", format!("autostart: {AUTOSTART_VALUE} = {command}"));
     } else {
         crate::log::write(
             "app",
-            &format!("autostart: writing the Run value failed: {result:?}"),
+            format!("autostart: writing the Run value failed: {result:?}"),
         );
     }
 }
@@ -144,7 +144,7 @@ fn delete_run_value() {
     let result = unsafe { RegDeleteValueW(handle, PCWSTR(name_wide.as_ptr())) };
     let _ = unsafe { RegCloseKey(handle) };
     if result == ERROR_SUCCESS {
-        crate::log::write("app", &format!("autostart: removed {AUTOSTART_VALUE}"));
+        crate::log::write("app", format!("autostart: removed {AUTOSTART_VALUE}"));
     }
 }
 
@@ -166,7 +166,7 @@ fn remove_startup_shortcuts() {
             let _ = std::fs::remove_file(entry.path());
             crate::log::write(
                 "app",
-                &format!("autostart: removed legacy {}", entry.path().display()),
+                format!("autostart: removed legacy {}", entry.path().display()),
             );
         }
     }
@@ -174,11 +174,13 @@ fn remove_startup_shortcuts() {
 
 /// Ink for the painted ribbon: warm dark brown rather than black, so it stays
 /// in the same family as the paper.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 const RIBBON_INK: Color32 = Color32::from_rgb(27, 39, 68);
 
 /// Stable, frame-to-frame wobble. Sin sums instead of `rand` on purpose: the
 /// download spinner repaints this dialog constantly, and a random edge would
 /// make the ribbon shiver.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn hand_wobble(seed: u32, step: f32) -> f32 {
     let phase = seed as f32 * 1.618;
     (step * 1.9 + phase).sin() * 0.62
@@ -188,6 +190,7 @@ fn hand_wobble(seed: u32, step: f32) -> f32 {
 
 /// Integer hash in `0..=1`, the basis of the paper noise. Deterministic, so the
 /// texture is generated once and never shimmers.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn hash01(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x27d4_eb2d)
         ^ (y as u32).wrapping_mul(0x85eb_ca6b)
@@ -201,6 +204,7 @@ fn hash01(x: i32, y: i32, seed: u32) -> f32 {
 }
 
 /// Smooth value noise on a unit grid.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
     let (xi, yi) = (x.floor(), y.floor());
     let (xf, yf) = (x - xi, y - yi);
@@ -215,6 +219,7 @@ fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
 /// The paper the ribbon is painted on: warm cream, watercolour mottling, pulp
 /// fibres and grain. Built once and multiplied by the per-vertex colours, so
 /// the same texels can read as bright band or darker tail.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn ribbon_paper_texture() -> egui::ColorImage {
     const WIDTH: usize = 512;
     const HEIGHT: usize = 96;
@@ -241,6 +246,7 @@ pub(super) fn ribbon_paper_texture() -> egui::ColorImage {
 }
 
 /// A rounded rectangle whose outline wanders like it was cut by hand.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn ribbon_path(rect: Rect, radius: f32, amplitude: f32, seed: u32) -> Vec<egui::Pos2> {
     let radius = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
     let corners = [
@@ -297,6 +303,7 @@ pub(super) fn ribbon_path(rect: Rect, radius: f32, amplitude: f32, seed: u32) ->
 
 /// Fills a convex shape with the paper texture: bright in the middle, pooled
 /// darker along the painted edges.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn paint_paper_fill(
     painter: &egui::Painter,
     points: &[egui::Pos2],
@@ -351,6 +358,7 @@ fn paint_paper_fill(
     painter.add(egui::Shape::mesh(mesh));
 }
 
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn paint_paper_shape(
     painter: &egui::Painter,
     points: &[egui::Pos2],
@@ -368,6 +376,7 @@ fn paint_paper_shape(
 /// The painted ribbon over the top edge of the update dialog: paper band with
 /// folded tails and hand-inked edges. Painted after the modal so it can overlap
 /// the frame instead of being clipped by it.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn paint_update_ribbon(
     painter: &egui::Painter,
     center: egui::Pos2,
@@ -490,6 +499,7 @@ fn paint_update_ribbon(
 
 /// "0.3.0 (2026-11-22)" — the same shape as `current_label`, so both rows
 /// read as one comparison instead of two different formats.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn version_line(version: &str, date: &str) -> String {
     if date.trim().is_empty() {
         version.to_owned()
@@ -500,11 +510,13 @@ pub(super) fn version_line(version: &str, date: &str) -> String {
 
 /// "Don't show again" keeps this one version quiet for automatic checks; asking
 /// from Settings always shows what was found.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn update_is_silenced(manual: bool, skip_version: &str, release_version: &str) -> bool {
     !manual && !skip_version.is_empty() && skip_version == release_version
 }
 
 /// How much the installed app grows or shrinks, e.g. "+2.1 MB".
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn size_delta(new: u64, installed: u64) -> String {
     let megabytes = (new as f64 - installed as f64) / 1_000_000.0;
     let sign = if megabytes >= 0.0 { "+" } else { "-" };
@@ -513,6 +525,7 @@ pub(super) fn size_delta(new: u64, installed: u64) -> String {
 
 /// Draws a white-on-alpha texture in one colour. The GitHub mark ships as a
 /// mask so the same asset works on the dark and the light dialog.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn paint_tinted_icon(painter: &egui::Painter, rect: Rect, texture: &TextureHandle, tint: Color32) {
     let mut mesh = egui::Mesh::with_texture(texture.id());
     for (pos, uv) in [
@@ -760,7 +773,7 @@ impl CutGutApp {
 
     pub(super) fn poll_tray_events(&mut self) {
         while let Ok(event) = self.tray_rx.try_recv() {
-            crate::log::write("app", &format!("tray event: {event:?}"));
+            crate::log::write("app", format!("tray event: {event:?}"));
             match event {
                 TrayEvent::Open => {
                     self.window_hidden_to_tray = false;

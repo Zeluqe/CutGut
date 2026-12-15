@@ -22,13 +22,13 @@ $cargo = Join-Path $root 'cutgut-gui\Cargo.toml'
 $version = (Select-String -Path $cargo -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
 
 if (-not $SkipBuild) {
-    cargo build --release --manifest-path (Join-Path $root 'cutgut-gui\Cargo.toml')
+    cargo build --release --workspace --manifest-path (Join-Path $root 'Cargo.toml')
     if ($LASTEXITCODE -ne 0) {
         throw 'cargo build failed'
     }
 }
 
-$built = Join-Path $root 'cutgut-gui\target\release\cutgut-gui.exe'
+$built = Join-Path $root 'target\release\cutgut-gui.exe'
 if (-not (Test-Path $built)) {
     throw "Missing $built. Run without -SkipBuild first."
 }

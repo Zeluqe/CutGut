@@ -32,7 +32,7 @@ impl Lang {
     }
 }
 
-pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
+pub fn t(lang: Lang, key: &str) -> &str {
     let pl = lang == Lang::Pl;
     match key {
         "playback_speed" => {
@@ -280,13 +280,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Framing"
             }
         }
-        "limit" => {
-            if pl {
-                "Limit"
-            } else {
-                "Limit"
-            }
-        }
+        "limit" => "Limit",
         "no_limit" => {
             if pl {
                 "Bez limitu"
@@ -308,20 +302,8 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Engine"
             }
         }
-        "format" => {
-            if pl {
-                "Format"
-            } else {
-                "Format"
-            }
-        }
-        "folder" => {
-            if pl {
-                "Folder"
-            } else {
-                "Folder"
-            }
-        }
+        "format" => "Format",
+        "folder" => "Folder",
         "custom" => {
             if pl {
                 "Własny"
@@ -441,13 +423,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "GPU · fast"
             }
         }
-        "cpu_hq" => {
-            if pl {
-                "CPU · 2-pass"
-            } else {
-                "CPU · 2-pass"
-            }
-        }
+        "cpu_hq" => "CPU · 2-pass",
         "cpu_fast" => {
             if pl {
                 "CPU · szybki"
@@ -1241,20 +1217,8 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Release channel"
             }
         }
-        "channel_stable" => {
-            if pl {
-                "Stable"
-            } else {
-                "Stable"
-            }
-        }
-        "channel_beta" => {
-            if pl {
-                "Beta"
-            } else {
-                "Beta"
-            }
-        }
+        "channel_stable" => "Stable",
+        "channel_beta" => "Beta",
         "channel_hint" => {
             if pl {
                 "Beta pokazuje też wydania testowe"
@@ -2281,13 +2245,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Edit keybinds"
             }
         }
-        "keyboard_title" => {
-            if pl {
-                "Keybinds"
-            } else {
-                "Keybinds"
-            }
-        }
+        "keyboard_title" => "Keybinds",
         "keyboard_hint" => {
             if pl {
                 "Kliknij klawisz, aby zobaczyć i zmienić jego funkcję — albo wybierz funkcję z listy i naciśnij nowy skrót. Zajęty klawisz zamieni się miejscami."
@@ -2407,13 +2365,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Unbound"
             }
         }
-        "kb_unbind" => {
-            if pl {
-                "Unbind"
-            } else {
-                "Unbind"
-            }
-        }
+        "kb_unbind" => "Unbind",
         "kb_show_every_again" => {
             if pl {
                 "Kliknij, aby pokazać wszystkie skróty ponownie"
@@ -2778,13 +2730,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Recording FPS"
             }
         }
-        "recorder_monitor" => {
-            if pl {
-                "Monitor"
-            } else {
-                "Monitor"
-            }
-        }
+        "recorder_monitor" => "Monitor",
         "recorder_monitor_auto" => {
             if pl {
                 "Automatycznie"
@@ -2792,13 +2738,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Auto"
             }
         }
-        "recorder_audio" => {
-            if pl {
-                "Audio"
-            } else {
-                "Audio"
-            }
-        }
+        "recorder_audio" => "Audio",
         "recorder_audio_apps" => {
             if pl {
                 "Każda aplikacja osobno"
@@ -2981,13 +2921,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Discord is on the Never capture list, so it will not get a separate track."
             }
         }
-        "recorder_encoder" => {
-            if pl {
-                "Encoder"
-            } else {
-                "Encoder"
-            }
-        }
+        "recorder_encoder" => "Encoder",
         "recorder_encoder_auto" => {
             if pl {
                 "Automatycznie (GPU)"
@@ -3205,13 +3139,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Buffer"
             }
         }
-        "recorder_group_audio" => {
-            if pl {
-                "Audio"
-            } else {
-                "Audio"
-            }
-        }
+        "recorder_group_audio" => "Audio",
         "recorder_group_video" => {
             if pl {
                 "Wideo"

@@ -15,7 +15,9 @@ dist/
 *.zip
 backup/
 
-# Rust build output
+# Rust build output (one shared workspace target directory;
+# per-crate paths left for legacy member build dirs)
+/target/
 cutgut-rs/target/
 cutgut-gui/target/
 cutgut-gui/shot*.png

@@ -1490,8 +1490,8 @@ impl CutGutApp {
                     changed = true;
                 }
             }
-            if self.settings.export.limit == 4 {
-                if ui
+            if self.settings.export.limit == 4
+                && ui
                     .add(
                         egui::DragValue::new(&mut self.settings.export.custom_mb)
                             .range(1.0..=2000.0)
@@ -1499,9 +1499,8 @@ impl CutGutApp {
                             .suffix(" MB"),
                     )
                     .changed()
-                {
-                    changed = true;
-                }
+            {
+                changed = true;
             }
         });
         changed
@@ -2941,6 +2940,7 @@ fn select_value<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, item: T, label: 
 
 /// A soft wash of the dialog colour, used to fade changelog text into the
 /// panel where the scroll area clips it.
+#[allow(dead_code)] // dormant chrome helpers, kept for the planned redesign
 fn paint_scroll_fade(painter: &egui::Painter, view: Rect, fill: Color32, from_top: bool) {
     let height = 42.0_f32.min(view.height() * 0.5);
     let rect = if from_top {
@@ -2976,6 +2976,7 @@ fn paint_scroll_fade(painter: &egui::Painter, view: Rect, fill: Color32, from_to
 }
 
 /// Width of the compact checkbox row, so callers can centre it.
+#[allow(dead_code)] // dormant chrome helpers, kept for the planned redesign
 fn square_check_width(ui: &egui::Ui, label: &str) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -2988,6 +2989,7 @@ fn square_check_width(ui: &egui::Ui, label: &str) -> f32 {
 /// A compact square checkbox. The themed one is round and tall enough to nudge
 /// the dialog taller, and this line has to stay quiet under the buttons.
 /// Returns true when the value changed.
+#[allow(dead_code)] // dormant chrome helpers, kept for the planned redesign
 fn square_check(
     ui: &mut egui::Ui,
     pos: egui::Pos2,

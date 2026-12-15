@@ -21,7 +21,7 @@ impl CutGutApp {
         let palette = Palette::get(ui);
         let frame = egui::Frame::new()
             .fill(theme::opaque_window_fill(ui.style()))
-            .stroke(Stroke::new(1.0, palette.line))
+            .stroke(Stroke::new(1.0_f32, palette.line))
             .corner_radius(egui::CornerRadius::same(10))
             .shadow(egui::Shadow::default())
             .inner_margin(18.0);
@@ -119,7 +119,7 @@ pub(super) fn app_list_editor(
                     let mut clicked = false;
                     egui::Frame::new()
                         .fill(palette.raised)
-                        .stroke(Stroke::new(1.0, palette.line))
+                        .stroke(Stroke::new(1.0_f32, palette.line))
                         .corner_radius(4)
                         .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
@@ -201,7 +201,7 @@ pub(super) fn app_list_editor(
                 if widgets::icon_square(
                     ui,
                     Icon::Plus,
-                    &t(lang, "recorder_audio_show_sounding"),
+                    t(lang, "recorder_audio_show_sounding"),
                     22.0,
                 )
                 .clicked()
@@ -237,6 +237,7 @@ pub(super) fn app_list_editor(
 /// side by side — a green + for Always capture and a red ban sign for Never
 /// capture — so it is never ambiguous where a click will file the app.
 /// Returns true when a row added an app to either list.
+#[allow(clippy::too_many_arguments)] // picker over live UI state; see params
 pub(super) fn sounding_apps_picker(
     ui: &mut egui::Ui,
     lang: Lang,
@@ -265,7 +266,7 @@ pub(super) fn sounding_apps_picker(
                 .color(palette.muted),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_square(ui, Icon::Refresh, &t(lang, "recorder_audio_refresh"), 24.0)
+            if widgets::icon_square(ui, Icon::Refresh, t(lang, "recorder_audio_refresh"), 24.0)
                 .clicked()
             {
                 *cache = crate::recorder_engine::list_audio_session_apps();

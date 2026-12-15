@@ -719,8 +719,10 @@ mod tests {
     fn pause_on_minimize_round_trips_and_defaults_on() {
         // Files without the key (older builds) keep the default: on.
         assert!(Settings::parse("version=2\n").pause_on_minimize);
-        let mut settings = Settings::default();
-        settings.pause_on_minimize = false;
+        let settings = Settings {
+            pause_on_minimize: false,
+            ..Default::default()
+        };
         let encoded = settings.encode();
         assert!(encoded.contains("pause_on_minimize=false"));
         assert!(!Settings::parse(&encoded).pause_on_minimize);
@@ -730,8 +732,10 @@ mod tests {
     fn launch_on_startup_round_trips_and_defaults_off() {
         // Files without the key (older builds) keep the default: off.
         assert!(!Settings::parse("version=2\n").launch_on_startup);
-        let mut settings = Settings::default();
-        settings.launch_on_startup = true;
+        let settings = Settings {
+            launch_on_startup: true,
+            ..Default::default()
+        };
         let encoded = settings.encode();
         assert!(encoded.contains("launch_on_startup=true"));
         assert!(Settings::parse(&encoded).launch_on_startup);
@@ -780,28 +784,30 @@ mod tests {
 
     #[test]
     fn recorder_preferences_round_trip_and_clamp() {
-        let mut settings = Settings::default();
-        settings.recorder = RecorderSettings {
-            enabled: true,
-            clip_seconds: 90,
-            fps: 120,
-            monitor: 1,
-            monitor_follow_focus: false,
-            audio_mode: 1,
-            audio_auto_detect: false,
-            audio_threshold_db: -30.5,
-            audio_include_apps: vec!["chrome".into(), "spotify".into()],
-            audio_exclude_apps: vec!["teams".into()],
-            include_mic: false,
-            microphone_id: "{0.0.1.00000000}.{user-chosen-mic}".to_string(),
-            microphone_label: "Yeti X (USB)".to_string(),
-            include_discord: false,
-            encoder: 1,
-            format: 0,
-            bitrate_mbps: 35,
-            hotkey: "ctrl+alt+f10".to_string(),
-            clips_dir: "D:/Clips".to_string(),
-            organize_by_app: false,
+        let settings = Settings {
+            recorder: RecorderSettings {
+                enabled: true,
+                clip_seconds: 90,
+                fps: 120,
+                monitor: 1,
+                monitor_follow_focus: false,
+                audio_mode: 1,
+                audio_auto_detect: false,
+                audio_threshold_db: -30.5,
+                audio_include_apps: vec!["chrome".into(), "spotify".into()],
+                audio_exclude_apps: vec!["teams".into()],
+                include_mic: false,
+                microphone_id: "{0.0.1.00000000}.{user-chosen-mic}".to_string(),
+                microphone_label: "Yeti X (USB)".to_string(),
+                include_discord: false,
+                encoder: 1,
+                format: 0,
+                bitrate_mbps: 35,
+                hotkey: "ctrl+alt+f10".to_string(),
+                clips_dir: "D:/Clips".to_string(),
+                organize_by_app: false,
+            },
+            ..Default::default()
         };
         let restored = Settings::parse(&settings.encode());
         assert_eq!(restored.recorder, settings.recorder);

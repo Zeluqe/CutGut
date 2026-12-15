@@ -1162,7 +1162,7 @@ impl Gallery {
                                     if action_button(
                                         ui,
                                         Icon::Merge,
-                                        &merge_label,
+                                        merge_label,
                                         BtnKind::Glass,
                                         false,
                                     ) {
@@ -1173,7 +1173,7 @@ impl Gallery {
                                     && action_button(
                                         ui,
                                         Icon::Refresh,
-                                        &t(lang, "preview_reset_levels"),
+                                        t(lang, "preview_reset_levels"),
                                         BtnKind::Glass,
                                         false,
                                     )
