@@ -5,9 +5,9 @@
 //! `app/mod.rs`; the module path stays `crate::app::tests`.
 
 use super::{
-    audio_bitrate_split, codec_hint, frame_step_position, preview_track_mix,
-    ribbon_paper_texture, ribbon_path, size_delta, tick_label, tick_step, timeline_window,
-    update_is_silenced, version_line, zoomed_window, CleanupRequest, OriginalFile, Playback,
+    audio_bitrate_split, codec_hint, frame_step_position, preview_track_mix, ribbon_paper_texture,
+    ribbon_path, size_delta, tick_label, tick_step, timeline_window, update_is_silenced,
+    version_line, zoomed_window, CleanupRequest, OriginalFile, Playback,
 };
 use cutgut::plan::AudioTrackMode;
 
@@ -208,15 +208,14 @@ fn the_preview_mix_only_carries_checked_tracks() {
     // No selection yet, a stale-length one, or a single-track clip keeps
     // the player's plain stream (None).
     assert_eq!(preview_track_mix(&streams, None, None), None);
-    assert_eq!(preview_track_mix(&streams, Some(&[true, false]), None), None);
+    assert_eq!(
+        preview_track_mix(&streams, Some(&[true, false]), None),
+        None
+    );
     assert_eq!(preview_track_mix(&streams[..1], Some(&[true]), None), None);
     // Card gains ride along per checked track; missing entries keep 100%.
     assert_eq!(
-        preview_track_mix(
-            &streams,
-            Some(&[true, true, false]),
-            Some(&[50.0, 150.0])
-        ),
+        preview_track_mix(&streams, Some(&[true, true, false]), Some(&[50.0, 150.0])),
         Some(vec![(0, 50.0), (1, 150.0)])
     );
 }

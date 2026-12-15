@@ -97,9 +97,8 @@ fn set_run_value(exe: &std::path::Path) {
     }
     let name_wide = wide_z(AUTOSTART_VALUE);
     let data_wide = wide_z(&command);
-    let data_bytes: &[u8] = unsafe {
-        std::slice::from_raw_parts(data_wide.as_ptr().cast::<u8>(), data_wide.len() * 2)
-    };
+    let data_bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(data_wide.as_ptr().cast::<u8>(), data_wide.len() * 2) };
     let result = unsafe {
         RegSetValueExW(
             handle,
@@ -156,8 +155,8 @@ fn remove_startup_shortcuts() {
     let Some(appdata) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) else {
         return;
     };
-    let dir = std::path::PathBuf::from(appdata)
-        .join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+    let dir =
+        std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
     let Ok(entries) = std::fs::read_dir(&dir) else {
         return;
     };
@@ -556,7 +555,6 @@ impl CutGutApp {
                 self.update_rx = None;
                 self.update_manual = false;
                 self.update_status = status;
-
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -616,7 +614,8 @@ impl CutGutApp {
                 self.update_download_error = Some(error);
             }
             Err(mpsc::TryRecvError::Empty) => {
-                self.ctx.request_repaint_after(std::time::Duration::from_millis(120));
+                self.ctx
+                    .request_repaint_after(std::time::Duration::from_millis(120));
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.update_download = None;
@@ -659,7 +658,10 @@ impl CutGutApp {
                 }
                 RecorderEvent::ClipReady { .. } => {
                     self.gallery.reload();
-                    self.show_toast_kind(ToastKind::Success, t(self.lang, "recorder_clip_saved").to_string());
+                    self.show_toast_kind(
+                        ToastKind::Success,
+                        t(self.lang, "recorder_clip_saved").to_string(),
+                    );
                 }
                 RecorderEvent::Warning(message) => {
                     self.show_toast(message);
@@ -713,10 +715,7 @@ impl CutGutApp {
                         self.tray = Some(tray);
                     }
                     Err(error) => {
-                        crate::log::write(
-                            "app",
-                            format!("tray icon creation failed: {error}"),
-                        );
+                        crate::log::write("app", format!("tray icon creation failed: {error}"));
                         self.tray_failed = true;
                     }
                 }
@@ -765,7 +764,8 @@ impl CutGutApp {
             match event {
                 TrayEvent::Open => {
                     self.window_hidden_to_tray = false;
-                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    self.ctx
+                        .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     self.ctx
                         .send_viewport_cmd(egui::ViewportCommand::Visible(true));

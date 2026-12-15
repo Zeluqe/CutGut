@@ -8,12 +8,17 @@
 //! `pub(super)` methods. Shared widgets (cards, headings, rows) stay
 //! in the parent module and are reached through `super::*`.
 
-use super::*;
 use super::recording::{app_list_editor, sounding_apps_picker};
+use super::*;
 use crate::app::ToastKind;
 
 impl CutGutApp {
-    pub(super) fn general_settings(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, lang: Lang) -> bool {
+    pub(super) fn general_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        lang: Lang,
+    ) -> bool {
         let card = settings_card(Palette::get(ui));
         let flash = self.search_flash;
         let mut changed = glass_card_key(
@@ -426,9 +431,9 @@ impl CutGutApp {
                                     // click. Inert unless the env var is set.
                                     static QA_FOLDER_MENU: std::sync::OnceLock<bool> =
                                         std::sync::OnceLock::new();
-                                    if *QA_FOLDER_MENU
-                                        .get_or_init(|| crate::app::qa_env("CUTGUT_FOLDER_MENU").is_some())
-                                        && index + 1 == folders.len()
+                                    if *QA_FOLDER_MENU.get_or_init(|| {
+                                        crate::app::qa_env("CUTGUT_FOLDER_MENU").is_some()
+                                    }) && index + 1 == folders.len()
                                     {
                                         ui.ctx().memory_mut(|mem| {
                                             mem.open_popup(egui::Popup::default_response_id(&menu))
@@ -459,44 +464,48 @@ impl CutGutApp {
                                     widgets::opaque_menu(
                                         egui::Popup::menu(&menu).width(widest + 44.0),
                                         |ui| {
-                                        for (enabled, label, command) in [
-                                            (true, "open_folder", FolderAction::Open(index)),
-                                            (
-                                                true,
-                                                "replace_gallery_folder",
-                                                FolderAction::Replace(index),
-                                            ),
-                                            (
-                                                index > 0,
-                                                "move_folder_up",
-                                                FolderAction::Move(index, index.saturating_sub(1)),
-                                            ),
-                                            (
-                                                index + 1 < folders.len(),
-                                                "move_folder_down",
-                                                FolderAction::Move(index, index + 1),
-                                            ),
-                                        ] {
-                                            if ui
-                                                .add_enabled_ui(enabled, |ui| {
-                                                    widgets::menu_row_sized(
-                                                        ui,
-                                                        None,
-                                                        t(lang, label),
-                                                        false,
-                                                        None,
-                                                        22.0,
-                                                        7.0,
-                                                    )
-                                                    .clicked()
-                                                })
-                                                .inner
-                                            {
-                                                action = Some(command);
-                                                ui.close();
+                                            for (enabled, label, command) in [
+                                                (true, "open_folder", FolderAction::Open(index)),
+                                                (
+                                                    true,
+                                                    "replace_gallery_folder",
+                                                    FolderAction::Replace(index),
+                                                ),
+                                                (
+                                                    index > 0,
+                                                    "move_folder_up",
+                                                    FolderAction::Move(
+                                                        index,
+                                                        index.saturating_sub(1),
+                                                    ),
+                                                ),
+                                                (
+                                                    index + 1 < folders.len(),
+                                                    "move_folder_down",
+                                                    FolderAction::Move(index, index + 1),
+                                                ),
+                                            ] {
+                                                if ui
+                                                    .add_enabled_ui(enabled, |ui| {
+                                                        widgets::menu_row_sized(
+                                                            ui,
+                                                            None,
+                                                            t(lang, label),
+                                                            false,
+                                                            None,
+                                                            22.0,
+                                                            7.0,
+                                                        )
+                                                        .clicked()
+                                                    })
+                                                    .inner
+                                                {
+                                                    action = Some(command);
+                                                    ui.close();
+                                                }
                                             }
-                                        }
-                                    });
+                                        },
+                                    );
                                     let width = ui.available_width();
                                     ui.allocate_ui_with_layout(
                                         Vec2::new(width, control_height),
@@ -772,16 +781,8 @@ impl CutGutApp {
                         for fps in [30u32, 60, 120] {
                             let selected = self.settings.recorder.fps == fps;
                             let label = fps.to_string();
-                            if widgets::menu_row_sized(
-                                ui,
-                                None,
-                                &label,
-                                selected,
-                                None,
-                                22.0,
-                                7.0,
-                            )
-                            .clicked()
+                            if widgets::menu_row_sized(ui, None, &label, selected, None, 22.0, 7.0)
+                                .clicked()
                                 && !selected
                             {
                                 self.settings.recorder.fps = fps;
@@ -806,16 +807,8 @@ impl CutGutApp {
                         ];
                         for (label, value) in options {
                             let selected = self.settings.recorder.monitor == value;
-                            if widgets::menu_row_sized(
-                                ui,
-                                None,
-                                &label,
-                                selected,
-                                None,
-                                22.0,
-                                7.0,
-                            )
-                            .clicked()
+                            if widgets::menu_row_sized(ui, None, &label, selected, None, 22.0, 7.0)
+                                .clicked()
                                 && !selected
                             {
                                 self.settings.recorder.monitor = value;
@@ -895,8 +888,7 @@ impl CutGutApp {
                 }
                 if self.settings.recorder.audio_mode != 1 {
                     let mut auto = self.settings.recorder.audio_auto_detect;
-                    if widgets::switch_row(ui, &mut auto, t(lang, "recorder_audio_auto"))
-                        .changed()
+                    if widgets::switch_row(ui, &mut auto, t(lang, "recorder_audio_auto")).changed()
                         && auto != self.settings.recorder.audio_auto_detect
                     {
                         self.settings.recorder.audio_auto_detect = auto;
@@ -924,182 +916,185 @@ impl CutGutApp {
                         ui.add_space(14.0);
                         let resp = ui.allocate_ui(egui::vec2(group_w, 0.0), |ui| {
                             let resp = ui.vertical(|ui| {
-                    settings_row(ui, t(lang, "recorder_audio_threshold"), |ui| {
-                        // Peak gate (dBFS): apps quieter than this count
-                        // as silent and earn no track of their own.
-                        let previous = *threshold_db;
-                        let (label_rect, _) = ui.allocate_exact_size(
-                            egui::vec2(92.0, widgets::SETTINGS_CONTROL_HEIGHT),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter().text(
-                            label_rect.right_center(),
-                            egui::Align2::RIGHT_CENTER,
-                            format!("{} dB", previous.round() as i32),
-                            egui::FontId::proportional(12.5),
-                            palette.text,
-                        );
-                        let mut db = previous;
-                        let slider = widgets::thin_slider(
-                            ui,
-                            &mut db,
-                            -60.0,
-                            0.0,
-                            96.0,
-                            palette.control_accent,
-                        );
-                        let db = db.round().clamp(-60.0, 0.0);
-                        if slider.changed() && db != previous {
-                            *threshold_db = db;
-                        }
-                        if slider.changed()
-                            && db != previous
-                            && (slider.drag_stopped() || !slider.dragged())
-                        {
-                            changed = true;
-                            restart = true;
-                        }
-                    });
-                    ui.label(
-                        RichText::new(t(lang, "recorder_audio_threshold_hint"))
-                            .size(11.0)
-                            .color(palette.muted),
-                    );
-                    ui.add_space(8.0);
-                    let picker_was_open =
-                        self.audio_include_picker_open || self.audio_exclude_picker_open;
-                    // Always-capture (left, green) and never-capture
-                    // (right, red) side by side, split by a hairline.
-                    // The content column is a fixed 520 px, so each
-                    // editor gets ~252 px — enough for name + dB + add.
-                    // Bindings are pre-taken so the editor closures can
-                    // capture plain locals instead of `self` fields.
-                    let include_list = &mut self.settings.recorder.audio_include_apps;
-                    let exclude_list = &mut self.settings.recorder.audio_exclude_apps;
-                    let exclude_snapshot = exclude_list.clone();
-                    let include_snapshot = include_list.clone();
-                    let include_picker = &mut self.audio_include_picker_open;
-                    let include_box_h = &mut self.audio_include_box_height;
-                    let exclude_box_h = &mut self.audio_exclude_box_height;
-                    // Both tag boxes stretch to the taller one's height
-                    // (measured last frame) so their bottoms align.
-                    let tag_box_target = (*include_box_h).max(*exclude_box_h);
-                    let list_info = &mut self.audio_list_info;
-                    let qa_scroll = self.audio_lists_qa_scroll;
-                    let apps_cache = &mut self.audio_apps_cache;
-                    let app_icons = self.gallery.game_icons();
-                    let col_w = (ui.available_width() - 17.0) / 2.0;
-                    let mut sep_x = 0.0f32;
-                    let mut cols_top = 0.0f32;
-                    let mut cols_bottom = 0.0f32;
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        // `allocate_ui` inherits the horizontal layout,
-                        // so each column re-declares a vertical one and
-                        // reports its real rect for the separator line.
-                        let left = ui.allocate_ui(egui::vec2(col_w, 0.0), |ui| {
-                            let resp = ui.vertical(|ui| {
-                                app_list_editor(
-                                    ui,
-                                    lang,
-                                    &palette,
-                                    "recorder_audio_include",
-                                    "recorder_audio_include_hint",
-                                    &mut *include_list,
-                                    &exclude_snapshot,
-                                    &mut *include_input,
-                                    &mut *include_picker,
-                                    tag_box_target,
-                                    &mut *include_box_h,
-                                    palette.good,
-                                    list_info,
-                                    qa_scroll,
-                                )
-                            });
-                            (resp.inner, resp.response.rect)
-                        });
-                        if left.inner.0 {
-                            changed = true;
-                            restart = true;
-                        }
-                        cols_top = left.inner.1.top();
-                        cols_bottom = left.inner.1.bottom();
-                        ui.add_space(8.0);
-                        let (sep_slot, _) = ui.allocate_exact_size(
-                            egui::vec2(1.0, 0.0),
-                            egui::Sense::hover(),
-                        );
-                        sep_x = sep_slot.center().x;
-                        ui.add_space(8.0);
-                        let right = ui.allocate_ui(egui::vec2(col_w, 0.0), |ui| {
-                            let resp = ui.vertical(|ui| {
-                                app_list_editor(
-                                    ui,
-                                    lang,
-                                    &palette,
-                                    "recorder_audio_exclude",
-                                    "recorder_audio_exclude_hint",
-                                    &mut *exclude_list,
-                                    &include_snapshot,
-                                    &mut *exclude_input,
-                                    &mut *include_picker,
-                                    tag_box_target,
-                                    &mut *exclude_box_h,
-                                    palette.danger,
-                                    list_info,
-                                    false,
-                                )
-                            });
-                            (resp.inner, resp.response.rect)
-                        });
-                        if right.inner.0 {
-                            changed = true;
-                            restart = true;
-                        }
-                        cols_bottom = cols_bottom.max(right.inner.1.bottom());
-                    });
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_max(
-                            egui::pos2(sep_x, cols_top),
-                            egui::pos2(sep_x + 1.0, cols_bottom),
-                        ),
-                        0,
-                        palette.line,
-                    );
-                    if *include_picker && !picker_was_open {
-                        *apps_cache = crate::recorder_engine::list_audio_session_apps();
-                    }
-                    if *include_picker {
-                        ui.add_space(10.0);
-                        // One shared picker spanning both columns in a
-                        // two-column grid. Text typed in either tag box
-                        // filters it (Always box wins).
-                        let needle = if include_input.trim().is_empty() {
-                            (*exclude_input).clone()
-                        } else {
-                            (*include_input).clone()
-                        };
-                        let picked = ui.allocate_ui(egui::vec2(ui.available_width(), 0.0), |ui| {
-                            let resp = ui.vertical(|ui| {
-                                sounding_apps_picker(
-                                    ui,
-                                    lang,
-                                    &palette,
-                                    app_icons,
-                                    &mut *apps_cache,
-                                    include_list,
-                                    exclude_list,
-                                    &needle,
-                                )
-                            });
-                            resp.inner
-                        });
-                        if picked.inner {
-                            changed = true;
-                            restart = true;
-                        }
-                    }
-                    ui.add_space(4.0);
+                                settings_row(ui, t(lang, "recorder_audio_threshold"), |ui| {
+                                    // Peak gate (dBFS): apps quieter than this count
+                                    // as silent and earn no track of their own.
+                                    let previous = *threshold_db;
+                                    let (label_rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(92.0, widgets::SETTINGS_CONTROL_HEIGHT),
+                                        egui::Sense::hover(),
+                                    );
+                                    ui.painter().text(
+                                        label_rect.right_center(),
+                                        egui::Align2::RIGHT_CENTER,
+                                        format!("{} dB", previous.round() as i32),
+                                        egui::FontId::proportional(12.5),
+                                        palette.text,
+                                    );
+                                    let mut db = previous;
+                                    let slider = widgets::thin_slider(
+                                        ui,
+                                        &mut db,
+                                        -60.0,
+                                        0.0,
+                                        96.0,
+                                        palette.control_accent,
+                                    );
+                                    let db = db.round().clamp(-60.0, 0.0);
+                                    if slider.changed() && db != previous {
+                                        *threshold_db = db;
+                                    }
+                                    if slider.changed()
+                                        && db != previous
+                                        && (slider.drag_stopped() || !slider.dragged())
+                                    {
+                                        changed = true;
+                                        restart = true;
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(t(lang, "recorder_audio_threshold_hint"))
+                                        .size(11.0)
+                                        .color(palette.muted),
+                                );
+                                ui.add_space(8.0);
+                                let picker_was_open = self.audio_include_picker_open
+                                    || self.audio_exclude_picker_open;
+                                // Always-capture (left, green) and never-capture
+                                // (right, red) side by side, split by a hairline.
+                                // The content column is a fixed 520 px, so each
+                                // editor gets ~252 px — enough for name + dB + add.
+                                // Bindings are pre-taken so the editor closures can
+                                // capture plain locals instead of `self` fields.
+                                let include_list = &mut self.settings.recorder.audio_include_apps;
+                                let exclude_list = &mut self.settings.recorder.audio_exclude_apps;
+                                let exclude_snapshot = exclude_list.clone();
+                                let include_snapshot = include_list.clone();
+                                let include_picker = &mut self.audio_include_picker_open;
+                                let include_box_h = &mut self.audio_include_box_height;
+                                let exclude_box_h = &mut self.audio_exclude_box_height;
+                                // Both tag boxes stretch to the taller one's height
+                                // (measured last frame) so their bottoms align.
+                                let tag_box_target = (*include_box_h).max(*exclude_box_h);
+                                let list_info = &mut self.audio_list_info;
+                                let qa_scroll = self.audio_lists_qa_scroll;
+                                let apps_cache = &mut self.audio_apps_cache;
+                                let app_icons = self.gallery.game_icons();
+                                let col_w = (ui.available_width() - 17.0) / 2.0;
+                                let mut sep_x = 0.0f32;
+                                let mut cols_top = 0.0f32;
+                                let mut cols_bottom = 0.0f32;
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    // `allocate_ui` inherits the horizontal layout,
+                                    // so each column re-declares a vertical one and
+                                    // reports its real rect for the separator line.
+                                    let left = ui.allocate_ui(egui::vec2(col_w, 0.0), |ui| {
+                                        let resp = ui.vertical(|ui| {
+                                            app_list_editor(
+                                                ui,
+                                                lang,
+                                                &palette,
+                                                "recorder_audio_include",
+                                                "recorder_audio_include_hint",
+                                                &mut *include_list,
+                                                &exclude_snapshot,
+                                                &mut *include_input,
+                                                &mut *include_picker,
+                                                tag_box_target,
+                                                &mut *include_box_h,
+                                                palette.good,
+                                                list_info,
+                                                qa_scroll,
+                                            )
+                                        });
+                                        (resp.inner, resp.response.rect)
+                                    });
+                                    if left.inner.0 {
+                                        changed = true;
+                                        restart = true;
+                                    }
+                                    cols_top = left.inner.1.top();
+                                    cols_bottom = left.inner.1.bottom();
+                                    ui.add_space(8.0);
+                                    let (sep_slot, _) = ui.allocate_exact_size(
+                                        egui::vec2(1.0, 0.0),
+                                        egui::Sense::hover(),
+                                    );
+                                    sep_x = sep_slot.center().x;
+                                    ui.add_space(8.0);
+                                    let right = ui.allocate_ui(egui::vec2(col_w, 0.0), |ui| {
+                                        let resp = ui.vertical(|ui| {
+                                            app_list_editor(
+                                                ui,
+                                                lang,
+                                                &palette,
+                                                "recorder_audio_exclude",
+                                                "recorder_audio_exclude_hint",
+                                                &mut *exclude_list,
+                                                &include_snapshot,
+                                                &mut *exclude_input,
+                                                &mut *include_picker,
+                                                tag_box_target,
+                                                &mut *exclude_box_h,
+                                                palette.danger,
+                                                list_info,
+                                                false,
+                                            )
+                                        });
+                                        (resp.inner, resp.response.rect)
+                                    });
+                                    if right.inner.0 {
+                                        changed = true;
+                                        restart = true;
+                                    }
+                                    cols_bottom = cols_bottom.max(right.inner.1.bottom());
+                                });
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_max(
+                                        egui::pos2(sep_x, cols_top),
+                                        egui::pos2(sep_x + 1.0, cols_bottom),
+                                    ),
+                                    0,
+                                    palette.line,
+                                );
+                                if *include_picker && !picker_was_open {
+                                    *apps_cache = crate::recorder_engine::list_audio_session_apps();
+                                }
+                                if *include_picker {
+                                    ui.add_space(10.0);
+                                    // One shared picker spanning both columns in a
+                                    // two-column grid. Text typed in either tag box
+                                    // filters it (Always box wins).
+                                    let needle = if include_input.trim().is_empty() {
+                                        (*exclude_input).clone()
+                                    } else {
+                                        (*include_input).clone()
+                                    };
+                                    let picked = ui.allocate_ui(
+                                        egui::vec2(ui.available_width(), 0.0),
+                                        |ui| {
+                                            let resp = ui.vertical(|ui| {
+                                                sounding_apps_picker(
+                                                    ui,
+                                                    lang,
+                                                    &palette,
+                                                    app_icons,
+                                                    &mut *apps_cache,
+                                                    include_list,
+                                                    exclude_list,
+                                                    &needle,
+                                                )
+                                            });
+                                            resp.inner
+                                        },
+                                    );
+                                    if picked.inner {
+                                        changed = true;
+                                        restart = true;
+                                    }
+                                }
+                                ui.add_space(4.0);
                             });
                             resp.response.rect
                         });
@@ -1141,29 +1136,41 @@ impl CutGutApp {
                         t(lang, "recorder_mic").to_string()
                     };
                     settings_row(ui, t(lang, "recorder_mic_device"), |ui| {
-                        widgets::settings_combo(ui, "recorder_mic_device", &mic_current, 236.0, |ui| {
-                            let options: Vec<(String, String, String)> = std::iter::once((
-                                String::new(),
-                                String::new(),
-                                t(lang, "recorder_mic_default").to_string(),
-                            ))
-                            .chain(self.mic_devices.iter().map(|device| {
-                                (device.id.clone(), device.label.clone(), device.label.clone())
-                            }))
-                            .collect();
-                            for (id, label, shown) in options {
-                                let selected = self.settings.recorder.microphone_id == id;
-                                if widgets::menu_row_sized(ui, None, &shown, selected, None, 22.0, 7.0)
+                        widgets::settings_combo(
+                            ui,
+                            "recorder_mic_device",
+                            &mic_current,
+                            236.0,
+                            |ui| {
+                                let options: Vec<(String, String, String)> = std::iter::once((
+                                    String::new(),
+                                    String::new(),
+                                    t(lang, "recorder_mic_default").to_string(),
+                                ))
+                                .chain(self.mic_devices.iter().map(|device| {
+                                    (
+                                        device.id.clone(),
+                                        device.label.clone(),
+                                        device.label.clone(),
+                                    )
+                                }))
+                                .collect();
+                                for (id, label, shown) in options {
+                                    let selected = self.settings.recorder.microphone_id == id;
+                                    if widgets::menu_row_sized(
+                                        ui, None, &shown, selected, None, 22.0, 7.0,
+                                    )
                                     .clicked()
-                                    && !selected
-                                {
-                                    self.settings.recorder.microphone_id = id;
-                                    self.settings.recorder.microphone_label = label;
-                                    changed = true;
-                                    restart = true;
+                                        && !selected
+                                    {
+                                        self.settings.recorder.microphone_id = id;
+                                        self.settings.recorder.microphone_label = label;
+                                        changed = true;
+                                        restart = true;
+                                    }
                                 }
-                            }
-                        });
+                            },
+                        );
                         if widgets::icon_square(
                             ui,
                             Icon::Refresh,
@@ -1241,16 +1248,8 @@ impl CutGutApp {
                                 label_key.to_string()
                             };
                             let selected = self.settings.recorder.encoder == value;
-                            if widgets::menu_row_sized(
-                                ui,
-                                None,
-                                &label,
-                                selected,
-                                None,
-                                22.0,
-                                7.0,
-                            )
-                            .clicked()
+                            if widgets::menu_row_sized(ui, None, &label, selected, None, 22.0, 7.0)
+                                .clicked()
                                 && !selected
                             {
                                 self.settings.recorder.encoder = value;
@@ -1281,10 +1280,8 @@ impl CutGutApp {
                         },
                     );
                     widgets::settings_combo(ui, "recorder_format", current, 172.0, |ui| {
-                        let options: [(&str, u8); 2] = [
-                            ("recorder_format_av1", 1),
-                            ("recorder_format_h264", 0),
-                        ];
+                        let options: [(&str, u8); 2] =
+                            [("recorder_format_av1", 1), ("recorder_format_h264", 0)];
                         for (label_key, value) in options {
                             let selected = self.settings.recorder.format == value;
                             if widgets::menu_row_sized(
@@ -1405,12 +1402,8 @@ impl CutGutApp {
                 // NVIDIA-style layout: clips land in a subfolder named
                 // after the game/app inside the clips folder.
                 let mut organize = self.settings.recorder.organize_by_app;
-                if widgets::switch_row(
-                    ui,
-                    &mut organize,
-                    t(lang, "recorder_organize_by_app"),
-                )
-                .changed()
+                if widgets::switch_row(ui, &mut organize, t(lang, "recorder_organize_by_app"))
+                    .changed()
                     && organize != self.settings.recorder.organize_by_app
                 {
                     self.settings.recorder.organize_by_app = organize;
@@ -1514,11 +1507,7 @@ impl CutGutApp {
                     ("CPU", t(lang, "recorder_encoder_info_cpu")),
                 ] {
                     ui.label(RichText::new(lead).strong().size(13.0).color(palette.text));
-                    ui.label(
-                        RichText::new(body)
-                            .size(12.5)
-                            .color(palette.muted),
-                    );
+                    ui.label(RichText::new(body).size(12.5).color(palette.muted));
                     ui.add_space(6.0);
                 }
                 ui.separator();
@@ -1581,130 +1570,141 @@ impl CutGutApp {
         let card = settings_card(palette);
 
         let hero_fill = icons::lerp_color(theme::glass_card(palette), tint, 0.07);
-        glass_card_key(ui, card.fill(hero_fill), "updates", self.search_flash, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let heading = section_heading(ui, t(lang, title));
-                if let Some(error) = &failure {
-                    heading.on_hover_text(error);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    check = ui
-                        .add_enabled_ui(!checking, |ui| {
-                            widgets::icon_button(
-                                ui,
-                                Icon::Refresh,
-                                t(lang, "check_now"),
-                                BtnKind::Secondary,
-                                0.0,
-                            )
-                            .clicked()
-                        })
-                        .inner;
-                    if checking {
-                        ui.add(egui::Spinner::new().size(15.0).color(tint));
-                    }
-                });
-            });
-            if let Some(release) = &available {
-                ui.add_space(4.0);
-                ui.label(
-                    theme::mono(build_label(&release.version, &release.date))
-                        .size(12.5)
-                        .color(palette.text),
-                );
-                let bullets = update::summary_bullets(&release.notes, 3, 120);
-                if !bullets.is_empty() {
-                    ui.add_space(8.0);
-                    for bullet in &bullets {
-                        changelog_row(ui, bullet, palette);
-                    }
-                }
-                ui.add_space(12.0);
+        glass_card_key(
+            ui,
+            card.fill(hero_fill),
+            "updates",
+            self.search_flash,
+            |ui| {
+                ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    if downloading {
-                        let percent = (progress.unwrap_or_default() * 100.0).round() as i32;
-                        let label = format!("{} {percent}%", t(lang, "download_progress"));
-                        let response = widgets::icon_button_sized(
+                    let heading = section_heading(ui, t(lang, title));
+                    if let Some(error) = &failure {
+                        heading.on_hover_text(error);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        check = ui
+                            .add_enabled_ui(!checking, |ui| {
+                                widgets::icon_button(
+                                    ui,
+                                    Icon::Refresh,
+                                    t(lang, "check_now"),
+                                    BtnKind::Secondary,
+                                    0.0,
+                                )
+                                .clicked()
+                            })
+                            .inner;
+                        if checking {
+                            ui.add(egui::Spinner::new().size(15.0).color(tint));
+                        }
+                    });
+                });
+                if let Some(release) = &available {
+                    ui.add_space(4.0);
+                    ui.label(
+                        theme::mono(build_label(&release.version, &release.date))
+                            .size(12.5)
+                            .color(palette.text),
+                    );
+                    let bullets = update::summary_bullets(&release.notes, 3, 120);
+                    if !bullets.is_empty() {
+                        ui.add_space(8.0);
+                        for bullet in &bullets {
+                            changelog_row(ui, bullet, palette);
+                        }
+                    }
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if downloading {
+                            let percent = (progress.unwrap_or_default() * 100.0).round() as i32;
+                            let label = format!("{} {percent}%", t(lang, "download_progress"));
+                            let response = widgets::icon_button_sized(
+                                ui,
+                                Icon::Upload,
+                                &label,
+                                BtnKind::Primary,
+                                0.0,
+                                ACTION_HEIGHT,
+                            );
+                            download_progress_bar(
+                                ui,
+                                &response,
+                                progress.unwrap_or_default(),
+                                palette,
+                            );
+                        } else if widgets::icon_button_sized(
                             ui,
                             Icon::Upload,
-                            &label,
+                            t(lang, "download_restart"),
                             BtnKind::Primary,
                             0.0,
                             ACTION_HEIGHT,
+                        )
+                        .clicked()
+                        {
+                            start_download = true;
+                        }
+                        // A ghost button: the changelog is the secondary path, so
+                        // it must not compete with the solid primary.
+                        if widgets::icon_button_sized(
+                            ui,
+                            Icon::External,
+                            t(lang, "view_update"),
+                            BtnKind::Ghost,
+                            0.0,
+                            ACTION_HEIGHT,
+                        )
+                        .clicked()
+                        {
+                            details = true;
+                        }
+                    });
+                    if downloaded {
+                        ui.add_space(7.0);
+                        ui.label(
+                            RichText::new(t(lang, "download_done_hint"))
+                                .size(11.5)
+                                .color(palette.good),
                         );
-                        download_progress_bar(ui, &response, progress.unwrap_or_default(), palette);
-                    } else if widgets::icon_button_sized(
-                        ui,
-                        Icon::Upload,
-                        t(lang, "download_restart"),
-                        BtnKind::Primary,
-                        0.0,
-                        ACTION_HEIGHT,
-                    )
-                    .clicked()
-                    {
-                        start_download = true;
                     }
-                    // A ghost button: the changelog is the secondary path, so
-                    // it must not compete with the solid primary.
-                    if widgets::icon_button_sized(
-                        ui,
-                        Icon::External,
-                        t(lang, "view_update"),
-                        BtnKind::Ghost,
-                        0.0,
-                        ACTION_HEIGHT,
-                    )
-                    .clicked()
-                    {
-                        details = true;
-                    }
-                });
-                if downloaded {
-                    ui.add_space(7.0);
-                    ui.label(
-                        RichText::new(t(lang, "download_done_hint"))
-                            .size(11.5)
-                            .color(palette.good),
-                    );
                 }
-            }
-            if let Some(error) = &download_error {
-                ui.add_space(7.0);
-                ui.label(RichText::new(error).size(11.5).color(palette.danger));
-            }
-            ui.add_space(12.0);
-            let rule = ui.available_rect_before_wrap();
-            ui.painter().hline(
-                rule.x_range(),
-                ui.cursor().top(),
-                Stroke::new(1.0_f32, theme::glass_edge(palette, 30)),
-            );
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(t(lang, "installed_version"))
-                        .size(12.0)
-                        .color(palette.muted),
+                if let Some(error) = &download_error {
+                    ui.add_space(7.0);
+                    ui.label(RichText::new(error).size(11.5).color(palette.danger));
+                }
+                ui.add_space(12.0);
+                let rule = ui.available_rect_before_wrap();
+                ui.painter().hline(
+                    rule.x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0_f32, theme::glass_edge(palette, 30)),
                 );
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
                     ui.label(
-                        theme::mono(update::current_label())
-                            .size(11.5)
+                        RichText::new(t(lang, "installed_version"))
+                            .size(12.0)
                             .color(palette.muted),
                     );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            theme::mono(update::current_label())
+                                .size(11.5)
+                                .color(palette.muted),
+                        );
+                    });
                 });
-            });
-            ui.add_space(2.0);
-            changed = widgets::switch_row(
-                ui,
-                &mut self.settings.update_check,
-                t(lang, "check_updates_startup"),
-            )
-            .changed();
-        });
+                ui.add_space(2.0);
+                changed = widgets::switch_row(
+                    ui,
+                    &mut self.settings.update_check,
+                    t(lang, "check_updates_startup"),
+                )
+                .changed();
+            },
+        );
 
         ui.add_space(CARD_GAP);
         glass_card_key(ui, card, "channel", self.search_flash, |ui| {
@@ -1731,15 +1731,9 @@ impl CutGutApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     // A labelled link instead of an arrow: the history is
                     // already open here, so the control is "see it on GitHub".
-                    if widgets::icon_button(
-                        ui,
-                        Icon::GitHub,
-                        "GitHub",
-                        BtnKind::Ghost,
-                        0.0,
-                    )
-                    .on_hover_text(t(lang, "all_releases"))
-                    .clicked()
+                    if widgets::icon_button(ui, Icon::GitHub, "GitHub", BtnKind::Ghost, 0.0)
+                        .on_hover_text(t(lang, "all_releases"))
+                        .clicked()
                     {
                         update::open(update::RELEASES);
                     }
@@ -1883,9 +1877,7 @@ fn changelog_row(ui: &mut egui::Ui, text: &str, palette: Palette) {
 /// pushing the line taller and knocking the text off its baseline.
 fn tag_chip(ui: &mut egui::Ui, label: &str, ink: egui::Color32, fill: egui::Color32) {
     let font = FontId::proportional(10.0);
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_uppercase(), font, ink);
+    let galley = ui.painter().layout_no_wrap(label.to_uppercase(), font, ink);
     let size = Vec2::new(galley.size().x + 12.0, 15.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, 7, fill);
@@ -1919,10 +1911,8 @@ fn release_timeline(ui: &mut egui::Ui, lang: Lang, rows: &[HistoryRow], palette:
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     let version = ui.add(
-                        egui::Label::new(
-                            theme::mono(&row.version).size(12.5).color(palette.text),
-                        )
-                        .sense(Sense::click()),
+                        egui::Label::new(theme::mono(&row.version).size(12.5).color(palette.text))
+                            .sense(Sense::click()),
                     );
                     if version
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1933,7 +1923,12 @@ fn release_timeline(ui: &mut egui::Ui, lang: Lang, rows: &[HistoryRow], palette:
                     if row.tag == "tag_installed" {
                         installed_chip(ui, t(lang, row.tag));
                     } else if !row.tag.is_empty() {
-                        tag_chip(ui, t(lang, row.tag), row.color, row.color.gamma_multiply(0.18));
+                        tag_chip(
+                            ui,
+                            t(lang, row.tag),
+                            row.color,
+                            row.color.gamma_multiply(0.18),
+                        );
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1953,9 +1948,7 @@ fn release_timeline(ui: &mut egui::Ui, lang: Lang, rows: &[HistoryRow], palette:
                             ui.set_width(width);
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(note.clone())
-                                        .size(11.5)
-                                        .color(palette.muted),
+                                    RichText::new(note.clone()).size(11.5).color(palette.muted),
                                 )
                                 .wrap(),
                             );
@@ -1997,7 +1990,8 @@ fn channel_switch(ui: &mut egui::Ui, current: &mut UpdateChannel, lang: Lang) ->
     let height = 27.0;
     let total = widths.iter().sum::<f32>() + 4.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(total, height), Sense::hover());
-    ui.painter().rect_filled(rect, 7, theme::glass_track(palette));
+    ui.painter()
+        .rect_filled(rect, 7, theme::glass_track(palette));
     let mut changed = false;
     let mut x = rect.left() + 2.0;
     for (index, channel) in UpdateChannel::ALL.into_iter().enumerate() {
@@ -2020,7 +2014,11 @@ fn channel_switch(ui: &mut egui::Ui, current: &mut UpdateChannel, lang: Lang) ->
                 .rect_filled(segment, 5, theme::glass_edge(palette, 14));
         }
         let color = if selected {
-            icons::lerp_color(palette.accent, egui::Color32::WHITE, if palette.dark { 0.55 } else { 0.0 })
+            icons::lerp_color(
+                palette.accent,
+                egui::Color32::WHITE,
+                if palette.dark { 0.55 } else { 0.0 },
+            )
         } else {
             palette.muted
         };
@@ -2215,12 +2213,7 @@ pub(super) enum FolderAction {
 /// The output folder as one integrated bar: a folder glyph, the path, a dot
 /// that says whether the folder is still there and the three actions that
 /// belong to it. Shaped like an address bar, because that is what it is.
-fn output_bar(
-    ui: &mut egui::Ui,
-    path: &str,
-    palette: Palette,
-    lang: Lang,
-) -> Option<OutputAction> {
+fn output_bar(ui: &mut egui::Ui, path: &str, palette: Palette, lang: Lang) -> Option<OutputAction> {
     let mut action = None;
     let exists = Path::new(path).is_dir();
     let fill = if palette.dark {
@@ -2248,8 +2241,7 @@ fn output_bar(
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 7.0;
-                        let (glyph, _) =
-                            ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                        let (glyph, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
                         icons::paint(ui.painter(), Icon::Folder, glyph, palette.muted, 1.4);
                         let (dot, response) =
                             ui.allocate_exact_size(Vec2::new(7.0, 15.0), Sense::hover());
@@ -2277,20 +2269,18 @@ fn output_bar(
 fn primary_pill(ui: &mut egui::Ui, lang: Lang, palette: Palette) {
     let text = t(lang, "primary_short").to_uppercase();
     let accent = palette.accent;
-    let luminance =
-        (0.299 * f32::from(accent.r()) + 0.587 * f32::from(accent.g()) + 0.114 * f32::from(accent.b()))
-            / 255.0;
+    let luminance = (0.299 * f32::from(accent.r())
+        + 0.587 * f32::from(accent.g())
+        + 0.114 * f32::from(accent.b()))
+        / 255.0;
     let ink = if luminance > 0.62 {
         egui::Color32::from_rgb(28, 30, 36)
     } else {
         egui::Color32::WHITE
     };
     let font = FontId::new(9.5, egui::FontFamily::Name("Geist Mono".into()));
-    let galley =
-        ui.painter()
-            .layout_no_wrap(text, font, ink);
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(galley.size().x + 26.0, 17.0), Sense::hover());
+    let galley = ui.painter().layout_no_wrap(text, font, ink);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 26.0, 17.0), Sense::hover());
     ui.painter().rect_filled(rect, 8, accent);
     // One bright pixel along the top edge: glass, not a flat sticker.
     let top = egui::Rect::from_min_max(

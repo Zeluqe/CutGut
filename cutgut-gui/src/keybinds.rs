@@ -90,7 +90,9 @@ impl Action {
     }
 
     pub fn in_context(context: Context) -> impl Iterator<Item = Self> {
-        Self::ALL.into_iter().filter(move |action| action.context() == context)
+        Self::ALL
+            .into_iter()
+            .filter(move |action| action.context() == context)
     }
 
     /// Stable id used in settings.ini; never renamed once shipped.
@@ -186,11 +188,23 @@ pub struct Binding {
 
 impl Binding {
     pub const fn plain(key: Key) -> Self {
-        Self { key, ctrl: false, shift: false, alt: false, unbound: false }
+        Self {
+            key,
+            ctrl: false,
+            shift: false,
+            alt: false,
+            unbound: false,
+        }
     }
 
     pub const fn with_ctrl(key: Key) -> Self {
-        Self { key, ctrl: true, shift: false, alt: false, unbound: false }
+        Self {
+            key,
+            ctrl: true,
+            shift: false,
+            alt: false,
+            unbound: false,
+        }
     }
 
     /// Exact comparison: a plain `F` must not fire while Shift is held. `+` is
@@ -305,18 +319,54 @@ pub fn vk_for_binding(binding: Binding) -> Option<(u32, u32)> {
         modifiers |= 0x0004; // MOD_SHIFT
     }
     let vk = match binding.key {
-        Key::A => 0x41, Key::B => 0x42, Key::C => 0x43, Key::D => 0x44, Key::E => 0x45,
-        Key::F => 0x46, Key::G => 0x47, Key::H => 0x48, Key::I => 0x49, Key::J => 0x4A,
-        Key::K => 0x4B, Key::L => 0x4C, Key::M => 0x4D, Key::N => 0x4E, Key::O => 0x4F,
-        Key::P => 0x50, Key::Q => 0x51, Key::R => 0x52, Key::S => 0x53, Key::T => 0x54,
-        Key::U => 0x55, Key::V => 0x56, Key::W => 0x57, Key::X => 0x58, Key::Y => 0x59,
+        Key::A => 0x41,
+        Key::B => 0x42,
+        Key::C => 0x43,
+        Key::D => 0x44,
+        Key::E => 0x45,
+        Key::F => 0x46,
+        Key::G => 0x47,
+        Key::H => 0x48,
+        Key::I => 0x49,
+        Key::J => 0x4A,
+        Key::K => 0x4B,
+        Key::L => 0x4C,
+        Key::M => 0x4D,
+        Key::N => 0x4E,
+        Key::O => 0x4F,
+        Key::P => 0x50,
+        Key::Q => 0x51,
+        Key::R => 0x52,
+        Key::S => 0x53,
+        Key::T => 0x54,
+        Key::U => 0x55,
+        Key::V => 0x56,
+        Key::W => 0x57,
+        Key::X => 0x58,
+        Key::Y => 0x59,
         Key::Z => 0x5A,
-        Key::Num0 => 0x30, Key::Num1 => 0x31, Key::Num2 => 0x32, Key::Num3 => 0x33,
-        Key::Num4 => 0x34, Key::Num5 => 0x35, Key::Num6 => 0x36, Key::Num7 => 0x37,
-        Key::Num8 => 0x38, Key::Num9 => 0x39,
-        Key::F1 => 0x70, Key::F2 => 0x71, Key::F3 => 0x72, Key::F4 => 0x73, Key::F5 => 0x74,
-        Key::F6 => 0x75, Key::F7 => 0x76, Key::F8 => 0x77, Key::F9 => 0x78, Key::F10 => 0x79,
-        Key::F11 => 0x7A, Key::F12 => 0x7B,
+        Key::Num0 => 0x30,
+        Key::Num1 => 0x31,
+        Key::Num2 => 0x32,
+        Key::Num3 => 0x33,
+        Key::Num4 => 0x34,
+        Key::Num5 => 0x35,
+        Key::Num6 => 0x36,
+        Key::Num7 => 0x37,
+        Key::Num8 => 0x38,
+        Key::Num9 => 0x39,
+        Key::F1 => 0x70,
+        Key::F2 => 0x71,
+        Key::F3 => 0x72,
+        Key::F4 => 0x73,
+        Key::F5 => 0x74,
+        Key::F6 => 0x75,
+        Key::F7 => 0x76,
+        Key::F8 => 0x77,
+        Key::F9 => 0x78,
+        Key::F10 => 0x79,
+        Key::F11 => 0x7A,
+        Key::F12 => 0x7B,
         Key::Space => 0x20,
         _ => return None,
     };
@@ -508,7 +558,9 @@ impl Keybinds {
     }
 
     pub fn is_all_default(&self) -> bool {
-        Action::ALL.into_iter().all(|action| self.is_default(action))
+        Action::ALL
+            .into_iter()
+            .all(|action| self.is_default(action))
     }
 
     /// The action of this context that already answers to these keys.
@@ -604,8 +656,7 @@ impl Keybinds {
 
     pub fn decode(text: &str) -> Self {
         let mut keybinds = Self::default();
-        let Ok(serde_json::Value::Object(map)) =
-            serde_json::from_str::<serde_json::Value>(text)
+        let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(text)
         else {
             return keybinds;
         };
@@ -640,7 +691,16 @@ mod tests {
     #[test]
     fn bindings_survive_a_round_trip() {
         let mut keybinds = Keybinds::default();
-        keybinds.set(Action::TrimIn, Binding { key: Key::ArrowLeft, ctrl: true, shift: true, alt: false, unbound: false });
+        keybinds.set(
+            Action::TrimIn,
+            Binding {
+                key: Key::ArrowLeft,
+                ctrl: true,
+                shift: true,
+                alt: false,
+                unbound: false,
+            },
+        );
         let text = keybinds.encode();
         let restored = Keybinds::decode(&text);
         assert_eq!(restored, keybinds);
@@ -652,15 +712,33 @@ mod tests {
         // The settings capture builds a Binding, encodes it for the
         // recorder config, and the engine registers the decoded form:
         // the whole round trip must land on the same VK code.
-        let captured = Binding { key: Key::F9, ctrl: true, shift: false, alt: true, unbound: false };
+        let captured = Binding {
+            key: Key::F9,
+            ctrl: true,
+            shift: false,
+            alt: true,
+            unbound: false,
+        };
         assert_eq!(captured.encode(), "ctrl+alt+f9");
         let decoded = Binding::decode("ctrl+alt+f9").unwrap();
         assert_eq!(decoded, captured);
         assert_eq!(vk_for_binding(decoded), Some((0x0003, 0x78)));
-        assert_eq!(Binding::decode("ctrl+alt+f9").unwrap().label(), "CTRL + ALT + F9");
+        assert_eq!(
+            Binding::decode("ctrl+alt+f9").unwrap().label(),
+            "CTRL + ALT + F9"
+        );
         // Plain function keys and letters are registrable too; arrows are not.
         assert_eq!(vk_for_binding(Binding::plain(Key::F10)), Some((0, 0x79)));
-        assert_eq!(vk_for_binding(Binding { key: Key::Q, ctrl: true, shift: true, alt: false, unbound: false }), Some((0x0006, 0x51)));
+        assert_eq!(
+            vk_for_binding(Binding {
+                key: Key::Q,
+                ctrl: true,
+                shift: true,
+                alt: false,
+                unbound: false
+            }),
+            Some((0x0006, 0x51))
+        );
         assert_eq!(vk_for_binding(Binding::plain(Key::ArrowLeft)), None);
     }
 

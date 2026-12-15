@@ -160,7 +160,11 @@ fn read_tail(path: &Path) -> String {
     };
     let len = file.metadata().map(|meta| meta.len()).unwrap_or(0);
     let seeked = len > DIAGNOSTICS_TAIL_BYTES;
-    if seeked && file.seek(SeekFrom::End(-(DIAGNOSTICS_TAIL_BYTES as i64))).is_err() {
+    if seeked
+        && file
+            .seek(SeekFrom::End(-(DIAGNOSTICS_TAIL_BYTES as i64)))
+            .is_err()
+    {
         return String::new();
     }
     let mut bytes = Vec::new();
@@ -190,10 +194,7 @@ mod tests {
     fn a_seeked_tail_drops_its_partial_first_line() {
         let bytes = b"fragment of a line\nsecond\nthird\n";
         assert_eq!(tail_text(bytes, true), "second\nthird");
-        assert_eq!(
-            tail_text(bytes, false),
-            "fragment of a line\nsecond\nthird"
-        );
+        assert_eq!(tail_text(bytes, false), "fragment of a line\nsecond\nthird");
     }
 
     #[test]
@@ -217,7 +218,9 @@ mod tests {
         rotate_if_oversized(&path);
         assert!(!path.exists());
         assert_eq!(
-            std::fs::metadata(path.with_extension("log.1")).unwrap().len(),
+            std::fs::metadata(path.with_extension("log.1"))
+                .unwrap()
+                .len(),
             MAX_LOG_BYTES + 1
         );
     }

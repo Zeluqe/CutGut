@@ -147,7 +147,11 @@ impl RecorderSettings {
         let mut apps: Vec<String> = Vec::new();
         for part in value.split(';') {
             let stem = part.trim().to_ascii_lowercase();
-            let stem = stem.strip_suffix(".exe").unwrap_or(&stem).trim().to_string();
+            let stem = stem
+                .strip_suffix(".exe")
+                .unwrap_or(&stem)
+                .trim()
+                .to_string();
             if !stem.is_empty() && !apps.contains(&stem) {
                 apps.push(stem);
             }
@@ -208,7 +212,11 @@ impl RecorderSettings {
             "recorder_bitrate" => {
                 if let Ok(bitrate) = value.parse::<u32>() {
                     // 0 = auto; anything else lives on the 2-50 Mb/s slider.
-                    self.bitrate_mbps = if bitrate == 0 { 0 } else { bitrate.clamp(2, 50) };
+                    self.bitrate_mbps = if bitrate == 0 {
+                        0
+                    } else {
+                        bitrate.clamp(2, 50)
+                    };
                 }
             }
             "recorder_hotkey" => {
@@ -481,12 +489,8 @@ impl Settings {
                     settings.output_same_as_source = parse_bool(value, false);
                 }
                 "pause_overlay" => settings.pause_overlay = parse_bool(value, true),
-                "pause_on_minimize" => {
-                    settings.pause_on_minimize = parse_bool(value, true)
-                }
-                "launch_on_startup" => {
-                    settings.launch_on_startup = parse_bool(value, false)
-                }
+                "pause_on_minimize" => settings.pause_on_minimize = parse_bool(value, true),
+                "launch_on_startup" => settings.launch_on_startup = parse_bool(value, false),
                 "gallery_on_startup" => settings.gallery_on_startup = parse_bool(value, false),
                 "gallery_show_output" => settings.gallery_show_output = parse_bool(value, true),
                 "gallery_folders" => {
@@ -528,9 +532,7 @@ impl Settings {
                 }
                 "skip_update" => settings.skip_update_version = value.trim().to_owned(),
                 "keybinds" => settings.keybinds = crate::keybinds::Keybinds::decode(value.trim()),
-                key if key.starts_with("recorder_") => {
-                    settings.recorder.read(key, value)
-                }
+                key if key.starts_with("recorder_") => settings.recorder.read(key, value),
                 "original_cleanup" => {
                     settings.original_cleanup = match value.trim() {
                         "automatic" => OriginalCleanup::Automatic,

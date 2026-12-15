@@ -154,7 +154,9 @@ impl RecorderService {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
-        let mut child = command.spawn().map_err(|e| format!("recorder start: {e}"))?;
+        let mut child = command
+            .spawn()
+            .map_err(|e| format!("recorder start: {e}"))?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
         let (tx, rx) = mpsc::channel();
@@ -180,12 +182,13 @@ impl RecorderService {
                             seconds: value.get("seconds").and_then(|v| v.as_u64()).unwrap_or(0)
                                 as u32,
                         }),
-                        Some("clip_ready") => value
-                            .get("path")
-                            .and_then(|v| v.as_str())
-                            .map(|path| RecorderEvent::ClipReady {
-                                path: PathBuf::from(path),
-                            }),
+                        Some("clip_ready") => {
+                            value.get("path").and_then(|v| v.as_str()).map(|path| {
+                                RecorderEvent::ClipReady {
+                                    path: PathBuf::from(path),
+                                }
+                            })
+                        }
                         Some("warning") => Some(RecorderEvent::Warning(
                             value
                                 .get("message")

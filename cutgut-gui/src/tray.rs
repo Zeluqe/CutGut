@@ -11,23 +11,22 @@ use std::sync::{mpsc::Sender, Mutex, Once};
 
 use eframe::egui;
 
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::HBRUSH;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{
-    ExtractIconExW, Shell_NotifyIconW, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIF_ICON, NIF_MESSAGE,
-    NIF_TIP, NOTIFYICONDATAW,
+    ExtractIconExW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE,
+    NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    GetCursorPos, GetWindowLongPtrW, LoadIconW, PostMessageW, RegisterClassExW,
-    RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu,
-    FindWindowW, GWLP_USERDATA, HICON, HWND_MESSAGE, IDI_APPLICATION, MF_STRING, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK,
-    WM_LBUTTONUP, WM_NULL, WM_PAINT, WM_RBUTTONUP,
-    WNDCLASSEXW, WS_OVERLAPPED,
+    FindWindowW, GetCursorPos, GetWindowLongPtrW, LoadIconW, PostMessageW, RegisterClassExW,
+    RegisterWindowMessageW, SetForegroundWindow, SetWindowLongPtrW, TrackPopupMenu, GWLP_USERDATA,
+    HICON, HWND_MESSAGE, IDI_APPLICATION, MF_STRING, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    WM_APP, WM_CONTEXTMENU, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_PAINT,
+    WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
 };
-use windows::core::PCWSTR;
 
 const WM_TRAYICON: u32 = WM_APP + 1;
 const MENU_OPEN: usize = 1001;
@@ -130,9 +129,7 @@ fn load_app_icon() -> (HICON, bool) {
         // SAFETY: `path` is NUL-terminated and lives for the call; `large`
         // is a valid out-param. A positive count with a valid handle means
         // ownership of that icon passed to us.
-        let count = unsafe {
-            ExtractIconExW(PCWSTR(path.as_ptr()), 0, Some(&mut large), None, 1)
-        };
+        let count = unsafe { ExtractIconExW(PCWSTR(path.as_ptr()), 0, Some(&mut large), None, 1) };
         if count > 0 && !large.is_invalid() {
             return (large, true);
         }
@@ -143,11 +140,7 @@ fn load_app_icon() -> (HICON, bool) {
     (icon, false)
 }
 
-fn build_data(
-    hwnd: windows::Win32::Foundation::HWND,
-    icon: HICON,
-    tip: &str,
-) -> NOTIFYICONDATAW {
+fn build_data(hwnd: windows::Win32::Foundation::HWND, icon: HICON, tip: &str) -> NOTIFYICONDATAW {
     // SAFETY: NOTIFYICONDATAW is a plain-old-data struct (handles, ints,
     // fixed arrays) for which the all-zeroes pattern is valid; cbSize is
     // set immediately below as the API requires.

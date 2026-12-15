@@ -792,7 +792,10 @@ mod tests {
         let (pos, tile) = tile_image(&atlas, [8, 8], 4, 5);
         assert_eq!(pos, [8, 8]);
         assert_eq!(tile.size, [8, 8]);
-        assert!(tile.pixels.iter().all(|p| *p == Color32::from_rgb(10, 20, 30)));
+        assert!(tile
+            .pixels
+            .iter()
+            .all(|p| *p == Color32::from_rgb(10, 20, 30)));
         let (pos, tile) = tile_image(&atlas, [8, 8], 4, 0);
         assert_eq!(pos, [0, 0]);
         assert!(tile.pixels.iter().all(|p| *p == Color32::TRANSPARENT));

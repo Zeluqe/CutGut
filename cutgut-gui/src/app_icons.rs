@@ -66,7 +66,10 @@ pub fn ensure_cached(name: &str, exe: &Path) -> bool {
         if let Ok(mut set) = failed.lock() {
             set.insert(key);
         }
-        crate::log::write("app-icons", format!("extraction failed for {}", exe.display()));
+        crate::log::write(
+            "app-icons",
+            format!("extraction failed for {}", exe.display()),
+        );
     }
     extracted
 }
@@ -100,8 +103,8 @@ mod platform {
     use std::path::Path;
 
     use windows::Win32::Graphics::Gdi::{
-        CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, GetObjectW,
-        BITMAP, BITMAPINFO, HBITMAP, HDC, HGDIOBJ,
+        CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+        DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         DestroyIcon, GetIconInfo, PrivateExtractIconsW, HICON, ICONINFO,
@@ -123,9 +126,8 @@ mod platform {
         // SAFETY: `path_buf` is NUL-padded and lives for the call;
         // `icons` is a valid one-element out-param receiving an owned
         // handle on success.
-        let count = unsafe {
-            PrivateExtractIconsW(&path_buf, 0, size, size, Some(&mut icons), None, 0)
-        };
+        let count =
+            unsafe { PrivateExtractIconsW(&path_buf, 0, size, size, Some(&mut icons), None, 0) };
         if count == 0 || icons[0].is_invalid() {
             return None;
         }
@@ -230,6 +232,9 @@ mod tests {
         let (w, h, rgba) = platform::extract_rgba(&exe, 64).expect("icon extraction");
         assert!((w, h) == (64, 64) || (w, h) == (32, 32), "got {w}x{h}");
         assert_eq!(rgba.len(), (w * h * 4) as usize);
-        assert!(rgba.chunks(4).any(|px| px[3] > 0), "icon is fully transparent");
+        assert!(
+            rgba.chunks(4).any(|px| px[3] > 0),
+            "icon is fully transparent"
+        );
     }
 }

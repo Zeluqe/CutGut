@@ -424,15 +424,27 @@ fn spawn_decoder(
                 ));
             }
             let labels: String = (0..many.len()).map(|index| format!("[a{index}]")).collect();
-            let total: f32 = many.iter().map(|(_, gain)| gain.clamp(0.0, 200.0) / 100.0).sum();
-            let limiter = if total > 1.0 { ",alimiter=limit=0.95" } else { "" };
+            let total: f32 = many
+                .iter()
+                .map(|(_, gain)| gain.clamp(0.0, 200.0) / 100.0)
+                .sum();
+            let limiter = if total > 1.0 {
+                ",alimiter=limit=0.95"
+            } else {
+                ""
+            };
             graph.push_str(&format!(
                 "{labels}amix=inputs={}:normalize=0{limiter},{}",
                 many.len(),
                 rate.audio_filter(duration)
             ));
             graph.push_str("[mix]");
-            args.extend(["-filter_complex".into(), graph, "-map".into(), "[mix]".into()]);
+            args.extend([
+                "-filter_complex".into(),
+                graph,
+                "-map".into(),
+                "[mix]".into(),
+            ]);
         }
         None => args.extend(["-af".into(), rate.audio_filter(duration)]),
     }

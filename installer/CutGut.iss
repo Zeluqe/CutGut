@@ -7,7 +7,11 @@
 
 #define MyAppName "CutGut"
 #define MyAppExeName "CutGut.exe"
-#define MyAppVersion "0.2.2"
+; build.ps1 passes the version from cutgut-gui/Cargo.toml as /DAppVersion.
+#ifndef AppVersion
+#define AppVersion "0.3.0"
+#endif
+#define MyAppVersion AppVersion
 #define MyAppPublisher "Zeluqe"
 #define MyAppURL "https://github.com/Zeluqe/CutGut"
 
@@ -48,9 +52,6 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\cutgut-gui\target\release\cutgut-gui.exe"; DestDir: "{app}"; DestName: "CutGut.exe"; Flags: ignoreversion
-; Ships the current build's version marker so a fresh install is not
-; offered a downgrade from GitHub. Bump it together with MyAppVersion.
-Source: "..\local-version.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\CutGut"; Filename: "{app}\{#MyAppExeName}"

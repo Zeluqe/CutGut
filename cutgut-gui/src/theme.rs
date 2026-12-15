@@ -505,19 +505,30 @@ pub fn paint_glass_rim(painter: &egui::Painter, rect: Rect, radius: u8, palette:
     painter.rect_stroke(
         rect,
         radius,
-        Stroke::new(1.0_f32, glass_edge(palette, if palette.dark { 34 } else { 26 })),
+        Stroke::new(
+            1.0_f32,
+            glass_edge(palette, if palette.dark { 34 } else { 26 }),
+        ),
         egui::StrokeKind::Inside,
     );
     let top = Rect::from_min_max(
         pos2(rect.left() + inset, rect.top() + 0.5),
         pos2(rect.right() - inset, rect.top() + 1.5),
     );
-    painter.rect_filled(top, 0, glass_edge(palette, if palette.dark { 58 } else { 40 }));
+    painter.rect_filled(
+        top,
+        0,
+        glass_edge(palette, if palette.dark { 58 } else { 40 }),
+    );
     let bottom = Rect::from_min_max(
         pos2(rect.left() + inset, rect.bottom() - 1.5),
         pos2(rect.right() - inset, rect.bottom() - 0.5),
     );
-    painter.rect_filled(bottom, 0, glass_edge(palette, if palette.dark { 8 } else { 6 }));
+    painter.rect_filled(
+        bottom,
+        0,
+        glass_edge(palette, if palette.dark { 8 } else { 6 }),
+    );
 }
 
 /// A single faint wash of the accent across the top edge of the sheet.
@@ -1023,7 +1034,9 @@ fn process_custom_image(
         bytes
     };
     let name = source.file_name().unwrap_or_default().to_string_lossy();
-    preset.keep_legacy_image().map_err(|error| error.to_string())?;
+    preset
+        .keep_legacy_image()
+        .map_err(|error| error.to_string())?;
     preset
         .save_recent(&name, &bytes, motion.then_some(source))
         .map_err(|error| error.to_string())
@@ -1079,7 +1092,10 @@ pub struct Background {
     built_in_loop: Option<tempfile::NamedTempFile>,
     next_motion_texture: Option<egui::TextureHandle>,
     motion_started: bool,
-    custom_job: Option<(&'static str, std::sync::mpsc::Receiver<Result<PathBuf, String>>)>,
+    custom_job: Option<(
+        &'static str,
+        std::sync::mpsc::Receiver<Result<PathBuf, String>>,
+    )>,
     custom_error: Option<String>,
 }
 

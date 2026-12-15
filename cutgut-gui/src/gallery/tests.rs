@@ -3,7 +3,6 @@
 
 use super::*;
 
-
 fn stream(ordinal: u32, title: &str) -> AudioStreamInfo {
     AudioStreamInfo {
         ordinal,
@@ -410,8 +409,7 @@ fn output_filter_keeps_custom_exports_with_their_source_game() {
     let output = root.path().join("outputs");
     std::fs::create_dir(&output).unwrap();
     let custom = output.join("My highlight.mp4");
-    let dated =
-        output.join("Counter-strike 2 2026.11.06 - 18.43.09.03.DVR - CG 2026-11-12.mp4");
+    let dated = output.join("Counter-strike 2 2026.11.06 - 18.43.09.03.DVR - CG 2026-11-12.mp4");
     let unknown = output.join("older clip.mp4");
     let legacy = output
         .join("CutGut_Counter-strike 2 2026.11.03 - 21.03.43.08.DVR_16_9_20261104_212854.mp4");

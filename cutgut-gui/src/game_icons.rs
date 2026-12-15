@@ -274,7 +274,10 @@ fn scan_app_icons(ctx: &egui::Context, into: &mut HashMap<String, GameArt>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("png")) {
+        if path
+            .extension()
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("png"))
+        {
             continue;
         }
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {

@@ -357,7 +357,9 @@ fn download_file(zip: &Path) -> Result<(), String> {
             .args(["-NoProfile", "-NonInteractive", "-Command", &script])
             .status();
         if !powershell.is_ok_and(|status| status.success()) || !zip.is_file() {
-            return Err("Could not download FFmpeg. Check the connection and try again.".to_owned());
+            return Err(
+                "Could not download FFmpeg. Check the connection and try again.".to_owned(),
+            );
         }
     }
     // curl enforces the ceiling via `--max-filesize`; the PowerShell fallback

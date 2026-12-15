@@ -20,9 +20,9 @@ use eframe::egui::{
 };
 
 use crate::game_icons::{self, GameIcons};
-use crate::keybinds::{Action, Keybinds};
 use crate::i18n::{t, Lang};
 use crate::icons::{self, Icon};
+use crate::keybinds::{Action, Keybinds};
 use crate::library::Library;
 use crate::player::{self, PlaybackRate, Player, PreviewSize, TrackMix};
 use crate::scrub::ScrubCache;
@@ -31,25 +31,23 @@ use crate::theme::{self, Palette};
 use crate::widgets::{self, BtnKind, Volume};
 
 mod cache;
-mod scan;
 mod grid;
-mod preview;
 mod modals;
+mod preview;
+mod scan;
 mod usage;
 
 #[cfg(test)]
 mod tests;
 
-use cache::{
-    duration_workers, load_gallery_image, thumb_cache_path, thumbnail_workers,
+use cache::{duration_workers, load_gallery_image, thumb_cache_path, thumbnail_workers};
+use scan::{
+    apply_category_order, apply_game_overrides, chip_insertion_index, group_games, move_group,
+    scan_gallery,
 };
 #[allow(unused_imports)] // category_color is exercised via this path by tests
 pub use usage::{category_color, CategoryUsage};
 use usage::{format_bytes, usage_menu};
-use scan::{
-    apply_category_order, apply_game_overrides, chip_insertion_index, group_games,
-    move_group, scan_gallery,
-};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Filter {
@@ -646,7 +644,8 @@ impl Gallery {
                 // The cache is keyed by exe stem, which the raw track
                 // title carries even when `game_name` renamed the app.
                 if !self.paint_app_icon(painter, &name, rect)
-                    && !self.game_icons
+                    && !self
+                        .game_icons
                         .paint_app_if_present(painter, stream.title.trim(), rect)
                 {
                     self.game_icons.paint(painter, &name, rect);
@@ -1322,8 +1321,16 @@ impl Gallery {
                 },
                 Ok(merge) => {
                     let stderr = String::from_utf8_lossy(&merge.stderr);
-                    let tail: Vec<&str> = stderr.lines().filter(|line| !line.trim().is_empty()).collect();
-                    Err(tail.last().copied().unwrap_or("ffmpeg failed").trim().to_string())
+                    let tail: Vec<&str> = stderr
+                        .lines()
+                        .filter(|line| !line.trim().is_empty())
+                        .collect();
+                    Err(tail
+                        .last()
+                        .copied()
+                        .unwrap_or("ffmpeg failed")
+                        .trim()
+                        .to_string())
                 }
                 Err(error) => Err(error.to_string()),
             };
@@ -1452,11 +1459,8 @@ impl Gallery {
         }
         self.last_frame_request = Some((Instant::now(), time));
         self.preview_cached = None;
-        self.still.request(
-            &clip.path.to_string_lossy(),
-            time,
-            PreviewSize::still(info),
-        );
+        self.still
+            .request(&clip.path.to_string_lossy(), time, PreviewSize::still(info));
     }
 
     fn poll_probe(&mut self, lang: Lang) {
@@ -1675,13 +1679,13 @@ impl Gallery {
         if self.duration_cache_dirty {
             let now = Instant::now();
             let queue_empty = queue_drained;
-            let waited_for_write = self.duration_cache_dirty_since.is_some_and(|since| {
-                now.duration_since(since) >= DURATION_CACHE_MIN_INTERVAL
-            });
+            let waited_for_write = self
+                .duration_cache_dirty_since
+                .is_some_and(|since| now.duration_since(since) >= DURATION_CACHE_MIN_INTERVAL);
             let settled = queue_empty
-                && self.duration_cache_changed_at.is_some_and(|changed| {
-                    now.duration_since(changed) >= DURATION_CACHE_SETTLE
-                })
+                && self
+                    .duration_cache_changed_at
+                    .is_some_and(|changed| now.duration_since(changed) >= DURATION_CACHE_SETTLE)
                 && self.duration_cache_persisted_at.is_none_or(|persisted| {
                     now.duration_since(persisted) >= DURATION_CACHE_MIN_INTERVAL
                 });
@@ -1785,9 +1789,7 @@ impl Gallery {
         let visible: HashSet<&str> = visible.iter().map(String::as_str).collect();
         let mut kept = VecDeque::with_capacity(self.texture_order.len());
         for key in std::mem::take(&mut self.texture_order) {
-            if self.texture_bytes_total > TEXTURE_BUDGET_BYTES
-                && !visible.contains(key.as_str())
-            {
+            if self.texture_bytes_total > TEXTURE_BUDGET_BYTES && !visible.contains(key.as_str()) {
                 self.textures.remove(&key);
                 if let Some(bytes) = self.texture_sizes.remove(&key) {
                     self.texture_bytes_total = self.texture_bytes_total.saturating_sub(bytes);
@@ -2452,7 +2454,6 @@ impl Drop for Gallery {
     }
 }
 
-
 impl Gallery {
     /// Section name for the "by folder" grouping: the game folder inside a root,
     /// the root's own name for clips that sit directly in it.
@@ -2579,7 +2580,6 @@ fn format_clip_date(epoch_secs: u64) -> String {
         .unwrap_or_else(|| media::format_date_time(epoch_secs))
 }
 
-
 fn truncate_middle(text: &str, max: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= max {
@@ -2592,7 +2592,6 @@ fn truncate_middle(text: &str, max: usize) -> String {
     format!("{start}…{end}")
 }
 
-
 pub(crate) fn open_folder(path: &str) -> bool {
     Path::new(path).is_dir()
         && std::process::Command::new("explorer")
@@ -2603,13 +2602,7 @@ pub(crate) fn open_folder(path: &str) -> bool {
 
 /// One clip action: a labelled button, or a plain square icon when the panel is
 /// too narrow for labels. Returns whether it was clicked.
-fn action_button(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    kind: BtnKind,
-    compact: bool,
-) -> bool {
+fn action_button(ui: &mut egui::Ui, icon: Icon, label: &str, kind: BtnKind, compact: bool) -> bool {
     if compact {
         widgets::icon_square(ui, icon, label, 34.0).clicked()
     } else {
