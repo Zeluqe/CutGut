@@ -426,7 +426,11 @@ impl Gallery {
         lang: Lang,
         window_active: bool,
     ) -> Vec<PathBuf> {
-        if !window_active || !self.storage_alert_pending || self.storage_limit_gb == 0 {
+        if !window_active
+            || !self.storage_alert_pending
+            || !self.storage_limit_enabled
+            || self.storage_limit_gb == 0
+        {
             return Vec::new();
         }
         let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);

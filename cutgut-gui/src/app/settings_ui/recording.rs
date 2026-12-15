@@ -56,50 +56,60 @@ impl CutGutApp {
 }
 
 /// Clips-folder storage limit and the reaction mode for passing it:
-/// the budget slider (`0` = off, labeled "no limit") plus the
-/// warn/delete-oldest combo, with a live usage readout from the
-/// gallery snapshot. Returns true when either value changed; neither
-/// needs a recorder restart (enforcement is GUI-side), so the caller
-/// only saves settings.
+/// the on/off switch (the budget is remembered while off), the
+/// budget slider and the warn/delete-oldest combo greyed out while
+/// the limit is off, plus a live usage readout from the gallery
+/// snapshot. Returns true when any value changed; none of it needs
+/// a recorder restart (enforcement is GUI-side), so the caller only
+/// saves settings.
 pub(super) fn clip_storage_limit_settings(
     ui: &mut egui::Ui,
     lang: Lang,
     palette: &Palette,
     limit_gb: &mut u32,
     action: &mut ClipStorageLimitAction,
+    enabled: &mut bool,
     used_bytes: u64,
 ) -> bool {
     let mut changed = false;
-    settings_row(ui, t(lang, "clip_storage_limit"), |ui| {
-        let shown = (*limit_gb).min(200);
-        let (label_rect, _) = ui.allocate_exact_size(
-            egui::vec2(92.0, widgets::SETTINGS_CONTROL_HEIGHT),
-            egui::Sense::hover(),
-        );
-        let text = if *limit_gb == 0 {
-            t(lang, "clip_storage_limit_off").to_string()
-        } else {
-            format!("{limit_gb} GB")
-        };
-        ui.painter().text(
-            label_rect.right_center(),
-            egui::Align2::RIGHT_CENTER,
-            text,
-            egui::FontId::proportional(12.5),
-            palette.text,
-        );
-        let mut value = shown as f32;
-        let slider =
-            widgets::thin_slider(ui, &mut value, 0.0, 200.0, 132.0, palette.control_accent);
-        let value = value.round() as u32;
-        if slider.changed() && value != *limit_gb {
-            *limit_gb = value;
-            changed = true;
+    if widgets::switch_row(ui, enabled, t(lang, "clip_storage_limit")).changed() {
+        changed = true;
+        // Switching back on with an empty (legacy `0`) budget would
+        // still be no limit at all: restore the default budget.
+        if *enabled && *limit_gb == 0 {
+            *limit_gb = 50;
         }
-    });
-    // The reaction mode only matters with a limit on; grey it out
-    // rather than hiding it, so the choice stays discoverable.
-    ui.add_enabled_ui(*limit_gb > 0, |ui| {
+    }
+    // Budget and reaction mode only matter with the limit on; grey
+    // them out rather than hiding them, so the choices stay visible.
+    ui.add_enabled_ui(*enabled, |ui| {
+        settings_row(ui, t(lang, "clip_storage_limit_budget"), |ui| {
+            let shown = (*limit_gb).min(200);
+            let (label_rect, _) = ui.allocate_exact_size(
+                egui::vec2(92.0, widgets::SETTINGS_CONTROL_HEIGHT),
+                egui::Sense::hover(),
+            );
+            let text = if *limit_gb == 0 {
+                t(lang, "clip_storage_limit_off").to_string()
+            } else {
+                format!("{limit_gb} GB")
+            };
+            ui.painter().text(
+                label_rect.right_center(),
+                egui::Align2::RIGHT_CENTER,
+                text,
+                egui::FontId::proportional(12.5),
+                palette.text,
+            );
+            let mut value = shown.max(1) as f32;
+            let slider =
+                widgets::thin_slider(ui, &mut value, 1.0, 200.0, 132.0, palette.control_accent);
+            let value = value.round() as u32;
+            if slider.changed() && value != *limit_gb {
+                *limit_gb = value;
+                changed = true;
+            }
+        });
         settings_row(ui, t(lang, "clip_storage_limit_action"), |ui| {
             let current = t(lang, action.label());
             widgets::settings_combo(ui, "clip_storage_limit_action", current, 198.0, |ui| {
@@ -116,7 +126,7 @@ pub(super) fn clip_storage_limit_settings(
             });
         });
     });
-    if *limit_gb > 0 {
+    if *enabled && *limit_gb > 0 {
         let hint_key = match *action {
             ClipStorageLimitAction::WarnOverlay => "clip_storage_limit_action_warn_hint",
             ClipStorageLimitAction::AutoDeleteOldest => "clip_storage_limit_action_auto_hint",
@@ -142,6 +152,12 @@ pub(super) fn clip_storage_limit_settings(
                     palette.muted
                 }),
         );
+    } else {
+        let usage = t(lang, "clip_storage_limit_usage_unlimited").replace(
+            "{used}",
+            &format!("{:.2}", used_bytes as f64 / 1_000_000_000.0),
+        );
+        ui.label(RichText::new(usage).size(11.0).color(palette.muted));
     }
     changed
 }

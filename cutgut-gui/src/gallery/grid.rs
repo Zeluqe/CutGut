@@ -18,8 +18,6 @@ impl Gallery {
         pause_overlay: bool,
         scroll_locked: bool,
     ) {
-        // The preview modal fills exactly this area, leaving the top bar visible.
-        let view = ui.max_rect();
         self.poll_scan();
         self.game_icons.poll(ctx);
         self.poll_thumbnails(ctx);
@@ -691,7 +689,7 @@ impl Gallery {
             crate::drag_out::drag_file_out(&path);
         }
         if self.selected.is_some() {
-            self.modal(ctx, lang, pause_overlay, scroll_locked, view);
+            self.modal(ctx, lang, pause_overlay, scroll_locked);
         }
         self.rename_delete_modals(ctx, lang);
         self.assign_modal(ctx, lang);

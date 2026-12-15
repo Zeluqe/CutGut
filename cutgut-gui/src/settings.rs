@@ -128,9 +128,14 @@ pub struct RecorderSettings {
     /// Save each clip into a subfolder named after the game/app it was
     /// recorded in (`<clips_dir>\<Game>\…`), like NVIDIA's replay buffer.
     pub organize_by_app: bool,
-    /// Storage budget for `clips_dir` in gigabytes; `0` disables the
-    /// limit entirely (no alert, no automatic cleanup).
+    /// Storage budget for `clips_dir` in gigabytes. Kept separate
+    /// from `clip_storage_limit_enabled` so switching the limit off
+    /// remembers the budget for when it is switched back on; a legacy
+    /// `0` here (files predating the switch) reads as switched off.
     pub clip_storage_limit_gb: u32,
+    /// Whether the storage limit is enforced at all (no alert, no
+    /// automatic cleanup while off).
+    pub clip_storage_limit_enabled: bool,
     /// Reaction once the clips folder passes the budget above.
     pub clip_storage_limit_action: ClipStorageLimitAction,
 }
@@ -172,12 +177,19 @@ impl Default for RecorderSettings {
             clips_dir: default_clips_dir(),
             organize_by_app: true,
             clip_storage_limit_gb: 50,
+            clip_storage_limit_enabled: true,
             clip_storage_limit_action: ClipStorageLimitAction::default(),
         }
     }
 }
 
 impl RecorderSettings {
+    /// The limit bites only when switched on and a budget is set
+    /// (legacy files with `0` GB read as switched off).
+    pub fn clip_storage_limit_active(&self) -> bool {
+        self.clip_storage_limit_enabled && self.clip_storage_limit_gb > 0
+    }
+
     pub fn encoder_name(&self) -> &'static str {
         match self.encoder {
             1 => "nvenc",
@@ -306,10 +318,20 @@ impl RecorderSettings {
                     // Absurd values are clamped instead of breaking the
                     // byte conversion downstream (which saturates anyway).
                     self.clip_storage_limit_gb = gb.min(1_000_000);
+                    // Legacy files used `0` GB as "no limit" and have
+                    // no switch key: read that as switched off. Files
+                    // written by current builds carry the explicit key
+                    // below, which is parsed after this one.
+                    if gb == 0 {
+                        self.clip_storage_limit_enabled = false;
+                    }
                 }
             }
             "recorder_clip_storage_limit_action" => {
                 self.clip_storage_limit_action = ClipStorageLimitAction::from_code(value);
+            }
+            "recorder_clip_storage_limit_enabled" => {
+                self.clip_storage_limit_enabled = parse_bool(value, true);
             }
             _ => {}
         }
@@ -317,7 +339,7 @@ impl RecorderSettings {
 
     fn encode(&self) -> String {
         format!(
-            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\nrecorder_clip_storage_limit_gb={}\nrecorder_clip_storage_limit_action={}\n",
+            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\nrecorder_clip_storage_limit_gb={}\nrecorder_clip_storage_limit_action={}\nrecorder_clip_storage_limit_enabled={}\n",
             self.enabled,
             self.clip_seconds,
             self.fps,
@@ -342,6 +364,7 @@ impl RecorderSettings {
             self.pause_on_idle,
             self.clip_storage_limit_gb,
             self.clip_storage_limit_action.code(),
+            self.clip_storage_limit_enabled,
         )
     }
 }
@@ -910,6 +933,7 @@ mod tests {
                 clips_dir: "D:/Clips".to_string(),
                 organize_by_app: false,
                 clip_storage_limit_gb: 25,
+                clip_storage_limit_enabled: true,
                 clip_storage_limit_action: ClipStorageLimitAction::AutoDeleteOldest,
             },
             ..Default::default()
@@ -1001,6 +1025,22 @@ mod tests {
         assert_eq!(loaded.clip_storage_limit_gb, 50);
         loaded.read("recorder_clip_storage_limit_gb", "999999999");
         assert_eq!(loaded.clip_storage_limit_gb, 1_000_000);
+        // The switch state round-trips with the budget remembered, so
+        // turning the limit back on restores the same GB value.
+        assert!(fresh.recorder.clip_storage_limit_enabled);
+        assert!(fresh.recorder.clip_storage_limit_active());
+        let mut off = Settings::default();
+        off.recorder.clip_storage_limit_enabled = false;
+        off.recorder.clip_storage_limit_gb = 25;
+        let encoded = off.encode();
+        assert!(encoded.contains("recorder_clip_storage_limit_enabled=false"));
+        let restored = Settings::parse(&encoded);
+        assert!(!restored.recorder.clip_storage_limit_enabled);
+        assert_eq!(restored.recorder.clip_storage_limit_gb, 25);
+        assert!(!restored.recorder.clip_storage_limit_active());
+        // Legacy file: `0` GB with no switch key reads as switched off.
+        let legacy = Settings::parse("recorder_clip_storage_limit_gb=0\n");
+        assert!(!legacy.recorder.clip_storage_limit_active());
     }
 
     #[test]

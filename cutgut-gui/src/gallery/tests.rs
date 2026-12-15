@@ -154,6 +154,24 @@ fn clip_navigation_follows_the_filtered_gallery_order() {
 }
 
 #[test]
+fn preview_navigation_arms_grid_focus_and_scroll() {
+    let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+    // Settled state of an unrelated jump must not leak into the arming.
+    gallery.highlight_y = Some(123.0);
+    gallery.highlight_scroll = false;
+    let path = PathBuf::from("C:/days_ago.mp4");
+    gallery.focus_and_scroll_to(&path);
+    assert_eq!(gallery.focused_clip.as_deref(), Some(path.as_path()));
+    assert_eq!(gallery.highlight.as_deref(), Some(path.as_path()));
+    assert!(gallery.highlight_scroll);
+    assert!(gallery.highlight_y.is_none());
+    // Closing the preview from outside (Gallery tab) with nothing open
+    // is a no-op, not a state clear.
+    gallery.begin_close_preview();
+    assert!(gallery.selected.is_none());
+}
+
+#[test]
 fn duration_formatting() {
     assert_eq!(format_duration(0.0), "0s");
     assert_eq!(format_duration(42.4), "42s");
@@ -581,6 +599,25 @@ mod usage_tests {
     }
 
     #[test]
+    fn storage_limit_switch_off_drops_alert_and_poll() {
+        use super::super::usage::STORAGE_GB_BYTES;
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::new(Vec::new(), ctx.clone());
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, true, "C:/clips");
+        gallery.storage_alert_pending = true;
+        gallery.storage_notify_pending = true;
+        // Switching the limit off drops the raised alert at once.
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, false, "C:/clips");
+        assert!(!gallery.storage_alert_pending);
+        assert!(!gallery.storage_notify_pending);
+        // ... and the poll stays inert even far over the budget.
+        gallery.storage_snapshot_used = 10_000 * STORAGE_GB_BYTES;
+        gallery.poll_storage_limit(&ctx, Lang::En, None);
+        assert!(!gallery.storage_alert_pending);
+        assert!(!gallery.storage_limit_enabled);
+    }
+
+    #[test]
     fn storage_alert_visibility_and_silence_window() {
         use super::super::usage::{storage_alert_visible, STORAGE_GB_BYTES};
         let limit = 50 * STORAGE_GB_BYTES;
@@ -667,16 +704,16 @@ mod usage_tests {
     #[test]
     fn set_clip_storage_limit_resets_only_on_change() {
         let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
-        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, "C:/clips");
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, true, "C:/clips");
         gallery.storage_snapshot_used = 123;
         gallery.storage_silenced_at = Some(100);
         gallery.storage_alert_pending = true;
         // The same values are pushed every frame: state stays untouched.
-        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, "C:/clips");
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, true, "C:/clips");
         assert_eq!(gallery.clip_storage_used_bytes(), 123);
         assert!(gallery.storage_alert_pending);
         // A real change resets the snapshot, the silence and selection.
-        gallery.set_clip_storage_limit(60, ClipStorageLimitAction::WarnOverlay, "C:/clips");
+        gallery.set_clip_storage_limit(60, ClipStorageLimitAction::WarnOverlay, true, "C:/clips");
         assert_eq!(gallery.clip_storage_used_bytes(), 0);
         assert_eq!(gallery.storage_silenced_at, None);
         assert!(!gallery.storage_alert_pending);

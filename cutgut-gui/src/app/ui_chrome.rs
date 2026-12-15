@@ -16,6 +16,11 @@ use super::*;
 impl CutGutApp {
     pub(super) fn switch_view(&mut self, gallery: bool) {
         if self.show_gallery == gallery {
+            if gallery {
+                // Already on the gallery: clicking its tab again puts
+                // an open preview away (fly-back animation included).
+                self.gallery.begin_close_preview();
+            }
             return;
         }
         if self.preview_press.cancel() {
@@ -43,7 +48,7 @@ impl CutGutApp {
         if palette.glass {
             frame.fill = palette.panel;
         }
-        egui::TopBottomPanel::top("topbar")
+        let panel = egui::TopBottomPanel::top("topbar")
             .frame(frame)
             .exact_height(TOP_BAR_HEIGHT)
             .show_separator_line(false)
@@ -230,6 +235,10 @@ impl CutGutApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
             });
+        // The preview starts exactly below this bar; record its bottom
+        // edge before the gallery (and any open preview) is drawn.
+        self.gallery
+            .set_top_bar_bottom(panel.response.rect.bottom());
     }
 
     pub(super) fn toggle_theme(&mut self, ctx: &egui::Context, origin: egui::Pos2) {
@@ -1306,7 +1315,6 @@ impl CutGutApp {
                         && self.cleanup.is_none();
                     let mut export_clicked = false;
                     let mut export_copy_clicked = false;
-                    let mut export_discord_clicked = false;
                     ui.add_enabled_ui(enabled, |ui| {
                         if widgets::icon_button(
                             ui,
@@ -1333,27 +1341,11 @@ impl CutGutApp {
                         {
                             export_copy_clicked = true;
                         }
-                        ui.add_space(4.0);
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Upload,
-                            t(self.lang, "export_discord_copy"),
-                            BtnKind::Secondary,
-                            ui.available_width(),
-                        )
-                        .clicked()
-                        {
-                            export_discord_clicked = true;
-                        }
                     });
                     if export_clicked {
                         self.start_export();
                     } else if export_copy_clicked {
-                        self.start_export_with(true, None);
-                    } else if export_discord_clicked {
-                        // Discord's free upload cap, whatever limit the
-                        // export card is currently set to.
-                        self.start_export_with(true, Some(10.0));
+                        self.start_export_with(true);
                     }
                     if let Some(output) = self.last_output.clone() {
                         if widgets::icon_button(

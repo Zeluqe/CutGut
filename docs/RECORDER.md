@@ -108,9 +108,14 @@ boundary). Clips are filed under the game/app that was in the foreground
   per-track titles). `explorer`/`[no foreground]` map to `Desktop`.
 - **Clips-folder storage limit (gallery-side).** The GUI watches the
   recorder's clips folder against a budget (`recorder_clip_storage_limit_gb`,
-  default 50 GB decimal, `0` = off; `recorder_clip_storage_limit_action` =
-  `warn` (default) or `auto_delete_oldest`, set in Settings -> Clips with a
-  live usage readout; changing them needs no recorder restart). Usage is a
+  default 50 GB decimal) gated by the `recorder_clip_storage_limit_enabled`
+  switch in Settings -> Clips: flipping it off disables the alert and the
+  cleanup at once while remembering the budget for when it is switched
+  back on (legacy files with `0` GB and no switch key read as off);
+  `recorder_clip_storage_limit_action` = `warn` (default) or
+  `auto_delete_oldest`, set next to the budget with a live usage readout
+  ("no limit" while switched off); changing any of them needs no
+  recorder restart). Usage is a
   filesystem snapshot of that folder alone (video + `.cutgut.json` sidecar
   sizes), refreshed at most every 5 s and immediately after each new clip,
   independently of whether the gallery is open — so enforcement also runs

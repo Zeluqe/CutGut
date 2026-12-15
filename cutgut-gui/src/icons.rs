@@ -909,7 +909,31 @@ pub fn refresh(painter: &egui::Painter, rect: Rect, color: Color32, width: f32, 
     ));
 }
 
-pub fn speaker(painter: &egui::Painter, rect: Rect, color: Color32, width: f32, muted: f32) {
+/// How many sound waves the speaker glyph shows for a volume `percent`
+/// (0-100): the body alone in the bottom quarter, one wave in the lower
+/// middle, both waves in the upper range. The percent label next to the
+/// slider is rounded, so the stage follows the rounded value. At 0 the
+/// caller draws the crossed (muted) variant instead; the strike grows
+/// with the `muted` animation in [`speaker`].
+pub fn speaker_waves(percent: f32) -> u32 {
+    match percent.round() {
+        p if p >= 66.0 => 2,
+        p if p >= 26.0 => 1,
+        _ => 0,
+    }
+}
+
+/// Draws the volume speaker: the body always, the first `waves` sound
+/// arcs (see [`speaker_waves`]), fading out as `muted` runs 0 -> 1, plus
+/// the strike-through slash that grows with the same animation.
+pub fn speaker(
+    painter: &egui::Painter,
+    rect: Rect,
+    color: Color32,
+    width: f32,
+    muted: f32,
+    waves: u32,
+) {
     let p = |x, y| {
         pos2(
             rect.left() + rect.width() * x,
@@ -927,7 +951,7 @@ pub fn speaker(painter: &egui::Painter, rect: Rect, color: Color32, width: f32, 
         ],
         Stroke::new(width, color),
     ));
-    for radius in [0.18, 0.32] {
+    for radius in [0.18, 0.32].into_iter().take(waves as usize) {
         let points = (0..=12)
             .map(|step| {
                 let angle = -0.91_f32 + 1.82 * step as f32 / 12.0;
@@ -989,4 +1013,28 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
         mix(a.b(), b.b()),
         mix(a.a(), b.a()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::speaker_waves;
+
+    #[test]
+    fn speaker_waves_follow_volume_stages() {
+        // 0% (mute is the animated strike in `speaker`) and the bottom
+        // quarter: the body alone.
+        assert_eq!(speaker_waves(0.0), 0);
+        assert_eq!(speaker_waves(1.0), 0);
+        assert_eq!(speaker_waves(25.0), 0);
+        // Lower-middle range: one wave.
+        assert_eq!(speaker_waves(26.0), 1);
+        assert_eq!(speaker_waves(65.0), 1);
+        // Upper range: both waves.
+        assert_eq!(speaker_waves(66.0), 2);
+        assert_eq!(speaker_waves(100.0), 2);
+        // The percent label is rounded, so the stage follows it.
+        assert_eq!(speaker_waves(25.4), 0);
+        assert_eq!(speaker_waves(25.5), 1);
+        assert_eq!(speaker_waves(65.5), 2);
+    }
 }
