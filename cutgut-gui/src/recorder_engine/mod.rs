@@ -73,8 +73,9 @@ pub use audio_capture::{
 use audio_capture::{stop_all_audio_tracks, sync_audio_tracks, AudioManager};
 use video_capture::{
     create_capture_job, foreground_is_desktop, foreground_label, maybe_follow_monitor,
-    resolve_monitor, run_ffmpeg_probe, spawn_capture_ffmpeg, spawn_capture_reader,
-    spawn_capture_watcher, sweep_orphan_captures, teardown_session, ProcessEntry32W, VideoBundle,
+    prune_to_byte_cap, resolve_monitor, run_ffmpeg_probe, spawn_capture_ffmpeg,
+    spawn_capture_reader, spawn_capture_watcher, spawn_idle_detector, sweep_orphan_captures,
+    teardown_session, ProcessEntry32W, VideoBundle, RAM_BUFFER_MAX_BYTES,
 };
 
 const WM_APP: u32 = 0x8000;
@@ -105,6 +106,11 @@ enum Action {
     /// Capture ffmpeg died (or per-app audio needs retargeting): tear the
     /// session down and bring it back up instead of exiting.
     RestartCapture,
+    /// Smart Idle Pause: the detector saw 15 s without activity (or a
+    /// locked session). Stop the capture process only — the engine
+    /// record and the whole RAM buffer stay; the next activity wakes
+    /// capture via `RestartCapture`.
+    PauseCapture,
     Shutdown,
 }
 
@@ -640,6 +646,8 @@ fn start_engine_inner(shared: Arc<Shared>) {
                 {
                     bundles.pop_front();
                 }
+                // Hard byte ceiling on top of the time window.
+                prune_to_byte_cap(&mut bundles, RAM_BUFFER_MAX_BYTES);
                 bundles.front().map(|front| front.index)
             };
             // Audio blocks live on the same wall-clock window. Live
@@ -949,6 +957,10 @@ pub fn run(config_path: &Path) -> i32 {
         codec_family_av1: Mutex::new(None),
         capture_job: create_capture_job(),
     });
+    // Process-lifetime Smart Idle Pause detector: pauses/wakes the
+    // capture process across sessions; session-scoped threads
+    // (housekeeping/watcher) come and go with each start.
+    spawn_idle_detector(Arc::clone(&shared));
 
     // Hidden message-only window for the hotkey and IPC wakeups.
     // SAFETY: class/window name buffers from wide() are NUL-terminated and
@@ -1109,6 +1121,13 @@ pub fn run(config_path: &Path) -> i32 {
                                 }
                             });
                         }
+                    }
+                    Action::PauseCapture => {
+                        // Teardown only: the engine record, the RAM
+                        // buffer and the audio tracks survive for the
+                        // wake; the session housekeeping thread exits
+                        // with its session event.
+                        teardown_session(&shared);
                     }
                     Action::Shutdown => {
                         stop_engine(&shared);

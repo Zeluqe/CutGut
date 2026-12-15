@@ -866,6 +866,32 @@ impl CutGutApp {
                         ui.add_space(2.0);
                     }
                 }
+                // Smart Idle Pause: after 15 s without input or audible
+                // audio the capture process stops (the GPU idles down)
+                // and wakes instantly on any activity; the RAM buffer
+                // is kept across the pause.
+                {
+                    let mut pause_on_idle = self.settings.recorder.pause_on_idle;
+                    if widgets::switch_row(
+                        ui,
+                        &mut pause_on_idle,
+                        t(lang, "recorder_pause_on_idle"),
+                    )
+                    .changed()
+                    {
+                        self.settings.recorder.pause_on_idle = pause_on_idle;
+                        changed = true;
+                        restart = true;
+                    }
+                    if self.settings.recorder.pause_on_idle {
+                        ui.label(
+                            RichText::new(t(lang, "recorder_pause_on_idle_hint"))
+                                .size(11.0)
+                                .color(palette.muted),
+                        );
+                        ui.add_space(2.0);
+                    }
+                }
                 ui.add_space(14.0);
                 group_heading(ui, t(lang, "recorder_group_audio"));
                 ui.add_space(6.0);

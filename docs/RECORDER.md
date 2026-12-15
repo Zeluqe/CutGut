@@ -201,6 +201,20 @@ testing).
   With **Record only in games** on, the capture session does not even
   start while the bare desktop is focused — housekeeping launches it
   automatically once a game/app window takes the foreground.
+- **Smart Idle Pause** (on by default): a 100 ms detector watches for
+  activity — input within 15 s, a game/app in the foreground, or
+  audible audio (render sessions or the chosen mic peaking at/above
+  −50 dBFS, scanned every 500 ms). After 15 s without any of it — or
+  when the Windows session locks — the capture FFmpeg stops so the
+  GPU can drop to idle, while the RAM buffer (512 MB hard ceiling on
+  top of the time window) is kept untouched. Any activity — a mouse
+  move, a voice on Discord, speaking into the mic — wakes capture at
+  full target FPS within a tick or two, and the new session's bundles
+  splice onto the buffered footage (the pre-pause session's final
+  bundle is dropped and each picked bundle's wall-clock window skips
+  the sleep gap). Voice calls and app audio therefore keep recording
+  alive with no input at all. Disable it with **Pause recording when
+  idle** in the Clips settings.
 - Audio is anchored per bundle, not per clip. The reader thread seals
   each bundle's wall-clock span (`SegmentTiming`) the moment it completes
   on the pipe, and clip assembly cuts every track's audio per selected

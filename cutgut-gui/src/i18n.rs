@@ -2978,6 +2978,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "The replay buffer starts only once a game or app is in the foreground — on the bare desktop no capture (ddagrab/NVENC) runs at all and nothing is spent on it."
             }
         }
+        "recorder_pause_on_idle" => {
+            if pl {
+                "Pauza nagrywania przy bezczynności"
+            } else {
+                "Pause recording when idle"
+            }
+        }
+        "recorder_pause_on_idle_hint" => {
+            if pl {
+                "Po 15 s bez ruchu myszy, klawiszy i dźwięku przechwytywanie samo się wstrzymuje, a karta graficzna przechodzi w stan spoczynku — bufor w RAM zostaje, a nagrywanie wraca natychmiast po wykryciu aktywności. Rozmowy głosowe (np. Discord), dźwięk aplikacji i Twój głos do mikrofonu podtrzymują nagrywanie nawet bez ruchu myszą."
+            } else {
+                "After 15 s without mouse or keyboard activity and without audio, capture pauses on its own and the GPU drops to idle — the RAM buffer is kept and recording resumes the instant activity returns. Voice calls (e.g. Discord), app audio and your microphone keep recording going, even without touching the mouse."
+            }
+        }
         "recorder_format" => {
             if pl {
                 "Format klipu"

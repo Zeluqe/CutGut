@@ -8,6 +8,31 @@
 use super::video_capture::process_name;
 use super::*;
 
+/// Picks the bundles for a clip of `seconds` seconds: drops each
+/// finished session's final bundle (it may hold a flushed audio
+/// backlog that would stretch the timeline past its video), keeps
+/// the newest `seconds` worth of indices, and — for AV1 — drops
+/// bundles whose session header never arrived (the session died
+/// mid-init, so they cannot be rebuilt into standalone segments).
+fn pick_bundles(
+    bundles: Vec<VideoBundle>,
+    session_starts: &[u64],
+    seconds: u32,
+    av1: bool,
+) -> Vec<VideoBundle> {
+    let available: Vec<u64> = bundles.iter().map(|bundle| bundle.index).collect();
+    let available = clipcap::drop_session_final_indices(&available, session_starts);
+    let picked_set = clipcap::select_clip_indices(&available, seconds);
+    let mut picked: Vec<VideoBundle> = bundles
+        .into_iter()
+        .filter(|bundle| picked_set.contains(&bundle.index))
+        .collect();
+    if av1 {
+        picked.retain(|bundle| bundle.header.is_some());
+    }
+    picked
+}
+
 pub(super) fn assemble_clip(shared: Arc<Shared>) {
     // Track (role, label) pairs come from the audio manager registry:
     // it also remembers tracks that stopped recently, whose blocks are
@@ -58,20 +83,13 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
     // exclusive fullscreen); including it stretches the clip's audio
     // timeline past its video and desyncs everything after the splice.
     let session_starts = shared.session_starts.lock().unwrap().clone();
-    let available: Vec<u64> = bundles.iter().map(|bundle| bundle.index).collect();
-    let available = clipcap::drop_session_final_indices(&available, &session_starts);
-    let picked_set = clipcap::select_clip_indices(&available, config.effective_clip_seconds());
     let av1 = clipcap::is_av1_codec(&codec);
-    let mut picked: Vec<VideoBundle> = bundles
-        .into_iter()
-        .filter(|bundle| picked_set.contains(&bundle.index))
-        .collect();
-    if av1 {
-        // Bundles whose session header never arrived (the session died
-        // mid-init) cannot be rebuilt into standalone segment files;
-        // drop those groups and clip what remains instead.
-        picked.retain(|bundle| bundle.header.is_some());
-    }
+    let picked = pick_bundles(
+        bundles,
+        &session_starts,
+        config.effective_clip_seconds(),
+        av1,
+    );
     if picked.is_empty() {
         warn("not enough buffered footage yet — let the buffer fill for a few seconds");
         return;
@@ -332,5 +350,89 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
             let _ = std::fs::remove_file(&part_path);
             fail(format!("clip assembly: {error}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bundle(index: u64, session_start: u64, start_us: i64, av1: bool) -> VideoBundle {
+        VideoBundle {
+            index,
+            start_us,
+            end_us: start_us + clipcap::SEGMENT_US,
+            session_start,
+            header: av1.then(|| Arc::new(vec![session_start as u8; 8])),
+            data: Arc::new(vec![0u8; 16]),
+        }
+    }
+
+    /// Smart Idle Pause cycle: session A captures, capture pauses for
+    /// a minute (no bundles), session B wakes and captures. A clip
+    /// spanning the wake must splice B onto A: A's final bundle stays
+    /// dropped, the wall-clock gap is skipped by the per-bundle
+    /// windows (audio never stretches over the sleep), and every AV1
+    /// bundle carries its own session's header.
+    #[test]
+    fn pick_bundles_splices_across_idle_pause_cycle() {
+        let t0 = 1_000_000_000i64;
+        let mut bundles = Vec::new();
+        for index in 0..=5u64 {
+            bundles.push(bundle(
+                index,
+                0,
+                t0 + index as i64 * clipcap::SEGMENT_US,
+                true,
+            ));
+        }
+        for index in 6..=9u64 {
+            let start = t0 + 60_000_000 + (index - 6) as i64 * clipcap::SEGMENT_US;
+            bundles.push(bundle(index, 6, start, true));
+        }
+        let timings: Vec<clipcap::SegmentTiming> = bundles
+            .iter()
+            .map(|bundle| clipcap::SegmentTiming {
+                index: bundle.index,
+                start_us: bundle.start_us,
+                end_us: bundle.end_us,
+            })
+            .collect();
+        let picked = pick_bundles(bundles, &[0, 6], 8, true);
+        let indices: Vec<u64> = picked.iter().map(|bundle| bundle.index).collect();
+        // Session A's final bundle (5) is dropped; the rest fits.
+        assert_eq!(indices, vec![0, 1, 2, 3, 4, 6, 7, 8, 9]);
+        // Per-session headers ride along for the fMP4 rebuild.
+        for bundle in &picked {
+            let header = bundle.header.as_ref().expect("av1 bundle header");
+            assert!(
+                header
+                    .iter()
+                    .all(|byte| *byte == bundle.session_start as u8),
+                "bundle {} carries another session's header",
+                bundle.index
+            );
+        }
+        // Windows keep the clip's own timeline: nine half-seconds,
+        // with the ~57 s sleep gap between the sessions skipped by
+        // the windows instead of rendered into the audio.
+        let windows = clipcap::segment_windows(&indices, &timings, t0);
+        assert_eq!(windows.len(), 9);
+        let total: i64 = windows.iter().map(|(start, end)| end - start).sum();
+        assert_eq!(total, 9 * clipcap::SEGMENT_US);
+        assert!(windows[5].0 - windows[4].1 > 50_000_000);
+    }
+
+    #[test]
+    fn pick_bundles_h264_keeps_headerless_bundles() {
+        let t0 = 1_000_000_000i64;
+        let bundles: Vec<VideoBundle> = (0..4u64)
+            .map(|index| bundle(index, 0, t0 + index as i64 * clipcap::SEGMENT_US, false))
+            .collect();
+        let picked = pick_bundles(bundles, &[0], 60, false);
+        let indices: Vec<u64> = picked.iter().map(|bundle| bundle.index).collect();
+        // Single session: no final-bundle drop, and H.264 bundles
+        // need no session header to be picked.
+        assert_eq!(indices, vec![0, 1, 2, 3]);
     }
 }

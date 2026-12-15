@@ -757,6 +757,8 @@ pub(super) fn spawn_capture_reader(
                 while bundles.front().is_some_and(|front| front.end_us < cutoff) {
                     bundles.pop_front();
                 }
+                // Hard byte ceiling on top of the time window.
+                prune_to_byte_cap(&mut bundles, RAM_BUFFER_MAX_BYTES);
             }
         }
         engine_log("capture reader: pipe closed");
@@ -774,6 +776,253 @@ fn is_desktop_label(pid: u32, stem: &str) -> bool {
 pub(super) fn foreground_is_desktop() -> bool {
     let (pid, stem) = foreground_label();
     is_desktop_label(pid, &stem)
+}
+
+/// Hard ceiling for the in-RAM video buffer, on top of the time-based
+/// keep window: at high bitrates (long clip setting, 4K) 512 MB
+/// arrives well before the time window does. Oldest bundles drop
+/// first — the take is always the newest footage.
+pub(super) const RAM_BUFFER_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+fn bundle_bytes(bundle: &VideoBundle) -> u64 {
+    bundle.data.len() as u64
+        + bundle
+            .header
+            .as_ref()
+            .map_or(0, |header| header.len() as u64)
+}
+
+/// Drops oldest bundles until the buffer fits `cap` bytes. Returns
+/// how many bundles were dropped.
+pub(super) fn prune_to_byte_cap(bundles: &mut VecDeque<VideoBundle>, cap: u64) -> usize {
+    let mut total: u64 = bundles.iter().map(bundle_bytes).sum();
+    let mut dropped = 0;
+    while total > cap {
+        let Some(front) = bundles.pop_front() else {
+            break;
+        };
+        total -= bundle_bytes(&front);
+        dropped += 1;
+    }
+    dropped
+}
+
+/// Detector tick: the cheap checks (last input, foreground, lock
+/// state) run at this cadence; the WASAPI scans run every fifth tick
+/// (500 ms) and their result is cached between scans.
+const IDLE_TICK_MS: u32 = 100;
+const IDLE_AUDIO_SCAN_EVERY_TICKS: u32 = 5;
+/// Inactivity tolerated before capture pauses (Smart Idle Pause).
+const IDLE_PAUSE_AFTER_MS: i64 = 15_000;
+/// Audio at/above this level counts as activity: a Discord voice
+/// call (render side), game audio, or the user speaking into the
+/// mic (capture side). -50 dBFS sits well above meter noise and
+/// silence padding, well below speech.
+const IDLE_AUDIO_THRESHOLD_DB: f32 = -50.0;
+
+/// Monotonic millisecond tick — the same clock `LASTINPUTINFO::dwTime`
+/// is measured in.
+fn tick_count_ms() -> i64 {
+    // SAFETY: plain tick query, no arguments.
+    unsafe { windows::Win32::System::SystemInformation::GetTickCount64() as i64 }
+}
+
+/// Milliseconds since the last keyboard/mouse input, or `None` when
+/// the query fails. The subtraction wraps in 32 bits so the age
+/// stays correct across the 49-day tick wrap.
+fn last_input_age_ms(now_ms: i64) -> Option<i64> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    // SAFETY: info is a valid, correctly-sized out-param slot.
+    let ok = unsafe { GetLastInputInfo(&mut info) };
+    if ok.as_bool() {
+        Some((now_ms as u32).wrapping_sub(info.dwTime) as i64)
+    } else {
+        None
+    }
+}
+
+/// Whether the interactive session is locked (Win+L / secure
+/// desktop): the input desktop is then the "Winlogon" desktop.
+fn workstation_locked() -> bool {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::StationsAndDesktops::{
+        CloseDesktop, GetUserObjectInformationW, OpenInputDesktop, DESKTOP_ACCESS_FLAGS,
+        DESKTOP_CONTROL_FLAGS, UOI_NAME,
+    };
+    // SAFETY: the desktop handle comes from OpenInputDesktop (Err on
+    // failure), is used only inside this call, and is closed exactly
+    // once; the name buffer is sized from the first call's reported
+    // requirement. HDESK and HANDLE wrap the same pointer type.
+    unsafe {
+        let Ok(desktop) =
+            OpenInputDesktop(DESKTOP_CONTROL_FLAGS(0), false, DESKTOP_ACCESS_FLAGS(0))
+        else {
+            return false;
+        };
+        let hobj = HANDLE(desktop.0);
+        let mut needed = 0u32;
+        let _ = GetUserObjectInformationW(hobj, UOI_NAME, None, 0, Some(&mut needed));
+        let mut wide = vec![0u16; (needed as usize / 2) + 1];
+        let locked = GetUserObjectInformationW(
+            hobj,
+            UOI_NAME,
+            Some(wide.as_mut_ptr() as *mut c_void),
+            needed,
+            Some(&mut needed),
+        )
+        .is_ok()
+            && String::from_utf16_lossy(&wide)
+                .trim_end_matches('\0')
+                .eq_ignore_ascii_case("Winlogon");
+        let _ = CloseDesktop(desktop);
+        locked
+    }
+}
+
+/// What the idle detector decided this tick.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum IdleAction {
+    None,
+    /// Stop the capture process (GPU may idle), keep the RAM buffer.
+    Pause,
+    /// Activity returned: restart capture at full FPS.
+    Wake,
+}
+
+/// Pure Smart Idle Pause state machine (the clock is injected, so
+/// the pause/wake timing is unit-testable). `active_now` is the OR
+/// of every activity signal (recent input, foreground game/app,
+/// audible output, mic signal); a locked session overrides it.
+struct IdleTracker {
+    last_active_ms: i64,
+    paused: bool,
+}
+
+impl IdleTracker {
+    fn new(now_ms: i64) -> Self {
+        Self {
+            last_active_ms: now_ms,
+            paused: false,
+        }
+    }
+
+    fn tick(
+        &mut self,
+        now_ms: i64,
+        enabled: bool,
+        has_child: bool,
+        active_now: bool,
+        locked: bool,
+    ) -> IdleAction {
+        if !enabled {
+            // Feature off: never pause; a tracker paused by an
+            // earlier enabled period wakes immediately.
+            self.last_active_ms = now_ms;
+            if self.paused {
+                self.paused = false;
+                return IdleAction::Wake;
+            }
+            return IdleAction::None;
+        }
+        if active_now && !locked {
+            self.last_active_ms = now_ms;
+            if self.paused {
+                self.paused = false;
+                return IdleAction::Wake;
+            }
+            return IdleAction::None;
+        }
+        if self.paused || !has_child {
+            // Already paused, or no capture process to pause (a
+            // gated games-only session waiting for focus is owned
+            // by the housekeeping retry, not by this detector).
+            return IdleAction::None;
+        }
+        if locked || now_ms - self.last_active_ms >= IDLE_PAUSE_AFTER_MS {
+            self.paused = true;
+            IdleAction::Pause
+        } else {
+            IdleAction::None
+        }
+    }
+}
+
+/// Smart Idle Pause detector (process-lifetime thread). Every 100 ms
+/// it asks whether the machine is active — input within 15 s, a
+/// game/app in the foreground, audible render audio (Discord voice,
+/// game audio) or mic signal above -50 dBFS. After 15 s without any
+/// of those, or when the session locks, it stops the capture FFmpeg
+/// so the GPU can drop to idle (P8) — the RAM buffer is kept
+/// untouched. The next activity (mouse move, a voice on Discord,
+/// speaking into the mic) wakes capture at full FPS and new bundles
+/// splice onto the buffered footage.
+pub(super) fn spawn_idle_detector(shared: Arc<Shared>) {
+    let stop_event = shared.stop_event;
+    // SAFETY: the thread waits only on the Shared-owned stop event
+    // (signalled at shutdown); every other query is a plain Win32 /
+    // WASAPI call whose COM apartment the audio helpers own.
+    std::thread::spawn(move || {
+        let threshold = super::audio_capture::db_to_linear(IDLE_AUDIO_THRESHOLD_DB);
+        let mut tracker = IdleTracker::new(tick_count_ms());
+        let mut audio_active = false;
+        let mut tick_no = 0u32;
+        loop {
+            let waited = unsafe { WaitForSingleObject(stop_event as *mut c_void, IDLE_TICK_MS) };
+            if waited == WAIT_OBJECT_0 {
+                break;
+            }
+            tick_no += 1;
+            let snapshot = {
+                let guard = shared.engine.lock().unwrap();
+                guard.as_ref().map(|engine| {
+                    (
+                        engine.config.pause_on_idle,
+                        engine.config.microphone_id.clone(),
+                        engine.ffmpeg_child.is_some(),
+                    )
+                })
+            };
+            let Some((enabled, mic_id, has_child)) = snapshot else {
+                continue;
+            };
+            if tick_no.is_multiple_of(IDLE_AUDIO_SCAN_EVERY_TICKS) {
+                // WASAPI scans are the expensive checks; 500 ms is
+                // far below human perception for a wake, and the
+                // capture restart itself takes longer than that.
+                audio_active = super::audio_capture::list_audio_session_apps()
+                    .iter()
+                    .any(|session| session.peak >= threshold)
+                    || super::audio_capture::capture_peak_linear(&mic_id)
+                        .is_some_and(|peak| peak >= threshold);
+            }
+            let now_ms = tick_count_ms();
+            let input_recent =
+                last_input_age_ms(now_ms).is_some_and(|age| age < IDLE_PAUSE_AFTER_MS);
+            let (fg_pid, fg_stem) = foreground_label();
+            let fg_active = !is_desktop_label(fg_pid, &fg_stem);
+            let active_now = input_recent || fg_active || audio_active;
+            match tracker.tick(now_ms, enabled, has_child, active_now, workstation_locked()) {
+                IdleAction::Pause => {
+                    engine_log(
+                        "idle pause: 15 s without input or audio activity (or locked); stopping capture, RAM buffer kept",
+                    );
+                    post_action(Action::PauseCapture);
+                }
+                IdleAction::Wake => {
+                    // The respawn backoff is for dying encoders, not
+                    // for a deliberate wake: resume promptly.
+                    shared.respawn_delay_ms.store(250, Ordering::SeqCst);
+                    engine_log("activity detected: resuming capture at full FPS");
+                    post_action(Action::RestartCapture);
+                }
+                IdleAction::None => {}
+            }
+        }
+    });
 }
 
 /// Watches one capture ffmpeg process handle: a genuine death (the
@@ -973,9 +1222,11 @@ pub(super) fn teardown_session(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::{
-        dxgi_index_for_device, is_desktop_label, monitor_follow_decision, Fmp4Parser, TsBundler,
-        TS_PACKET_BYTES,
+        dxgi_index_for_device, is_desktop_label, monitor_follow_decision, prune_to_byte_cap,
+        Fmp4Parser, IdleAction, IdleTracker, TsBundler, VideoBundle, TS_PACKET_BYTES,
     };
+    use std::collections::VecDeque;
+    use std::sync::Arc;
 
     fn bx(ty: &[u8; 4], payload: &[u8]) -> Vec<u8> {
         let mut out = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
@@ -1079,6 +1330,98 @@ mod tests {
         assert!(is_desktop_label(1234, "Explorer"));
         assert!(!is_desktop_label(1234, "Counter-Strike 2"));
         assert!(!is_desktop_label(1234, "explorer.exe"));
+    }
+
+    #[test]
+    fn idle_tracker_pause_wake_table() {
+        // (now, enabled, has_child, active_now, locked) -> action
+        let mut tracker = IdleTracker::new(0);
+        let tick =
+            |t: &mut IdleTracker, now: i64, active: bool| t.tick(now, true, true, active, false);
+        // Activity keeps resetting the idle clock.
+        assert_eq!(tick(&mut tracker, 0, true), IdleAction::None);
+        assert_eq!(tick(&mut tracker, 5_000, true), IdleAction::None);
+        // 14.999 s of silence: still capturing.
+        assert_eq!(tick(&mut tracker, 19_999, false), IdleAction::None);
+        // 15 s+ of silence: pause exactly once.
+        assert_eq!(tick(&mut tracker, 20_000, false), IdleAction::Pause);
+        assert_eq!(tick(&mut tracker, 30_000, false), IdleAction::None);
+        // Any activity (mouse, voice, mic) wakes immediately.
+        assert_eq!(tick(&mut tracker, 31_000, true), IdleAction::Wake);
+        assert_eq!(tick(&mut tracker, 32_000, true), IdleAction::None);
+        // Second sleep/wake cycle behaves the same.
+        assert_eq!(tick(&mut tracker, 47_000, false), IdleAction::Pause);
+        assert_eq!(tick(&mut tracker, 48_000, true), IdleAction::Wake);
+    }
+
+    #[test]
+    fn idle_tracker_lock_and_disabled_overrides() {
+        let mut tracker = IdleTracker::new(0);
+        assert_eq!(tracker.tick(0, true, true, true, false), IdleAction::None);
+        // Locked pauses at once even with activity signals present.
+        assert_eq!(
+            tracker.tick(1_000, true, true, true, true),
+            IdleAction::Pause
+        );
+        // Still locked + active: stays paused (lock wins).
+        assert_eq!(
+            tracker.tick(2_000, true, true, true, true),
+            IdleAction::None
+        );
+        // Unlock with activity: wake.
+        assert_eq!(
+            tracker.tick(3_000, true, true, true, false),
+            IdleAction::Wake
+        );
+        // Pause again via silence, then disabling wakes.
+        assert_eq!(
+            tracker.tick(20_000, true, true, false, false),
+            IdleAction::Pause
+        );
+        assert_eq!(
+            tracker.tick(21_000, false, true, false, false),
+            IdleAction::Wake
+        );
+        assert_eq!(
+            tracker.tick(60_000, false, true, false, false),
+            IdleAction::None
+        );
+        // No capture process (gated games-only wait): never pauses.
+        let mut gated = IdleTracker::new(0);
+        assert_eq!(
+            gated.tick(1_000_000, true, false, false, false),
+            IdleAction::None
+        );
+    }
+
+    #[test]
+    fn prune_to_byte_cap_drops_oldest_first() {
+        fn sized(index: u64, bytes: usize, header_bytes: Option<usize>) -> VideoBundle {
+            VideoBundle {
+                index,
+                start_us: 0,
+                end_us: 0,
+                session_start: 0,
+                header: header_bytes.map(|n| Arc::new(vec![0u8; n])),
+                data: Arc::new(vec![0u8; bytes]),
+            }
+        }
+        // 4 x 300 B data + one 400 B header = 1600 B total; cap 800
+        // must drop the two oldest (1000 B incl. header) and keep
+        // header bytes counted.
+        let mut bundles: VecDeque<VideoBundle> = vec![
+            sized(0, 300, Some(400)),
+            sized(1, 300, None),
+            sized(2, 300, None),
+            sized(3, 300, None),
+        ]
+        .into();
+        assert_eq!(prune_to_byte_cap(&mut bundles, 800), 2);
+        let kept: Vec<u64> = bundles.iter().map(|b| b.index).collect();
+        assert_eq!(kept, vec![2, 3]);
+        // Under the cap: nothing drops.
+        assert_eq!(prune_to_byte_cap(&mut bundles, 10_000), 0);
+        assert_eq!(bundles.len(), 2);
     }
 
     #[test]
