@@ -1364,11 +1364,22 @@ mod tests {
             let video = session.video.clone();
             let audio = session.audio.clone();
             assert!(video.id().is_some());
+            // CI runners have no sound device, so the audio worker gives up at once
+            // and reaps its decoder. Only wait while that worker is still running.
+            let audio_worker_running = || {
+                session
+                    .audio_thread
+                    .as_ref()
+                    .is_some_and(|thread| !thread.is_finished())
+            };
             let deadline = Instant::now() + Duration::from_secs(2);
-            while audio.id().is_none() && Instant::now() < deadline {
+            while audio.id().is_none() && audio_worker_running() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            assert!(audio.id().is_some(), "audio decoder started");
+            assert!(
+                audio.id().is_some() || !audio_worker_running(),
+                "audio decoder started"
+            );
             let stop = Instant::now();
             player.stop();
             assert!(stop.elapsed() < Duration::from_millis(150));
