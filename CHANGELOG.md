@@ -5,11 +5,55 @@ with the native Rust version.
 
 ## How versions are named
 
-Releases use `vMAJOR.MINOR.PATCH-YYYY.MM.DD` (this release is `v0.2.1-2026.11.22`). The app shows
+Releases use `vMAJOR.MINOR.PATCH-YYYY.MM.DD` (this release is `v0.3.0-2026.12.15`). The app shows
 the short `MAJOR.MINOR.PATCH` part, and the date is the day the build was made. Every entry
 below is grouped by what actually changed: **New features**, **Fixes**, **GUI**, **Docs** and
 **Internal**. A release that only fixes bugs still gets a patch bump; a new feature or a
 visible GUI change bumps the minor version.
+
+## 0.3.0 — 2026-12-15
+
+### New features
+
+- **Instant-Replay Recorder ("Clips"):** Background ShadowPlay-style screen and audio
+  buffer powered by DXGI Desktop Duplication (`ddagrab`) and WASAPI, with global hotkey
+  support, auto-monitor focus tracking, and per-application audio tracks (game, Discord,
+  microphone, system mix).
+- **Per-Track Audio Mixer (Preview & Export):** Individual volume sliders (0–200%), mute
+  toggles, and source icons in both the Gallery preview popover and the Editor export
+  panel, supporting both single-track stereo mixing and multi-track output in FFmpeg.
+- **System Tray & Windows Autostart:** Minimize/close to system tray, single-instance
+  handling, optional Windows startup launch (`--autostart` hidden to tray), and automatic
+  pause on window minimize.
+- **Native App Icons:** Automatic extraction and disk caching of `.exe` icons for
+  non-Steam apps and games, prioritized alongside built-in game artwork.
+- **Gallery Keyboard Navigation:** Arrow-key, Home/End, and Enter/Space navigation across
+  clip grids.
+- **In-App Updater & FFmpeg Setup:** Built-in release update checker and pinned FFmpeg
+  download with SHA-256 verification.
+
+### GUI
+
+- **UI & Visual Polish:** Unified thin slider style across seekbars, volume controls, and
+  mixers; redesigned borderless switches, dropdowns, keycaps, and bottom-right toast
+  notifications; compacted Editor layout into a two-column Export / Audio Tracks view.
+
+### Fixes
+
+- **Recorder A/V Sync:** Anchored audio assembly to per-segment wall-clock timestamps so
+  session restarts or fullscreen Alt-Tab gaps are skipped instead of shifting audio ahead
+  of video.
+- **Background Resource Usage:** Eliminated idle tray polling, paused animated backgrounds
+  and 1 ms timer resolution when inactive/minimized, debounced duration cache writes, and
+  switched gallery textures to a byte-budgeted LRU cache with partial scrub atlas updates.
+- **Media & Process Hardening:** Added bounded image decoding limits, symlink/junction
+  cycle protection during folder scans, log size rotation, and capped process output
+  readers.
+
+### Internal
+
+- **Codebase Modularization:** Split monolithic `app.rs`, `gallery.rs`, and settings views
+  into focused submodules under `cutgut-gui/src/`.
 
 ## 0.2.1 — 2026-11-22
 

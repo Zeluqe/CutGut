@@ -4,8 +4,6 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-8a8a8a.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows-8a8a8a.svg)](#requirements)
 
-[Polska wersja](README.pl.md)
-
 CutGut is a Windows app built around NVIDIA's built-in recordings. NVIDIA writes every match
 into `Videos\NVIDIA` with a timestamp for a name; CutGut opens that folder, groups the clips
 by game and puts the one you remember in front of you instead of making you dig through
@@ -147,8 +145,7 @@ is measured and the whole thing is retried with a corrected plan if needed.
 
 The full write-up, including measured VMAF numbers for AV1/HEVC/H.264 and the reasoning
 behind the 4% safety margin, is in
-[docs/EXPORT_QUALITY_AND_HARD_LIMIT.md](docs/EXPORT_QUALITY_AND_HARD_LIMIT.md). Polish version:
-[docs/EXPORT_QUALITY_AND_HARD_LIMIT.pl.md](docs/EXPORT_QUALITY_AND_HARD_LIMIT.pl.md).
+[docs/EXPORT_QUALITY_AND_HARD_LIMIT.md](docs/EXPORT_QUALITY_AND_HARD_LIMIT.md).
 
 ## Known limitations
 
