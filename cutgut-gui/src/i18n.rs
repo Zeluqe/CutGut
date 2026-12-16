@@ -32,7 +32,7 @@ impl Lang {
     }
 }
 
-pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
+pub fn t(lang: Lang, key: &str) -> &str {
     let pl = lang == Lang::Pl;
     match key {
         "playback_speed" => {
@@ -280,13 +280,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Framing"
             }
         }
-        "limit" => {
-            if pl {
-                "Limit"
-            } else {
-                "Limit"
-            }
-        }
+        "limit" => "Limit",
         "no_limit" => {
             if pl {
                 "Bez limitu"
@@ -308,20 +302,8 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Engine"
             }
         }
-        "format" => {
-            if pl {
-                "Format"
-            } else {
-                "Format"
-            }
-        }
-        "folder" => {
-            if pl {
-                "Folder"
-            } else {
-                "Folder"
-            }
-        }
+        "format" => "Format",
+        "folder" => "Folder",
         "custom" => {
             if pl {
                 "Własny"
@@ -441,13 +423,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "GPU · fast"
             }
         }
-        "cpu_hq" => {
-            if pl {
-                "CPU · 2-pass"
-            } else {
-                "CPU · 2-pass"
-            }
-        }
+        "cpu_hq" => "CPU · 2-pass",
         "cpu_fast" => {
             if pl {
                 "CPU · szybki"
@@ -1241,20 +1217,8 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Release channel"
             }
         }
-        "channel_stable" => {
-            if pl {
-                "Stable"
-            } else {
-                "Stable"
-            }
-        }
-        "channel_beta" => {
-            if pl {
-                "Beta"
-            } else {
-                "Beta"
-            }
-        }
+        "channel_stable" => "Stable",
+        "channel_beta" => "Beta",
         "channel_hint" => {
             if pl {
                 "Beta pokazuje też wydania testowe"
@@ -1407,6 +1371,13 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "FFmpeg czyta klipy i koduje eksporty. Nie jest dołączony do CutGuta. Pobierz oficjalny build Windows (około 120 MB) albo wskaż plik ffmpeg.exe, który już masz."
             } else {
                 "FFmpeg reads clips and encodes exports. It is not bundled with CutGut. Download the official Windows build (about 120 MB) or point to an ffmpeg.exe you already have."
+            }
+        }
+        "ffmpeg_explain_unix" => {
+            if pl {
+                "FFmpeg czyta klipy i koduje eksporty. Nie jest dołączony do CutGuta. Zainstaluj go z pakietów swojej dystrybucji (np. `sudo pacman -S ffmpeg`) albo wskaż folder, w którym leżą pliki ffmpeg i ffprobe."
+            } else {
+                "FFmpeg reads clips and encodes exports. It is not bundled with CutGut. Install it from your distribution's packages (e.g. `sudo pacman -S ffmpeg`) or point to the folder holding the ffmpeg and ffprobe binaries."
             }
         }
         "ffmpeg_download" => {
@@ -1793,6 +1764,41 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Nie udało się skopiować pliku"
             } else {
                 "Could not copy the file"
+            }
+        }
+        "export_copy" => {
+            if pl {
+                "Eksportuj i kopiuj do schowka"
+            } else {
+                "Export & copy to clipboard"
+            }
+        }
+        "export_discord_copy" => {
+            if pl {
+                "Eksportuj pod Discord (10 MB) i kopiuj"
+            } else {
+                "Export for Discord (10 MB) & copy"
+            }
+        }
+        "copied_ready_paste" => {
+            if pl {
+                "Skopiowano — gotowe do wklejenia (Ctrl+V)"
+            } else {
+                "Copied — ready to paste (Ctrl+V)"
+            }
+        }
+        "discord_exporting" => {
+            if pl {
+                "Eksportuję klip pod Discord (10 MB)…"
+            } else {
+                "Exporting clip for Discord (10 MB)…"
+            }
+        }
+        "discord_export_failed" => {
+            if pl {
+                "Eksport pod Discord nieudany"
+            } else {
+                "Discord export failed"
             }
         }
         "confirm_delete_many" => {
@@ -2281,13 +2287,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Edit keybinds"
             }
         }
-        "keyboard_title" => {
-            if pl {
-                "Keybinds"
-            } else {
-                "Keybinds"
-            }
-        }
+        "keyboard_title" => "Keybinds",
         "keyboard_hint" => {
             if pl {
                 "Kliknij klawisz, aby zobaczyć i zmienić jego funkcję — albo wybierz funkcję z listy i naciśnij nowy skrót. Zajęty klawisz zamieni się miejscami."
@@ -2407,13 +2407,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Unbound"
             }
         }
-        "kb_unbind" => {
-            if pl {
-                "Unbind"
-            } else {
-                "Unbind"
-            }
-        }
+        "kb_unbind" => "Unbind",
         "kb_show_every_again" => {
             if pl {
                 "Kliknij, aby pokazać wszystkie skróty ponownie"
@@ -2468,6 +2462,20 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Klipy trafiają do podfolderu z nazwą gry/aplikacji, jak w NVIDIA."
             } else {
                 "Clips land in a subfolder named after the game/app, like NVIDIA."
+            }
+        }
+        "recorder_only_in_games" => {
+            if pl {
+                "Nagrywaj tylko w grach"
+            } else {
+                "Record only in games"
+            }
+        }
+        "recorder_only_in_games_hint" => {
+            if pl {
+                "Przechwytywanie działa tylko, gdy na wierzchu jest gra; bufor jest kasowany, gdy wracasz na pulpit."
+            } else {
+                "Capture runs only while a game is in front; the buffer is dropped when you are back on the desktop."
             }
         }
         "kb_act_play" => {
@@ -2764,6 +2772,20 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Press keys"
             }
         }
+        "recorder_hotkey_bound" => {
+            if pl {
+                "Skrót aktywny w systemie: {keys} (zmieniony w ustawieniach pulpitu)"
+            } else {
+                "Active shortcut on this desktop: {keys} (changed in the desktop settings)"
+            }
+        }
+        "recorder_hotkey_unavailable" => {
+            if pl {
+                "Pulpit nie zarejestrował skrótu — zapisuj klipy z okna CutGut"
+            } else {
+                "The desktop registered no shortcut — save clips from the CutGut window"
+            }
+        }
         "recorder_seconds" => {
             if pl {
                 "Długość klipa"
@@ -2778,13 +2800,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Recording FPS"
             }
         }
-        "recorder_monitor" => {
-            if pl {
-                "Monitor"
-            } else {
-                "Monitor"
-            }
-        }
+        "recorder_monitor" => "Monitor",
         "recorder_monitor_auto" => {
             if pl {
                 "Automatycznie"
@@ -2792,13 +2808,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Auto"
             }
         }
-        "recorder_audio" => {
-            if pl {
-                "Audio"
-            } else {
-                "Audio"
-            }
-        }
+        "recorder_audio" => "Audio",
         "recorder_audio_apps" => {
             if pl {
                 "Każda aplikacja osobno"
@@ -2981,13 +2991,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Discord is on the Never capture list, so it will not get a separate track."
             }
         }
-        "recorder_encoder" => {
-            if pl {
-                "Encoder"
-            } else {
-                "Encoder"
-            }
-        }
+        "recorder_encoder" => "Encoder",
         "recorder_encoder_auto" => {
             if pl {
                 "Automatycznie (GPU)"
@@ -3028,6 +3032,34 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Auto podąża za monitorem z aktywnym oknem: przełącz aplikację, a nagrywanie przenosi się razem z Tobą — klip zawsze kończy się na monitorze aktywnym przy wciśnięciu skrótu."
             } else {
                 "Auto follows the monitor with the focused window: switch apps and capture moves with you — a clip always ends on the monitor active when you press the hotkey."
+            }
+        }
+        "recorder_only_in_games" => {
+            if pl {
+                "Nagrywaj tylko w grach"
+            } else {
+                "Record only in games"
+            }
+        }
+        "recorder_only_in_games_hint" => {
+            if pl {
+                "Bufor nagrywania uruchamia się dopiero, gdy gra lub aplikacja jest na pierwszym planie — na samym pulpicie przechwytywanie (ddagrab/NVENC) nie działa w ogóle i nie zużywa zasobów."
+            } else {
+                "The replay buffer starts only once a game or app is in the foreground — on the bare desktop no capture (ddagrab/NVENC) runs at all and nothing is spent on it."
+            }
+        }
+        "recorder_pause_on_idle" => {
+            if pl {
+                "Pauza nagrywania przy bezczynności"
+            } else {
+                "Pause recording when idle"
+            }
+        }
+        "recorder_pause_on_idle_hint" => {
+            if pl {
+                "Po 15 s bez ruchu myszy, klawiszy i dźwięku przechwytywanie samo się wstrzymuje, a karta graficzna przechodzi w stan spoczynku — bufor w RAM zostaje, a nagrywanie wraca natychmiast po wykryciu aktywności. Rozmowy głosowe (np. Discord), dźwięk aplikacji i Twój głos do mikrofonu podtrzymują nagrywanie nawet bez ruchu myszą."
+            } else {
+                "After 15 s without mouse or keyboard activity and without audio, capture pauses on its own and the GPU drops to idle — the RAM buffer is kept and recording resumes the instant activity returns. Voice calls (e.g. Discord), app audio and your microphone keep recording going, even without touching the mouse."
             }
         }
         "recorder_format" => {
@@ -3205,13 +3237,7 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Buffer"
             }
         }
-        "recorder_group_audio" => {
-            if pl {
-                "Audio"
-            } else {
-                "Audio"
-            }
-        }
+        "recorder_group_audio" => "Audio",
         "recorder_group_video" => {
             if pl {
                 "Wideo"
@@ -3240,11 +3266,172 @@ pub fn t<'a>(lang: Lang, key: &'a str) -> &'a str {
                 "Restart recorder"
             }
         }
+        "clip_storage_limit" => {
+            if pl {
+                "Limit miejsca na folder klipów"
+            } else {
+                "Clips folder storage limit"
+            }
+        }
+        "clip_storage_limit_off" => {
+            if pl {
+                "Bez limitu"
+            } else {
+                "No limit"
+            }
+        }
+        "clip_storage_limit_action" => {
+            if pl {
+                "Po przekroczeniu limitu"
+            } else {
+                "When the limit is exceeded"
+            }
+        }
+        "clip_storage_limit_action_warn" => {
+            if pl {
+                "Pokaż alert"
+            } else {
+                "Show an alert"
+            }
+        }
+        "clip_storage_limit_action_auto" => {
+            if pl {
+                "Automatycznie usuwaj najstarsze"
+            } else {
+                "Automatically delete the oldest"
+            }
+        }
+        "clip_storage_limit_action_warn_hint" => {
+            if pl {
+                "Po przekroczeniu limitu pojawi się czerwony alert (też w trayu jako powiadomienie, bez przejmowania fokusa gry) z listami największych i najstarszych klipów."
+            } else {
+                "After the limit is passed, a red alert appears (with a tray notification while hidden or in a game, never stealing focus) listing the largest and oldest clips."
+            }
+        }
+        "clip_storage_limit_action_auto_hint" => {
+            if pl {
+                "Najstarsze klipy bez gwiazdki zostaną trwale usunięte (wraz z plikiem .cutgut.json), aż zajęte miejsce spadnie poniżej limitu."
+            } else {
+                "The oldest clips without a star are permanently deleted (with their .cutgut.json sidecar) until usage drops below the limit."
+            }
+        }
+        "clip_storage_limit_usage" => {
+            if pl {
+                "Folder klipów: {used} z limitu {limit} GB"
+            } else {
+                "Clips folder: {used} of the {limit} GB limit"
+            }
+        }
+        "clip_storage_limit_budget" => {
+            if pl {
+                "Budżet miejsca"
+            } else {
+                "Storage budget"
+            }
+        }
+        "clip_storage_limit_usage_unlimited" => {
+            if pl {
+                "Folder klipów: {used} GB · bez limitu"
+            } else {
+                "Clips folder: {used} GB · no limit"
+            }
+        }
+        "storage_limit_title" => {
+            if pl {
+                "Przekroczono limit miejsca na klipy"
+            } else {
+                "Clips storage limit exceeded"
+            }
+        }
+        "storage_limit_usage" => {
+            if pl {
+                "Zajęte {used} z {limit} GB · za dużo o {over}"
+            } else {
+                "Used {used} of {limit} GB · {over} over the limit"
+            }
+        }
+        "storage_limit_hint" => {
+            if pl {
+                "Zaznacz klipy i usuń je, aby zwolnić miejsce. Usunięcie jest trwałe (razem z plikiem .cutgut.json)."
+            } else {
+                "Tick clips and delete them to free space. Deletion is permanent (including the .cutgut.json sidecar)."
+            }
+        }
+        "storage_limit_largest" => {
+            if pl {
+                "Największe klipy"
+            } else {
+                "Largest clips"
+            }
+        }
+        "storage_limit_oldest" => {
+            if pl {
+                "Najstarsze klipy"
+            } else {
+                "Oldest clips"
+            }
+        }
+        "storage_limit_will_free" => {
+            if pl {
+                "Zaznaczono: {free} do zwolnienia · pozostanie {left} (limit {limit} GB)"
+            } else {
+                "Selected: {free} to free · {left} remaining (limit {limit} GB)"
+            }
+        }
+        "storage_limit_delete_selected" => {
+            if pl {
+                "Usuń zaznaczone"
+            } else {
+                "Delete selected"
+            }
+        }
+        "storage_limit_ignore" => {
+            if pl {
+                "Ignoruj"
+            } else {
+                "Ignore"
+            }
+        }
+        "storage_limit_ignore_hint" => {
+            if pl {
+                "Alert nie pojawi się do restartu aplikacji ani do wzrostu zajętości o kolejne 5 GB."
+            } else {
+                "The alert stays hidden until the app restarts or usage grows by another 5 GB."
+            }
+        }
+        "storage_limit_auto_deleted" => {
+            if pl {
+                "Automatycznie usunięto: {count} {clips} · zwolniono {size}"
+            } else {
+                "Automatically deleted: {count} {clips} · freed {size}"
+            }
+        }
+        "storage_limit_tray_body" => {
+            if pl {
+                "Zajęte {used} z limitu {limit} GB. Kliknij ikonę, aby otworzyć CutGut."
+            } else {
+                "Used {used} of {limit} GB. Click the tray icon to open CutGut."
+            }
+        }
+        "storage_limit_delete_failed" => {
+            if pl {
+                "Nie udało się trwale usunąć klipu (plik może być otwarty)"
+            } else {
+                "Could not permanently delete the clip (the file may be open)"
+            }
+        }
         "recorder_hint" => {
             if pl {
                 "Zapisuje ostatnie sekundy w buforze (GPU). Skrót zapisuje klip wstecz — trafi do galerii z nazwą gry. Audio gry, Discorda i mikrofonu to osobne utwory: w podglądzie wybierasz, które słychać, a przy eksporcie — które trafią do pliku. AV1 to mniej więcej połowa rozmiaru klipu przy tej samej jakości."
             } else {
                 "Keeps the last seconds in a GPU-encoded buffer. The hotkey saves a clip from the past — it lands in the gallery under the game name. Game, Discord and microphone audio are separate tracks: pick what you hear in the preview, and what lands in the file at export. AV1 gives roughly half the clip size at the same quality."
+            }
+        }
+        "update_unsupported" => {
+            if pl {
+                "Aktualizacje w aplikacji są dostępne tylko na Windowsie. Nowsze wersje zainstalujesz z pakietu lub budując ze źródeł."
+            } else {
+                "In-app updates are Windows-only. Install newer versions from a package or by building from source."
             }
         }
         _ => key,

@@ -1,5 +1,5 @@
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     path::Path,
     process::{Command, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -21,13 +21,6 @@ const FULL_HEIGHT: usize = HEIGHT;
 const FIT: &str = "scale=960:540:force_original_aspect_ratio=increase,crop=960:540,setsar=1";
 const CUSTOM_FPS: u32 = 30;
 const FRAME_BUFFER: usize = 8;
-
-pub fn open_built_in(bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> {
-    let mut file = tempfile::Builder::new().suffix(".webm").tempfile()?;
-    file.write_all(bytes)?;
-    file.flush()?;
-    Ok(file)
-}
 
 /// Cached custom backgrounds are stored with a `.motion` extension, so the file
 /// name cannot be trusted to tell a GIF apart from a video. Sniff the GIF magic
@@ -244,10 +237,12 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn built_in_loop_plays_without_an_external_asset() {
-        let bytes = crate::background_loops::preset_loop("orchid-dusk").unwrap();
-        let file = open_built_in(bytes).unwrap();
-        let playback = MotionBackground::start_built_in(&egui::Context::default(), file.path());
+    fn built_in_loop_plays_from_the_disk_asset() {
+        // Built-in loops ship as files next to the exe (not embedded);
+        // in the source tree the manifest-relative fallback finds them.
+        let path = crate::background_loops::preset_loop_path("orchid-dusk")
+            .expect("built-in loop asset on disk");
+        let playback = MotionBackground::start_built_in(&egui::Context::default(), &path);
         let first = playback
             .frames
             .as_ref()

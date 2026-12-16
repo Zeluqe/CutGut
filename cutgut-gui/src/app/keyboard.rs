@@ -569,6 +569,7 @@ impl KeyboardEditor {
                         self.clips_tab = false;
                     }
                 }
+                // The Clips tab edits the global recorder hotkey.
                 if context_chip(ui, t(lang, "kb_clips"), self.clips_tab, palette) {
                     self.clips_tab = true;
                 }
@@ -891,6 +892,9 @@ impl KeyboardEditor {
         });
     }
 
+    // One-off panel: a params struct would only be built once, at the
+    // single call site below.
+    #[allow(clippy::too_many_arguments)]
     fn inspector(
         &mut self,
         ui: &mut egui::Ui,
@@ -1792,33 +1796,6 @@ fn context_chip(ui: &mut egui::Ui, label: &str, selected: bool, palette: Palette
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()
-}
-
-/// The selected key, drawn once at a readable size. Borderless: a hot wash
-/// (red when the key is duplicated) plus the top light, no outline.
-fn big_cap(ui: &mut egui::Ui, key: kb::Key, palette: Palette, danger: bool) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(52.0, 42.0), Sense::hover());
-    let painter = ui.painter();
-    let fill = if danger {
-        Color32::from_rgba_unmultiplied(248, 113, 113, if palette.dark { 70 } else { 48 })
-    } else {
-        Color32::from_rgba_unmultiplied(
-            palette.accent.r(),
-            palette.accent.g(),
-            palette.accent.b(),
-            if palette.dark { 52 } else { 34 },
-        )
-    };
-    painter.rect_filled(rect, 7, fill);
-    top_light(painter, rect, 7.0, if palette.dark { 48 } else { 120 });
-    let ink = if danger && !palette.dark {
-        Color32::from_rgb(185, 28, 28)
-    } else {
-        palette.text
-    };
-    let font = FontId::proportional(14.0);
-    let galley = painter.layout_no_wrap(key.label().to_owned(), font, ink);
-    painter.galley(rect.center() - galley.size() * 0.5, galley, ink);
 }
 
 /// Borderless on/off chip in the header: a green dot and wash while the

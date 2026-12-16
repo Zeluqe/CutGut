@@ -98,7 +98,9 @@ fn overlapping_recording_folders_list_each_clip_once() {
         |(groups, _), finished| {
             assert!(finished);
             assert_eq!(groups.len(), 1);
-            assert_eq!(groups[0].0, "Match");
+            // The clip is grouped by the folder that holds it, and the second
+            // root must not list it again.
+            assert_eq!(groups[0].0, "Session");
             assert_eq!(groups[0].1.len(), 1);
             assert_eq!(groups[0].1[0].path, clip);
             true
@@ -129,19 +131,23 @@ fn a_custom_game_override_moves_a_desktop_clip() {
 #[test]
 fn clip_navigation_follows_the_filtered_gallery_order() {
     let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
-    let clip = |path: &str| Clip {
+    let clip = |path: &str, mtime: u64| Clip {
         path: PathBuf::from(path),
         group: "Game".into(),
         size: 0,
-        mtime: 0,
+        mtime,
     };
     gallery.groups.push((
         "Game".into(),
-        vec![clip("one.mp4"), clip("two.mp4"), clip("three.mp4")],
+        vec![
+            clip("one.mp4", 1),
+            clip("two.mp4", 2),
+            clip("three.mp4", 3),
+        ],
     ));
-    gallery
-        .groups
-        .push(("Other".into(), vec![clip("four.mp4")]));
+    gallery.groups.push(("Other".into(), vec![clip("four.mp4", 4)]));
+    // Oldest first, so the pushed order is also the displayed order.
+    gallery.set_sort(0, false);
     let selected = Path::new("three.mp4");
     let (previous, next) = gallery.neighbors(selected, Lang::En);
     assert_eq!(previous.unwrap().path, Path::new("two.mp4"));
@@ -151,6 +157,131 @@ fn clip_navigation_follows_the_filtered_gallery_order() {
     let (previous, next) = gallery.neighbors(selected, Lang::En);
     assert_eq!(previous.unwrap().path, Path::new("one.mp4"));
     assert!(next.is_none());
+}
+
+#[test]
+fn recorder_clip_names_sort_newest_first_across_groups() {
+    let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+    let clip = |path: &str, group: &str| Clip {
+        path: PathBuf::from(path),
+        group: group.into(),
+        size: 0,
+        mtime: 0,
+    };
+    gallery.groups.push((
+        "Desktop".into(),
+        vec![clip(
+            "/clips/Desktop/Desktop_20261216-220537_62s.mkv",
+            "Desktop",
+        )],
+    ));
+    gallery.groups.push((
+        "Necesse".into(),
+        vec![clip(
+            "/clips/Necesse/Necesse_20261216-221000_30s.mkv",
+            "Necesse",
+        )],
+    ));
+    let names = |gallery: &Gallery| -> Vec<String> {
+        gallery
+            .sections(Lang::En)
+            .into_iter()
+            .flat_map(|section| section.clips)
+            .map(|clip| clip.name())
+            .collect()
+    };
+    let newest_first = vec![
+        "Necesse_20261216-221000_30s.mkv".to_string(),
+        "Desktop_20261216-220537_62s.mkv".to_string(),
+    ];
+    // The stamp in the file name wins over the scan order, so the newer
+    // clip leads even though its group was scanned second.
+    gallery.set_sort(0, true);
+    assert_eq!(names(&gallery), newest_first);
+    // The flat view is one sorted list, not group after group.
+    gallery.group_by = GroupBy::None;
+    assert_eq!(names(&gallery), newest_first);
+}
+
+#[test]
+fn date_sort_splits_a_category_around_a_clip_from_another() {
+    let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+    let clip = |path: &str, group: &str| Clip {
+        path: PathBuf::from(path),
+        group: group.into(),
+        size: 0,
+        mtime: 0,
+    };
+    gallery.groups.push((
+        "Counter-Strike 2".into(),
+        vec![
+            clip(
+                "/clips/Counter-Strike 2/CS_20261216-220000_30s.mkv",
+                "Counter-Strike 2",
+            ),
+            clip(
+                "/clips/Counter-Strike 2/CS_20261216-230000_30s.mkv",
+                "Counter-Strike 2",
+            ),
+        ],
+    ));
+    gallery.groups.push((
+        "Fortnite".into(),
+        vec![clip(
+            "/clips/Fortnite/FN_20261216-221500_30s.mkv",
+            "Fortnite",
+        )],
+    ));
+    gallery.group_by = GroupBy::Game;
+    gallery.set_sort(0, true);
+    let layout: Vec<(String, Vec<String>)> = gallery
+        .sections(Lang::En)
+        .into_iter()
+        .map(|section| {
+            (
+                section.name.to_string(),
+                section.clips.iter().map(|clip| clip.name()).collect(),
+            )
+        })
+        .collect();
+    // Newest first across the whole gallery, and no section mixes two
+    // categories: the Fortnite clip recorded between the CS clips splits
+    // the CS category instead of being pushed below it.
+    assert_eq!(
+        layout,
+        vec![
+            (
+                "Counter-Strike 2".to_string(),
+                vec!["CS_20261216-230000_30s.mkv".to_string()]
+            ),
+            (
+                "Fortnite".to_string(),
+                vec!["FN_20261216-221500_30s.mkv".to_string()]
+            ),
+            (
+                "Counter-Strike 2".to_string(),
+                vec!["CS_20261216-220000_30s.mkv".to_string()]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn preview_navigation_arms_grid_focus_and_scroll() {
+    let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+    // Settled state of an unrelated jump must not leak into the arming.
+    gallery.highlight_y = Some(123.0);
+    gallery.highlight_scroll = false;
+    let path = PathBuf::from("C:/days_ago.mp4");
+    gallery.focus_and_scroll_to(&path);
+    assert_eq!(gallery.focused_clip.as_deref(), Some(path.as_path()));
+    assert_eq!(gallery.highlight.as_deref(), Some(path.as_path()));
+    assert!(gallery.highlight_scroll);
+    assert!(gallery.highlight_y.is_none());
+    // Closing the preview from outside (Gallery tab) with nothing open
+    // is a no-op, not a state clear.
+    gallery.begin_close_preview();
+    assert!(gallery.selected.is_none());
 }
 
 #[test]
@@ -569,6 +700,137 @@ mod usage_tests {
         assert_eq!(game.name, "Game B");
         assert_eq!(game.game.as_deref(), Some("Game B"));
         assert_eq!(game.color, category_color("Game B"));
+    }
+
+    fn timed_clip(path: &str, size: u64, mtime: u64) -> Clip {
+        Clip {
+            path: PathBuf::from(path),
+            group: String::new(),
+            size,
+            mtime,
+        }
+    }
+
+    #[test]
+    fn storage_limit_switch_off_drops_alert_and_poll() {
+        use super::super::usage::STORAGE_GB_BYTES;
+        let ctx = egui::Context::default();
+        let mut gallery = Gallery::new(Vec::new(), ctx.clone());
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, true, "C:/clips");
+        gallery.storage_alert_pending = true;
+        gallery.storage_notify_pending = true;
+        // Switching the limit off drops the raised alert at once.
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, false, "C:/clips");
+        assert!(!gallery.storage_alert_pending);
+        assert!(!gallery.storage_notify_pending);
+        // ... and the poll stays inert even far over the budget.
+        gallery.storage_snapshot_used = 10_000 * STORAGE_GB_BYTES;
+        gallery.poll_storage_limit(&ctx, Lang::En, None);
+        assert!(!gallery.storage_alert_pending);
+        assert!(!gallery.storage_limit_enabled);
+    }
+
+    #[test]
+    fn storage_alert_visibility_and_silence_window() {
+        use super::super::usage::{storage_alert_visible, STORAGE_GB_BYTES};
+        let limit = 50 * STORAGE_GB_BYTES;
+        let over = limit + 1;
+        assert!(!storage_alert_visible(limit, limit, None));
+        assert!(storage_alert_visible(over, limit, None));
+        assert!(!storage_alert_visible(over, 0, None), "no limit, no alert");
+        // Ignored at 60 GB: silent until usage reaches 65 GB.
+        let silenced = 60 * STORAGE_GB_BYTES;
+        assert!(!storage_alert_visible(
+            silenced + 4 * STORAGE_GB_BYTES,
+            limit,
+            Some(silenced)
+        ));
+        assert!(storage_alert_visible(
+            silenced + 5 * STORAGE_GB_BYTES,
+            limit,
+            Some(silenced)
+        ));
+    }
+
+    #[test]
+    fn auto_delete_plan_trims_oldest_until_limit() {
+        use super::super::usage::auto_delete_plan;
+        let clips = [
+            clip("C:/old.mp4", 30),
+            clip("C:/mid.mp4", 30),
+            clip("C:/new.mp4", 30),
+        ];
+        // 90 used, limit 50: the two oldest go, then 30 <= 50 stops it.
+        let plan = auto_delete_plan(clips.iter(), 90, 50);
+        assert_eq!(
+            plan,
+            vec![PathBuf::from("C:/old.mp4"), PathBuf::from("C:/mid.mp4")]
+        );
+        // Already at/under the limit, or limit off: nothing to trim.
+        assert!(auto_delete_plan(clips.iter(), 50, 50).is_empty());
+        assert!(auto_delete_plan(clips.iter(), 90, 0).is_empty());
+        // Favorites are pre-filtered by the poll, so the plan walks the
+        // remaining unpinned clips oldest-first.
+        let unpinned: Vec<&Clip> = clips
+            .iter()
+            .filter(|clip| clip.path.as_path() != Path::new("C:/old.mp4"))
+            .collect();
+        let plan = auto_delete_plan(unpinned.into_iter(), 90, 50);
+        assert_eq!(
+            plan,
+            vec![PathBuf::from("C:/mid.mp4"), PathBuf::from("C:/new.mp4")]
+        );
+    }
+
+    #[test]
+    fn delete_clip_files_removes_video_and_sidecar() {
+        use super::super::usage::{clip_sidecar_path, delete_clip_files};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let video = dir.path().join("clip.mp4");
+        let sidecar = clip_sidecar_path(&video);
+        std::fs::write(&video, b"video").expect("write clip");
+        std::fs::write(&sidecar, b"{}").expect("write sidecar");
+        delete_clip_files(&video).expect("delete");
+        assert!(!video.exists());
+        assert!(!sidecar.exists());
+        assert!(
+            delete_clip_files(&video).is_err(),
+            "a missing clip is an error"
+        );
+    }
+
+    #[test]
+    fn storage_lists_sort_and_cap() {
+        let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+        gallery.storage_snapshot = (0..12)
+            .map(|i| timed_clip(&format!("C:/c{i}.mp4"), 100 + i, i))
+            .collect();
+        let largest = gallery.storage_largest_clips();
+        assert_eq!(largest.len(), super::super::usage::STORAGE_LIST_COUNT);
+        assert_eq!(largest[0].path, PathBuf::from("C:/c11.mp4"));
+        let oldest = gallery.storage_oldest_clips();
+        assert_eq!(oldest.len(), super::super::usage::STORAGE_LIST_COUNT);
+        assert_eq!(oldest[0].path, PathBuf::from("C:/c0.mp4"));
+        assert_eq!(oldest[1].mtime, 1);
+    }
+
+    #[test]
+    fn set_clip_storage_limit_resets_only_on_change() {
+        let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, true, "C:/clips");
+        gallery.storage_snapshot_used = 123;
+        gallery.storage_silenced_at = Some(100);
+        gallery.storage_alert_pending = true;
+        // The same values are pushed every frame: state stays untouched.
+        gallery.set_clip_storage_limit(50, ClipStorageLimitAction::WarnOverlay, true, "C:/clips");
+        assert_eq!(gallery.clip_storage_used_bytes(), 123);
+        assert!(gallery.storage_alert_pending);
+        // A real change resets the snapshot, the silence and selection.
+        gallery.set_clip_storage_limit(60, ClipStorageLimitAction::WarnOverlay, true, "C:/clips");
+        assert_eq!(gallery.clip_storage_used_bytes(), 0);
+        assert_eq!(gallery.storage_silenced_at, None);
+        assert!(!gallery.storage_alert_pending);
+        assert!(gallery.storage_snapshot_dirty);
     }
 }
 

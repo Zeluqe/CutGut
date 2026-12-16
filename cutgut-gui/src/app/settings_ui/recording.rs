@@ -9,6 +9,7 @@
 //! app pickers the same way. Shared widgets stay in the parent.
 
 use super::*;
+use crate::settings::ClipStorageLimitAction;
 
 impl CutGutApp {
     /// Centered explainer for an audio list editor (always-capture /
@@ -21,7 +22,7 @@ impl CutGutApp {
         let palette = Palette::get(ui);
         let frame = egui::Frame::new()
             .fill(theme::opaque_window_fill(ui.style()))
-            .stroke(Stroke::new(1.0, palette.line))
+            .stroke(Stroke::new(1.0_f32, palette.line))
             .corner_radius(egui::CornerRadius::same(10))
             .shadow(egui::Shadow::default())
             .inner_margin(18.0);
@@ -52,6 +53,113 @@ impl CutGutApp {
             self.audio_list_info = None;
         }
     }
+}
+
+/// Clips-folder storage limit and the reaction mode for passing it:
+/// the on/off switch (the budget is remembered while off), the
+/// budget slider and the warn/delete-oldest combo greyed out while
+/// the limit is off, plus a live usage readout from the gallery
+/// snapshot. Returns true when any value changed; none of it needs
+/// a recorder restart (enforcement is GUI-side), so the caller only
+/// saves settings.
+pub(super) fn clip_storage_limit_settings(
+    ui: &mut egui::Ui,
+    lang: Lang,
+    palette: &Palette,
+    limit_gb: &mut u32,
+    action: &mut ClipStorageLimitAction,
+    enabled: &mut bool,
+    used_bytes: u64,
+) -> bool {
+    let mut changed = false;
+    if widgets::switch_row(ui, enabled, t(lang, "clip_storage_limit")).changed() {
+        changed = true;
+        // Switching back on with an empty (legacy `0`) budget would
+        // still be no limit at all: restore the default budget.
+        if *enabled && *limit_gb == 0 {
+            *limit_gb = 50;
+        }
+    }
+    // Budget and reaction mode only matter with the limit on; grey
+    // them out rather than hiding them, so the choices stay visible.
+    ui.add_enabled_ui(*enabled, |ui| {
+        settings_row(ui, t(lang, "clip_storage_limit_budget"), |ui| {
+            let shown = (*limit_gb).min(200);
+            let (label_rect, _) = ui.allocate_exact_size(
+                egui::vec2(92.0, widgets::SETTINGS_CONTROL_HEIGHT),
+                egui::Sense::hover(),
+            );
+            let text = if *limit_gb == 0 {
+                t(lang, "clip_storage_limit_off").to_string()
+            } else {
+                format!("{limit_gb} GB")
+            };
+            ui.painter().text(
+                label_rect.right_center(),
+                egui::Align2::RIGHT_CENTER,
+                text,
+                egui::FontId::proportional(12.5),
+                palette.text,
+            );
+            let mut value = shown.max(1) as f32;
+            let slider =
+                widgets::thin_slider(ui, &mut value, 1.0, 200.0, 132.0, palette.control_accent);
+            let value = value.round() as u32;
+            if slider.changed() && value != *limit_gb {
+                *limit_gb = value;
+                changed = true;
+            }
+        });
+        settings_row(ui, t(lang, "clip_storage_limit_action"), |ui| {
+            let current = t(lang, action.label());
+            widgets::settings_combo(ui, "clip_storage_limit_action", current, 198.0, |ui| {
+                for (mode, label) in ClipStorageLimitAction::OPTIONS {
+                    let selected = *action == mode;
+                    if widgets::menu_row_sized(ui, None, t(lang, label), selected, None, 22.0, 7.0)
+                        .clicked()
+                        && !selected
+                    {
+                        *action = mode;
+                        changed = true;
+                    }
+                }
+            });
+        });
+    });
+    if *enabled && *limit_gb > 0 {
+        let hint_key = match *action {
+            ClipStorageLimitAction::WarnOverlay => "clip_storage_limit_action_warn_hint",
+            ClipStorageLimitAction::AutoDeleteOldest => "clip_storage_limit_action_auto_hint",
+        };
+        ui.label(
+            RichText::new(t(lang, hint_key))
+                .size(11.0)
+                .color(palette.muted),
+        );
+        let limit_bytes = u64::from(*limit_gb).saturating_mul(1_000_000_000);
+        let usage = t(lang, "clip_storage_limit_usage")
+            .replace(
+                "{used}",
+                &format!("{:.2} GB", used_bytes as f64 / 1_000_000_000.0),
+            )
+            .replace("{limit}", &limit_gb.to_string());
+        ui.label(
+            RichText::new(usage)
+                .size(11.0)
+                .color(if used_bytes > limit_bytes {
+                    palette.danger
+                } else {
+                    palette.muted
+                }),
+        );
+    } else {
+        let usage = t(lang, "clip_storage_limit_usage_unlimited").replace(
+            "{used}",
+            &format!("{:.2}", used_bytes as f64 / 1_000_000_000.0),
+        );
+        ui.label(RichText::new(usage).size(11.0).color(palette.muted));
+    }
+    changed
 }
 
 /// Include/exclude app list editor for the Clips audio section:
@@ -119,7 +227,7 @@ pub(super) fn app_list_editor(
                     let mut clicked = false;
                     egui::Frame::new()
                         .fill(palette.raised)
-                        .stroke(Stroke::new(1.0, palette.line))
+                        .stroke(Stroke::new(1.0_f32, palette.line))
                         .corner_radius(4)
                         .inner_margin(egui::Margin::symmetric(8, 3))
                         .show(ui, |ui| {
@@ -201,7 +309,7 @@ pub(super) fn app_list_editor(
                 if widgets::icon_square(
                     ui,
                     Icon::Plus,
-                    &t(lang, "recorder_audio_show_sounding"),
+                    t(lang, "recorder_audio_show_sounding"),
                     22.0,
                 )
                 .clicked()
@@ -237,6 +345,7 @@ pub(super) fn app_list_editor(
 /// side by side — a green + for Always capture and a red ban sign for Never
 /// capture — so it is never ambiguous where a click will file the app.
 /// Returns true when a row added an app to either list.
+#[allow(clippy::too_many_arguments)] // picker over live UI state; see params
 pub(super) fn sounding_apps_picker(
     ui: &mut egui::Ui,
     lang: Lang,
@@ -265,7 +374,7 @@ pub(super) fn sounding_apps_picker(
                 .color(palette.muted),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if widgets::icon_square(ui, Icon::Refresh, &t(lang, "recorder_audio_refresh"), 24.0)
+            if widgets::icon_square(ui, Icon::Refresh, t(lang, "recorder_audio_refresh"), 24.0)
                 .clicked()
             {
                 *cache = crate::recorder_engine::list_audio_session_apps();

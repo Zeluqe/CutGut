@@ -440,7 +440,7 @@ pub fn assess_quality(
     };
 
     let codec_name = codec.upper();
-    q.description = i18n::fill(t("q_description"), &[&format!("{bppf:.4}"), &codec_name]);
+    q.description = i18n::fill(t("q_description"), &[&format!("{bppf:.4}"), codec_name]);
     q.bppf = (bppf * 10000.0).round() / 10000.0;
     q
 }
@@ -507,11 +507,9 @@ pub fn calculate_plan(
 
     if net_video_bytes <= 0 || (net_video_bytes as f64 * 8.0 / dur_s) < 30_000.0 {
         return Err(format!(
-            "{} ({} MB) - {} ({} s). {}",
+            "{} ({target_mb:.1} MB) - {} ({dur_s:.1} s). {}",
             i18n::t_for(lang, "plan_target_too_small_title"),
-            format!("{target_mb:.1}"),
             i18n::t_for(lang, "plan_target_too_small_clip"),
-            format!("{dur_s:.1}"),
             i18n::t_for(lang, "plan_target_too_small")
         ));
     }

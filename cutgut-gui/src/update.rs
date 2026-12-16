@@ -40,6 +40,7 @@ pub struct Release {
     pub asset_size: Option<u64>,
     /// Size of the unpacked `CutGut.exe`, so the dialog can show how much the
     /// installed app grows compared with the running build.
+    #[allow(dead_code)] // dormant update dialog
     pub app_size: Option<u64>,
     /// Pre-release build, offered only on the beta channel.
     pub prerelease: bool,
@@ -54,6 +55,9 @@ pub enum Status {
     /// a development build, never a downgrade target.
     LocalAhead,
     Available(Release),
+    /// Releases ship Windows executables only, so there is nothing this
+    /// build could download and swap itself for.
+    Unsupported,
     Failed(String),
 }
 
@@ -106,13 +110,22 @@ pub fn effective_current() -> String {
 pub fn check(ctx: egui::Context, beta: bool) -> Receiver<Status> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        // The in-app updater replaces a running Windows executable; there
+        // is no such asset to fetch elsewhere, so the feed is not queried.
+        #[cfg(not(windows))]
+        let status = {
+            let _ = beta;
+            Ok(Status::Unsupported)
+        };
         // The fake-release hook exists only in debug/QA builds (see
         // `crate::app::qa_env`); a shipped binary always hits the real feed.
+        #[cfg(windows)]
         #[cfg(any(debug_assertions, feature = "qa"))]
         let status = match crate::app::qa_env("CUTGUT_FAKE_UPDATE") {
             Some(fake) => fake_release(&fake),
             None => real_status(beta),
         };
+        #[cfg(windows)]
         #[cfg(not(any(debug_assertions, feature = "qa")))]
         let status = real_status(beta);
         let _ = tx.send(status.unwrap_or_else(Status::Failed));
@@ -423,6 +436,7 @@ fn pick_asset(assets: &[Asset]) -> Option<&Asset> {
 
 /// Size of the running executable, so the dialog can show how much the
 /// installed app grows compared with this build.
+#[allow(dead_code)] // dormant update dialog UI
 pub fn installed_size() -> Option<u64> {
     std::env::current_exe()
         .ok()?
@@ -752,6 +766,7 @@ fn replace_exe(exe: &Path, downloaded: &Path) -> Result<(), String> {
 /// A deliberately small Markdown renderer for release notes: headings, bullet
 /// lists, **bold** and `inline code`. It is enough for the GitHub release body
 /// and avoids pulling a full Markdown/HTML stack into the binary.
+#[allow(dead_code)] // dormant update dialog UI
 pub fn release_notes_ui(ui: &mut egui::Ui, notes: &str) {
     let palette = Palette::get(ui);
     let mut lines = notes.lines().peekable();
@@ -837,6 +852,7 @@ fn bullet(line: &str) -> Option<&str> {
         .map(str::trim)
 }
 
+#[allow(dead_code)] // dormant update dialog UI
 fn inline_job(text: &str, size: f32, palette: &Palette) -> LayoutJob {
     let normal = TextFormat {
         font_id: FontId::proportional(size),

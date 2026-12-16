@@ -201,9 +201,11 @@ pub(super) fn apply_game_overrides(
 /// Splits the groups into the output pseudo-group (with its slots) and the
 /// real game categories, so ordering helpers can shuffle the games without
 /// disturbing where the output group sits.
-fn split_groups(
-    groups: &mut Groups,
-) -> (Vec<(usize, (String, Vec<Clip>))>, Vec<(String, Vec<Clip>)>) {
+/// `split_groups` result: output entries keep their original index so
+/// the pseudo-group can be re-inserted at its exact slot later.
+type SplitGroups = (Vec<(usize, (String, Vec<Clip>))>, Vec<(String, Vec<Clip>)>);
+
+fn split_groups(groups: &mut Groups) -> SplitGroups {
     let mut outputs = Vec::new();
     let mut games = Vec::new();
     for (index, entry) in groups.drain(..).enumerate() {

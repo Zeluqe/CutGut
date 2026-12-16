@@ -13,6 +13,16 @@ use crate::i18n;
 use crate::plan::{self, AudioPlan, AudioTrackMode, CropBox, Plan, VideoCodec};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// `BELOW_NORMAL_PRIORITY_CLASS`: the process runs only on scheduler
+/// slack, so a game/encoder always wins the CPU first.
+pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// Creation flags for a background helper that must never compete
+/// with the foreground app (clip assembly during gameplay): no
+/// window, below-normal priority.
+pub fn below_normal_creation_flags() -> u32 {
+    CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS
+}
 
 /// Upper bound for a metadata probe; anything slower is a stuck filesystem.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -26,6 +36,18 @@ pub fn command(program: &str) -> Command {
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+/// [`command`] at below-normal priority (see
+/// [`below_normal_creation_flags`]).
+pub fn below_normal_command(program: &str) -> Command {
+    let mut cmd = command(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(below_normal_creation_flags());
     }
     cmd
 }
@@ -53,7 +75,7 @@ pub fn system32_command(program: &str) -> Command {
 pub fn curl_command() -> Command {
     #[cfg(windows)]
     {
-        return system32_command("curl.exe");
+        system32_command("curl.exe")
     }
     #[cfg(not(windows))]
     {
@@ -152,6 +174,12 @@ fn find_binary(name: &str) -> Option<String> {
     }
 
     None
+}
+
+/// Where a first-run setup should put a managed FFmpeg install so the
+/// engine finds it: the first directory `managed_binary_dirs` searches.
+pub fn managed_binary_dir() -> Option<PathBuf> {
+    managed_binary_dirs().into_iter().next()
 }
 
 /// True when both binaries the engine needs can be found.
@@ -2008,7 +2036,7 @@ pub fn encode_video_with_game_mode(
                         &format!("{target_mb:.2}"),
                         &format!("{:.2}", hard_limit_bytes as f64 / 1_000_000.0),
                         &max_attempts.to_string(),
-                        &actual_codec.upper(),
+                        actual_codec.upper(),
                         i18n::t("err_encode_too_large"),
                     ],
                 ));
@@ -2311,10 +2339,26 @@ fn send_to_recycle_bin(path: &Path, warn_permanent: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-fn send_to_recycle_bin(_path: &Path, _warn_permanent: bool) -> bool {
-    false
+fn send_to_recycle_bin(path: &Path, _warn_permanent: bool) -> bool {
+    let Some(target) = path.to_str() else {
+        return false;
+    };
+    // No shell API to call: the desktop's own trash mover does it. `gio
+    // trash` implements the freedesktop.org trash spec through GIO;
+    // `kioclient5` is KDE's mover for setups without a working GIO trash.
+    let attempts: [(&str, Vec<String>); 2] = [
+        ("gio", vec!["trash".into(), target.into()]),
+        (
+            "kioclient5",
+            vec!["move".into(), target.into(), "trash:/".into()],
+        ),
+    ];
+    attempts.iter().any(|(program, args)| {
+        run_process(program, args).is_ok_and(|out| out.status.success()) && !path.exists()
+    })
 }
 
+#[cfg(windows)]
 fn powershell_recycle(path: &Path) -> bool {
     let escaped = path.to_string_lossy().replace('\'', "''");
     let script = format!(
@@ -2335,13 +2379,24 @@ fn powershell_recycle(path: &Path) -> bool {
     }
 }
 
-/// Sends a file to the Windows Recycle Bin (with PowerShell fallback).
+/// Sends a file to the desktop's trash (with a PowerShell fallback on
+/// Windows).
 pub fn recycle_path(path: &str) -> bool {
     let p = Path::new(path);
     if !p.exists() {
         return true;
     }
-    send_to_recycle_bin(p, false) || powershell_recycle(p)
+    if send_to_recycle_bin(p, false) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        powershell_recycle(p)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 pub fn cleanup_source_file(
@@ -2400,6 +2455,19 @@ mod tests {
             assert!(tail.chars().count() <= max);
             assert!(line.ends_with(tail));
         }
+    }
+
+    #[test]
+    fn below_normal_creation_flags_keep_no_window() {
+        let flags = below_normal_creation_flags();
+        assert_eq!(flags & CREATE_NO_WINDOW, CREATE_NO_WINDOW);
+        assert_eq!(
+            flags & BELOW_NORMAL_PRIORITY_CLASS,
+            BELOW_NORMAL_PRIORITY_CLASS
+        );
+        // And the helper really is buildable (flags are set through
+        // the std CommandExt path on Windows).
+        let _ = below_normal_command("ffmpeg");
     }
 
     #[test]

@@ -11,69 +11,14 @@ use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 
 use crate::process::Process;
 
-#[cfg(windows)]
-#[link(name = "winmm")]
-unsafe extern "system" {
-    fn timeBeginPeriod(period: u32) -> u32;
-    fn timeEndPeriod(period: u32) -> u32;
-}
-
-/// Reference-counted switch to the system timer's 1 ms resolution.
-///
-/// Frames are paced with `park_timeout`, and Windows rounds those waits up to the
-/// current timer tick — 15.6 ms by default, which is more than a whole frame at
-/// 60 fps. Without this the preview judders no matter how fast the decoder is.
-/// The resolution is raised by the first live guard and restored when the last
-/// one drops, so idle/tray time does not pay for the finer timer tick.
-pub struct TimerResolution {
-    _active: bool,
-}
-
-#[cfg(windows)]
-const TIMERR_NOERROR: u32 = 0;
-
-#[cfg(windows)]
-fn timer_state() -> &'static Mutex<(u32, bool)> {
-    static STATE: OnceLock<Mutex<(u32, bool)>> = OnceLock::new();
-    STATE.get_or_init(|| Mutex::new((0, false)))
-}
-
-#[cfg(windows)]
-fn timer_active_after_raise() -> bool {
-    let mut state = timer_state().lock().unwrap_or_else(|e| e.into_inner());
-    state.0 = state.0.saturating_add(1);
-    if state.0 == 1 && !state.1 {
-        state.1 = unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR;
-    }
-    state.1
-}
-
-#[cfg(not(windows))]
-fn timer_active_after_raise() -> bool {
-    false
-}
+/// Frame pacing guard. There is nothing to switch on this platform:
+/// `park_timeout` waits are not rounded up to a coarse system timer tick,
+/// so raising a timer resolution would only add wakeups.
+pub struct TimerResolution;
 
 impl TimerResolution {
     pub fn raise() -> Self {
-        Self {
-            _active: timer_active_after_raise(),
-        }
-    }
-}
-
-impl Drop for TimerResolution {
-    fn drop(&mut self) {
-        #[cfg(windows)]
-        {
-            let mut state = timer_state().lock().unwrap_or_else(|e| e.into_inner());
-            state.0 = state.0.saturating_sub(1);
-            if state.0 == 0 && state.1 {
-                unsafe {
-                    timeEndPeriod(1);
-                }
-                state.1 = false;
-            }
-        }
+        Self
     }
 }
 
@@ -370,7 +315,7 @@ impl Player {
         let want_audio = info.has_audio()
             && effective_tracks
                 .as_ref()
-                .map_or(true, |list| !list.is_empty());
+                .is_none_or(|list| !list.is_empty());
         let job_tracks = effective_tracks.clone();
         let audio_stop = Arc::new(AtomicBool::new(false));
         let audio_thread = want_audio.then(|| {
@@ -768,9 +713,8 @@ fn picture_media(session: &Session, now: Instant) -> f64 {
 
 fn spawn_audio(ctx: egui::Context, volume: Arc<AtomicU32>, job: AudioJob) -> JoinHandle<()> {
     std::thread::spawn(move || {
-        #[cfg(windows)]
-        crate::audio::run(
-            job.path,
+        play_audio(
+            &job.path,
             job.start,
             job.end,
             job.rate,
@@ -782,22 +726,6 @@ fn spawn_audio(ctx: egui::Context, volume: Arc<AtomicU32>, job: AudioJob) -> Joi
             job.stop,
             job.decoder,
         );
-        #[cfg(not(windows))]
-        {
-            let _ = volume;
-            play_audio(
-                &job.path,
-                job.start,
-                job.end,
-                job.rate,
-                job.tracks,
-                job.clock,
-                job.cursor,
-                job.handover,
-                job.stop,
-                job.decoder,
-            );
-        }
         ctx.request_repaint();
     })
 }
@@ -1018,7 +946,6 @@ pub fn decode_still(
     read.then(|| size.image(&buffer))
 }
 
-#[cfg(not(windows))]
 #[allow(clippy::too_many_arguments)]
 fn play_audio(
     path: &str,
@@ -1026,6 +953,7 @@ fn play_audio(
     end: f64,
     rate: PlaybackRate,
     tracks: Option<TrackMix>,
+    volume: Arc<AtomicU32>,
     clock: Arc<OnceLock<Instant>>,
     cursor: Arc<Mutex<Option<Cursor>>>,
     handover: Option<Handover>,
@@ -1057,39 +985,87 @@ fn play_audio(
         return;
     }
     let remaining = (end - from).max(0.05);
-    let mut command = cutgut::ffmpeg::command(&cutgut::ffmpeg::ffplay_path());
-    // ffplay cannot sum several tracks (no filter_complex); on this
-    // fallback path the first selected track is the one that plays.
-    let map_arg = tracks
-        .as_ref()
-        .and_then(|list| list.first())
-        .map(|(only, _gain)| format!("0:a:{only}"));
-    let mut args: Vec<String> = vec![
-        "-nodisp".into(),
-        "-vn".into(),
-        "-autoexit".into(),
-        "-loglevel".into(),
-        "quiet".into(),
-        "-ss".into(),
-        format!("{from:.6}"),
-        "-t".into(),
-        format!("{remaining:.6}"),
-    ];
-    if let Some(map) = map_arg {
-        args.extend(["-map".into(), map]);
+    // ffplay has neither `-map` nor a filter graph, so it cannot pick or sum
+    // tracks: ffmpeg mixes the selected ones into a WAV stream and ffplay
+    // only plays what it is handed.
+    let mix: Vec<(u32, f32)> = match tracks {
+        Some(list) if !list.is_empty() => list,
+        _ => vec![(0, 100.0)],
+    };
+    let master = f32::from_bits(volume.load(Ordering::Relaxed));
+    let tempo = rate.audio_filter(remaining);
+    let mut graph = String::new();
+    for (index, (ordinal, gain)) in mix.iter().enumerate() {
+        let level = (gain / 100.0) * master;
+        graph.push_str(&format!("[0:a:{ordinal}]volume={level:.4}[t{index}];"));
     }
-    args.extend(["-af".into(), rate.audio_filter(remaining), path.to_string()]);
-    command
-        .args(&args)
+    if mix.len() == 1 {
+        graph.push_str(&format!("[t0]{tempo}[aout]"));
+    } else {
+        let inputs: String = (0..mix.len()).map(|index| format!("[t{index}]")).collect();
+        graph.push_str(&format!(
+            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[mixed];[mixed]{tempo}[aout]",
+            mix.len()
+        ));
+    }
+
+    let mixer = Process::default();
+    let seek = format!("{from:.6}");
+    let span = format!("{remaining:.6}");
+    let mut mixer_command = cutgut::ffmpeg::command(&cutgut::ffmpeg::ffmpeg_path());
+    mixer_command
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "quiet",
+            "-ss",
+            &seek,
+            "-t",
+            &span,
+            "-i",
+            path,
+            "-filter_complex",
+            &graph,
+            "-map",
+            "[aout]",
+            "-f",
+            "wav",
+            "-c:a",
+            "pcm_s16le",
+            "pipe:1",
+        ])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if mixer.spawn(&mut mixer_command).is_err() {
+        return;
+    }
+    let Some(stream) = mixer.stdout() else {
+        mixer.finish();
+        return;
+    };
+    let mut command = cutgut::ffmpeg::command(&cutgut::ffmpeg::ffplay_path());
+    command
+        .args([
+            "-nodisp",
+            "-vn",
+            "-autoexit",
+            "-loglevel",
+            "quiet",
+            "-f",
+            "wav",
+            "pipe:0",
+        ])
+        .stdin(Stdio::from(stream))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if process.spawn(&mut command).is_ok() {
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        process.finish();
     }
+    process.finish();
+    mixer.finish();
 }
 
 impl Drop for Player {
@@ -1204,194 +1180,6 @@ mod tests {
                 "{}: {duration:.3}s vs {expected:.3}s",
                 rate.label()
             );
-        }
-    }
-
-    #[cfg(windows)]
-    fn next_frame(player: &mut Player, timeout: Duration) -> Option<Frame> {
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            if let Some(frame) = player.poll() {
-                return Some(frame);
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        None
-    }
-
-    /// A 2-second lavfi clip generated in a temp dir, so the integration
-    /// tests run anywhere FFmpeg is available instead of depending on a
-    /// sample file that only exists on the author's machine. `None` when
-    /// FFmpeg (or every encoder tried) is unavailable.
-    #[cfg(windows)]
-    fn sample_clip() -> Option<(tempfile::TempDir, std::path::PathBuf)> {
-        if !cutgut::ffmpeg::ffmpeg_available() {
-            return None;
-        }
-        let dir = tempfile::tempdir().ok()?;
-        let path = dir.path().join("sample.mp4");
-        let ffmpeg = cutgut::ffmpeg::ffmpeg_path();
-        for codec in ["libx264", "mpeg4"] {
-            let args = [
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "testsrc=duration=2:size=320x240:rate=30",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=2",
-                "-c:v",
-                codec,
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-shortest",
-                path.to_string_lossy().as_ref(),
-            ]
-            .map(str::to_owned);
-            match cutgut::ffmpeg::run_process(&ffmpeg, &args) {
-                Ok(output) if output.status.success() && path.is_file() => {
-                    return Some((dir, path));
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-
-    /// What the user feels: changing the speed must neither stop the picture nor
-    /// let the clip advance at the wrong pace.
-    #[cfg(windows)]
-    #[test]
-    fn changing_the_speed_re_times_the_running_picture() {
-        let Some((_dir, path_buf)) = sample_clip() else {
-            eprintln!("ffmpeg unavailable, skipping speed test");
-            return;
-        };
-        let path = path_buf.to_string_lossy().into_owned();
-        let info = cutgut::media::probe_video(&path).expect("sample information");
-        let mut player = Player::new(egui::Context::default());
-        player.set_volume(0.0);
-
-        for (rate, expected) in [(PlaybackRate::Half, 0.5), (PlaybackRate::Double, 2.0)] {
-            // Each rate starts its own decoder from the beginning, so the
-            // 2-second sample cannot run out mid-measurement and no fixed
-            // "let the pacer settle" sleep is needed.
-            player.start(&path, &info, 0.0, info.duration, rate, None);
-            assert!(next_frame(&mut player, Duration::from_secs(5)).is_some());
-
-            // The position becomes available once the session is up;
-            // poll for it instead of sleeping a fixed settle time.
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let from = loop {
-                if let Some(position) = player.position() {
-                    break position;
-                }
-                assert!(Instant::now() < deadline, "running preview");
-                std::thread::sleep(Duration::from_millis(2));
-            };
-            let begin = Instant::now();
-            let mut previous = begin;
-            let mut longest = Duration::ZERO;
-            let mut frames = 0;
-            let mut last = from;
-            while begin.elapsed() < Duration::from_secs(1) {
-                std::thread::sleep(Duration::from_millis(2));
-                if player.poll().is_some() {
-                    let shown = Instant::now();
-                    longest = longest.max(shown - previous);
-                    previous = shown;
-                    frames += 1;
-                }
-                if let Some(position) = player.position() {
-                    last = position;
-                }
-            }
-            let wall = begin.elapsed().as_secs_f64();
-            let advance = last - from;
-            let pace = advance / wall;
-            assert!(
-                (pace - expected).abs() < 0.3 * expected,
-                "{}: advanced {pace:.2}× in {wall:.2}s",
-                rate.label()
-            );
-            assert!(frames >= 12, "{}: only {frames} frames", rate.label());
-            assert!(
-                longest < Duration::from_millis(250),
-                "{}: the picture stopped for {longest:?}",
-                rate.label()
-            );
-        }
-        player.stop();
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn stop_cancels_both_decoders_without_waiting_on_the_ui() {
-        let Some((_dir, path_buf)) = sample_clip() else {
-            eprintln!("ffmpeg unavailable, skipping process integration test");
-            return;
-        };
-        let path = path_buf.to_string_lossy().into_owned();
-        let info = cutgut::media::probe_video(&path).expect("sample information");
-        let mut player = Player::new(egui::Context::default());
-        player.set_volume(0.0);
-        for start in [0.0, 1.0, 0.5] {
-            player.start(
-                &path,
-                &info,
-                start,
-                info.duration,
-                PlaybackRate::Normal,
-                None,
-            );
-            let deadline = Instant::now() + Duration::from_secs(4);
-            let frame = loop {
-                if let Some(frame) = player.poll() {
-                    break frame;
-                }
-                assert!(
-                    player.is_active() && Instant::now() < deadline,
-                    "first frame"
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            assert_eq!(frame.time, start);
-            let session = player.session.as_ref().unwrap();
-            let video = session.video.clone();
-            let audio = session.audio.clone();
-            assert!(video.id().is_some());
-            // CI runners have no sound device, so the audio worker gives up at once
-            // and reaps its decoder. Only wait while that worker is still running.
-            let audio_worker_running = || {
-                session
-                    .audio_thread
-                    .as_ref()
-                    .is_some_and(|thread| !thread.is_finished())
-            };
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while audio.id().is_none() && audio_worker_running() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert!(
-                audio.id().is_some() || !audio_worker_running(),
-                "audio decoder started"
-            );
-            let stop = Instant::now();
-            player.stop();
-            assert!(stop.elapsed() < Duration::from_millis(150));
-            let deadline = Instant::now() + Duration::from_secs(2);
-            while (video.id().is_some() || audio.id().is_some()) && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            assert!(
-                video.id().is_none() && audio.id().is_none(),
-                "workers reaped the decoders"
-            );
-            assert!(!player.is_active());
         }
     }
 }

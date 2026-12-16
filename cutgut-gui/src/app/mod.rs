@@ -62,7 +62,7 @@ const FORMATS: [&str; 5] = ["mp4", "mkv", "m4a", "opus", "mp3"];
 pub(crate) fn qa_env(name: &str) -> Option<String> {
     #[cfg(any(debug_assertions, feature = "qa"))]
     {
-        return std::env::var(name).ok();
+        std::env::var(name).ok()
     }
     #[cfg(not(any(debug_assertions, feature = "qa")))]
     {
@@ -73,15 +73,25 @@ pub(crate) fn qa_env(name: &str) -> Option<String> {
 
 // Update dialog metrics. Everything vertical lives here, so nudging the
 // spacing does not mean hunting through the layout code below.
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_TOP_GAP: f32 = 16.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_STAT_ROW: f32 = 17.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_HEADING_DROP: f32 = 10.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_NOTES_MAX: f32 = 300.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_FOOTER_GAP: f32 = 7.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_BUTTON_GAP: f32 = 6.0;
+#[allow(dead_code)] // dormant update dialog metrics
 const UPDATE_CHECK_ROW: f32 = 13.0;
 /// Height of the frameless title bar; every control fills it edge to edge.
 const TOP_BAR_HEIGHT: f32 = 40.0;
+
+/// Pending still-snapshot render: loads a path, answers with its image.
+type SnapshotReceiver = Receiver<Result<(PathBuf, Option<egui::ColorImage>), String>>;
 
 struct VideoState {
     path: String,
@@ -126,7 +136,7 @@ pub struct CutGutApp {
     pending_video: Option<Receiver<(String, Result<VideoInfo, String>)>>,
     /// Position (seconds) a pending video should open on, from the gallery preview.
     pending_start: f64,
-    snapshot: Option<Receiver<Result<(PathBuf, Option<egui::ColorImage>), String>>>,
+    snapshot: Option<SnapshotReceiver>,
     ctx: egui::Context,
     player: Player,
     volume: Volume,
@@ -204,8 +214,10 @@ pub struct CutGutApp {
     keyboard: KeyboardEditor,
     update_install_error: Option<String>,
     /// Generated paper grain for the painted ribbon across the update dialog.
+    #[allow(dead_code)] // dormant update dialog textures
     ribbon_paper: Option<TextureHandle>,
     /// GitHub mark next to the newest version, decoded on first use.
+    #[allow(dead_code)] // dormant update dialog textures
     github_mark: Option<TextureHandle>,
     /// Storage section shows a pie chart instead of the bar.
     storage_pie: bool,
@@ -241,6 +253,9 @@ pub struct CutGutApp {
     /// True while the Clips settings hotkey button is capturing the next
     /// key combination the user presses.
     recorder_hotkey_listening: bool,
+    /// Trigger the desktop really bound for the clip hotkey, reported by the
+    /// recorder process; `None` until it reports one.
+    recorder_bound_hotkey: Option<String>,
     /// Capture devices for the microphone picker, enumerated on first
     /// open of the Clips page and on demand via its refresh button.
     mic_devices: Vec<crate::recorder_engine::CaptureDevice>,
@@ -312,12 +327,6 @@ impl CutGutApp {
         );
         let ctx = cc.egui_ctx.clone();
         let (tray_tx, tray_rx) = mpsc::channel();
-        // Relaunching the exe while CutGut is already running signals
-        // this instance instead of opening a new one (see
-        // `single_instance`); the listener feeds the same channel the
-        // tray icon uses.
-        #[cfg(windows)]
-        crate::single_instance::spawn_listener(tray_tx.clone(), ctx.clone());
         let mut gallery = Gallery::new(settings.gallery_dirs.clone(), ctx.clone());
         gallery.set_keybinds(settings.keybinds.clone());
         gallery.set_output_dir(&settings.output_dir, settings.gallery_show_output);
@@ -327,6 +336,12 @@ impl CutGutApp {
             crate::gallery::CardSize::from_index(settings.gallery_card),
         );
         gallery.set_sort(settings.gallery_sort, settings.gallery_desc);
+        gallery.set_clip_storage_limit(
+            settings.recorder.clip_storage_limit_gb,
+            settings.recorder.clip_storage_limit_action,
+            settings.recorder.clip_storage_limit_active(),
+            &settings.recorder.clips_dir,
+        );
         let mut volume = Volume::default();
         volume.set_percent(settings.volume);
         let icon = crate::app_icon();
@@ -421,6 +436,7 @@ impl CutGutApp {
             exit_requested: false,
             tray_failed: false,
             recorder_hotkey_listening: false,
+            recorder_bound_hotkey: None,
             mic_devices: Vec::new(),
             mic_devices_loaded: false,
             audio_apps_cache: Vec::new(),
@@ -452,15 +468,6 @@ impl CutGutApp {
                 crate::log::write("recorder", &error);
             }
         }
-        // A restarted portable update prepends `--wait-for-pid <pid>` to
-        // this argv (see `update::install_in_place`). Strip the hand-off
-        // before the positional parsing below, or the flag is taken for a
-        // file path at index 1 and an "open with" video (or the
-        // `--screenshot` layout) passed after it is silently missed.
-        #[cfg(windows)]
-        let args =
-            crate::single_instance::strip_wait_for_pid(&std::env::args().collect::<Vec<_>>());
-        #[cfg(not(windows))]
         let args: Vec<String> = std::env::args().collect();
         let video_arg = match args.get(1).map(String::as_str) {
             Some("--screenshot") => args.get(3).is_some_and(|path| Path::new(path).is_file()),
@@ -582,7 +589,7 @@ impl CutGutApp {
         {
             app.start_update_check(false);
         }
-        // Autostart: while the option is on, keep the HKCU Run entry
+        // Autostart: while the option is on, keep the autostart entry
         // pointed at the exe that is actually running, so moving or
         // updating the binary never strands a stale path. The entry
         // launches with `--autostart`, which starts hidden in the tray
@@ -916,6 +923,7 @@ impl eframe::App for CutGutApp {
         self.poll_recorder();
         self.sync_tray();
         self.poll_tray_events();
+        self.poll_clip_storage_limit(ctx);
         // eframe force-shows the window after the first painted frame
         // (`post_rendering`), whatever the builder asked for, so a
         // tray-hidden window (close-to-tray, `--autostart`) re-asserts
@@ -1056,6 +1064,27 @@ impl eframe::App for CutGutApp {
         self.cleanup_window(ctx);
         self.error_window(ctx);
         self.toast_window(ctx);
+        // The storage-limit alert paints last (above everything else),
+        // but only while the window is actually open on screen: hidden
+        // in the tray or minimized it must never wake/raise the window
+        // (a game may own the focus); the tray balloon already told
+        // the user, and the pending flag brings the alert back the
+        // moment the window is shown again.
+        let window_active = !self.window_hidden_to_tray
+            && !ctx.input(|input| input.viewport().minimized.unwrap_or(false));
+        let storage_deleted = self
+            .gallery
+            .storage_limit_alert(ctx, self.lang, window_active);
+        let editor_clip_deleted = !storage_deleted.is_empty()
+            && self
+                .video
+                .as_ref()
+                .is_some_and(|video| storage_deleted.contains(&PathBuf::from(&video.path)));
+        if editor_clip_deleted {
+            // The clip open in the editor was just deleted from under
+            // it by the alert: unload it instead of leaving a ghost.
+            self.unload_video();
+        }
 
         if let Some(reveal) = &self.theme_reveal {
             if !reveal.paint(ctx) {

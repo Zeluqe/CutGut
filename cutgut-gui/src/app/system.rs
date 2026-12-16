@@ -3,27 +3,12 @@
 //! drag-and-drop, and the auto-update plumbing (check/download/poll)
 //! with its dormant popup painting helpers.
 //!
-//! Extracted from `app/mod.rs` as the system slice, so the Windows
-//! touchpoints of `app/` collect in one layer (the `unsafe` audit
-//! will find them here next to `recorder_engine.rs`, `drag_out.rs`,
-//! `audio.rs`, `single_instance.rs` and `tray.rs`).
+//! Extracted from `app/mod.rs` as the system slice, so the OS
+//! touchpoints of `app/` collect in one layer.
 
 use super::*;
 
-/// The registry command line the `Run` entry carries: the exe path,
-/// quoted, plus `--autostart` so the login launch lands in the tray
-/// instead of opening a window on the desktop.
-#[cfg(windows)]
-pub(super) fn autostart_command(exe: &std::path::Path) -> String {
-    format!("\"{}\" --autostart", exe.display())
-}
-
-/// Keeps the Windows autostart entry in sync with `enabled`: while on,
-/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` holds
-/// `CutGut = "<running exe>" --autostart`; while off the value is gone.
-/// Either way, legacy `CutGut*.lnk` / `CutGut*.bat` shortcuts in the
-/// user's Startup folder are swept, so the registry entry stays the
-/// single source of truth. No-op off Windows.
+/// Keeps the autostart entry in sync with `enabled`.
 pub(super) fn sync_autostart(enabled: bool) {
     match std::env::current_exe() {
         Ok(exe) => sync_autostart_at(enabled, &exe),
@@ -38,138 +23,43 @@ pub(super) fn sync_autostart(enabled: bool) {
 /// installer writes the entry for the copy it just placed, which may
 /// not be the path this process is running from.
 pub(crate) fn sync_autostart_at(enabled: bool, exe: &std::path::Path) {
-    #[cfg(windows)]
-    {
-        if enabled {
-            set_run_value(exe);
-        } else {
-            delete_run_value();
-        }
-        remove_startup_shortcuts();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = enabled;
-        let _ = exe;
+    if let Err(error) = sync_autostart_desktop_entry(enabled, exe) {
+        crate::log::write("app", &format!("autostart: {error}"));
     }
 }
 
-#[cfg(windows)]
-const AUTOSTART_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-#[cfg(windows)]
-const AUTOSTART_VALUE: &str = "CutGut";
-
-#[cfg(windows)]
-fn wide_z(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-#[cfg(windows)]
-fn set_run_value(exe: &std::path::Path) {
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-        REG_OPTION_NON_VOLATILE, REG_SZ,
-    };
-    use windows_core::PCWSTR;
-    let command = autostart_command(exe);
-    let key_wide = wide_z(AUTOSTART_KEY);
-    let mut handle: HKEY = HKEY::default();
-    let result = unsafe {
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(key_wide.as_ptr()),
-            None,
-            PCWSTR::null(),
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            None,
-            &mut handle,
-            None,
-        )
-    };
-    if result != ERROR_SUCCESS {
-        crate::log::write(
-            "app",
-            &format!("autostart: cannot open the Run key: {result:?}"),
-        );
-        return;
+/// `$XDG_CONFIG_HOME/autostart/cutgut.desktop` (XDG Autostart spec): on
+/// while the option is on, gone while it is off. The entry launches with
+/// `--autostart`, so a login starts the app hidden in the tray.
+fn sync_autostart_desktop_entry(enabled: bool, exe: &std::path::Path) -> Result<(), std::io::Error> {
+    let directory = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| std::path::PathBuf::from(home).join(".config"))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("autostart");
+    let entry = directory.join("cutgut.desktop");
+    if !enabled {
+        return match std::fs::remove_file(&entry) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        };
     }
-    let name_wide = wide_z(AUTOSTART_VALUE);
-    let data_wide = wide_z(&command);
-    let data_bytes: &[u8] =
-        unsafe { std::slice::from_raw_parts(data_wide.as_ptr().cast::<u8>(), data_wide.len() * 2) };
-    let result = unsafe {
-        RegSetValueExW(
-            handle,
-            PCWSTR(name_wide.as_ptr()),
-            None,
-            REG_SZ,
-            Some(data_bytes),
-        )
-    };
-    let _ = unsafe { RegCloseKey(handle) };
-    if result == ERROR_SUCCESS {
-        crate::log::write("app", &format!("autostart: {AUTOSTART_VALUE} = {command}"));
-    } else {
-        crate::log::write(
-            "app",
-            &format!("autostart: writing the Run value failed: {result:?}"),
-        );
-    }
-}
-
-#[cfg(windows)]
-fn delete_run_value() {
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{
-        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
-    };
-    use windows_core::PCWSTR;
-    let key_wide = wide_z(AUTOSTART_KEY);
-    let mut handle: HKEY = HKEY::default();
-    let result = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(key_wide.as_ptr()),
-            None,
-            KEY_SET_VALUE,
-            &mut handle,
-        )
-    };
-    if result != ERROR_SUCCESS {
-        return; // No Run key at all: nothing to delete.
-    }
-    let name_wide = wide_z(AUTOSTART_VALUE);
-    let result = unsafe { RegDeleteValueW(handle, PCWSTR(name_wide.as_ptr())) };
-    let _ = unsafe { RegCloseKey(handle) };
-    if result == ERROR_SUCCESS {
-        crate::log::write("app", &format!("autostart: removed {AUTOSTART_VALUE}"));
-    }
-}
-
-/// Removes leftover `CutGut*.lnk` / `CutGut*.bat` shortcuts from the
-/// user's Startup folder (the pre-registry autostart mechanism).
-#[cfg(windows)]
-fn remove_startup_shortcuts() {
-    let Some(appdata) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) else {
-        return;
-    };
-    let dir =
-        std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_lowercase();
-        if name.starts_with("cutgut") && (name.ends_with(".lnk") || name.ends_with(".bat")) {
-            let _ = std::fs::remove_file(entry.path());
-            crate::log::write(
-                "app",
-                &format!("autostart: removed legacy {}", entry.path().display()),
-            );
-        }
-    }
+    std::fs::create_dir_all(&directory)?;
+    // Desktop-entry Exec values are shell-quoted: double quotes with
+    // backslash escapes keep a path with spaces intact.
+    let exec = exe
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let contents = format!(
+        "[Desktop Entry]\nType=Application\nName=CutGut\nExec=\"{exec}\" --autostart\nIcon=cutgut\nTerminal=false\n"
+    );
+    std::fs::write(entry, contents)
 }
 
 /// Ink for the painted ribbon: warm dark brown rather than black, so it stays
@@ -658,10 +548,14 @@ impl CutGutApp {
                 }
                 RecorderEvent::ClipReady { .. } => {
                     self.gallery.reload();
+                    crate::notify_sound::clip_saved();
                     self.show_toast_kind(
                         ToastKind::Success,
                         t(self.lang, "recorder_clip_saved").to_string(),
                     );
+                }
+                RecorderEvent::Hotkey { trigger } => {
+                    self.recorder_bound_hotkey = Some(trigger);
                 }
                 RecorderEvent::Warning(message) => {
                     self.show_toast(message);
@@ -683,6 +577,38 @@ impl CutGutApp {
         }
     }
 
+    /// Pushes the storage-limit settings into the gallery, lets it poll the
+    /// clips folder, and surfaces the one-shot notification raised when the
+    /// limit is crossed.
+    pub(super) fn poll_clip_storage_limit(&mut self, ctx: &egui::Context) {
+        let (limit_gb, action, enabled, clips_dir) = (
+            self.settings.recorder.clip_storage_limit_gb,
+            self.settings.recorder.clip_storage_limit_action,
+            self.settings.recorder.clip_storage_limit_active(),
+            self.settings.recorder.clips_dir.clone(),
+        );
+        self.gallery
+            .set_clip_storage_limit(limit_gb, action, enabled, &clips_dir);
+        let protected = self.video.as_ref().map(|video| PathBuf::from(&video.path));
+        self.gallery
+            .poll_storage_limit(ctx, self.lang, protected.as_deref());
+        if let Some((used, limit_gb)) = self.gallery.take_storage_alert_notification() {
+            let gb = |bytes: u64| format!("{:.2} GB", bytes as f64 / 1_000_000_000.0);
+            let title = t(self.lang, "storage_limit_title").to_owned();
+            let body = t(self.lang, "storage_limit_tray_body")
+                .replace("{used}", &gb(used))
+                .replace("{limit}", &limit_gb.to_string());
+            match &mut self.tray {
+                Some(tray) => tray.notify(&title, &body),
+                // No tray icon: the in-window alert is already on its way.
+                None => crate::log::write(
+                    "app",
+                    format!("storage limit exceeded ({body}); no tray icon to notify"),
+                ),
+            }
+        }
+    }
+
     fn tray_labels(&self) -> [String; 4] {
         [
             t(self.lang, "tray_open").to_string(),
@@ -696,36 +622,40 @@ impl CutGutApp {
         ]
     }
 
-    /// Keeps the notification-area icon in sync with the recorder: visible
-    /// (behind the taskbar chevron) while the recorder process is starting
-    /// or running, gone as soon as it stops.
+    /// Keeps the tray icon in sync with the recorder state. The icon itself
+    /// lives for as long as the app does, so the window can always be hidden
+    /// into it and reopened from it.
     pub(super) fn sync_tray(&mut self) {
-        // The icon lives while the recorder runs, and also while the main
-        // window is hidden to the tray (even if clips were then turned off
-        // from the tray menu, so the user can re-enable or exit).
-        let want_tray = self.recorder.is_active() || self.window_hidden_to_tray;
-        if want_tray {
-            if self.tray.is_none() && !self.tray_failed {
-                match TrayIcon::new(self.tray_tx.clone(), self.ctx.clone()) {
-                    Ok(mut tray) => {
-                        let labels = self.tray_labels();
-                        tray.set_labels(labels.clone());
-                        tray.show("CutGut");
-                        self.tray_menu_labels = Some(labels);
-                        self.tray = Some(tray);
-                    }
-                    Err(error) => {
-                        crate::log::write("app", format!("tray icon creation failed: {error}"));
-                        self.tray_failed = true;
+        if self.tray.is_none() && !self.tray_failed {
+            match TrayIcon::new(self.tray_tx.clone(), self.ctx.clone()) {
+                Ok(mut tray) => {
+                    let labels = self.tray_labels();
+                    tray.set_labels(labels.clone());
+                    tray.show("CutGut");
+                    self.tray_menu_labels = Some(labels);
+                    self.tray = Some(tray);
+                }
+                Err(error) => {
+                    crate::log::write("app", format!("tray icon creation failed: {error}"));
+                    self.tray_failed = true;
+                    // A window hidden for the tray has nothing to come back
+                    // to without an icon; show it instead of leaving the app
+                    // running unseen.
+                    if self.window_hidden_to_tray {
+                        self.window_hidden_to_tray = false;
+                        self.ctx
+                            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     }
                 }
             }
-            if let Some(tray) = &self.tray {
-                let labels = self.tray_labels();
-                if self.tray_menu_labels.as_ref() != Some(&labels) {
+        }
+        if self.tray.is_some() {
+            let labels = self.tray_labels();
+            if self.tray_menu_labels.as_ref() != Some(&labels) {
+                if let Some(tray) = &self.tray {
                     tray.set_labels(labels.clone());
-                    self.tray_menu_labels = Some(labels);
                 }
+                self.tray_menu_labels = Some(labels);
             }
             let buffered = match self.recorder.state() {
                 RecorderState::Running { buffered_s, .. } => *buffered_s,
@@ -753,8 +683,6 @@ impl CutGutApp {
             }
             // No periodic repaint while hidden: tray window-proc messages and
             // recorder events already wake egui when something changes.
-        } else if let Some(mut tray) = self.tray.take() {
-            tray.hide();
         }
     }
 
@@ -797,11 +725,9 @@ impl CutGutApp {
         }
     }
 
-    /// Closing the window while clips are enabled hides it to the tray
-    /// instead of quitting, so clip recording continues in the background.
-    /// The tray window proc wakes egui with a paint message after every
-    /// tray interaction, so tray actions are handled promptly while hidden.
-    /// The tray icon then offers reopening, toggling clips and exiting.
+    /// Closing the window hides it to the tray instead of quitting, so the
+    /// app (and clip recording) keeps running in the background. The tray
+    /// menu reopens it, toggles clips and exits for real.
     pub(super) fn handle_close_request(&mut self, ctx: &egui::Context) {
         if !ctx.input(|input| input.viewport().close_requested()) {
             return;
@@ -810,7 +736,7 @@ impl CutGutApp {
             self.recorder.stop(ctx);
             return;
         }
-        if self.settings.recorder.enabled && self.tray.is_some() {
+        if self.tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // Nothing may keep playing while hidden: stop the editor
             // clip and the gallery preview (positions are kept).
