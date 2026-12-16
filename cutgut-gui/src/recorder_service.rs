@@ -37,6 +37,9 @@ pub enum RecorderEvent {
     Ready { encoder: String },
     Buffering { seconds: u32 },
     ClipReady { path: PathBuf },
+    /// Trigger the desktop really bound for the clip hotkey; empty when no
+    /// global shortcut could be registered.
+    Hotkey { trigger: String },
     Warning(String),
     Error(String),
     Exited,
@@ -111,6 +114,8 @@ impl RecorderService {
             include_discord: recorder.include_discord,
             clips_dir: recorder.clips_dir.clone(),
             organize_by_app: recorder.organize_by_app,
+            only_in_games: recorder.only_in_games,
+            pause_on_idle: recorder.pause_on_idle,
             ring_dir: crate::settings::config_dir()
                 .join("recorder-ring")
                 .to_string_lossy()
@@ -149,11 +154,6 @@ impl RecorderService {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log));
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
         let mut child = command
             .spawn()
             .map_err(|e| format!("recorder start: {e}"))?;
@@ -189,6 +189,13 @@ impl RecorderService {
                                 }
                             })
                         }
+                        Some("hotkey") => Some(RecorderEvent::Hotkey {
+                            trigger: value
+                                .get("trigger")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string(),
+                        }),
                         Some("warning") => Some(RecorderEvent::Warning(
                             value
                                 .get("message")

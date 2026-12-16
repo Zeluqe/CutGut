@@ -435,9 +435,10 @@ impl CutGutApp {
                                         crate::app::qa_env("CUTGUT_FOLDER_MENU").is_some()
                                     }) && index + 1 == folders.len()
                                     {
-                                        ui.ctx().memory_mut(|mem| {
-                                            mem.open_popup(egui::Popup::default_response_id(&menu))
-                                        });
+                                        egui::Popup::open_id(
+                                            ui.ctx(),
+                                            egui::Popup::default_response_id(&menu),
+                                        );
                                     }
                                     // As wide as the longest label, not the
                                     // whole card: without an explicit popup
@@ -521,7 +522,7 @@ impl CutGutApp {
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     ui.label(
-                                                        theme::mono(&folder_stats_label(
+                                                        theme::mono(folder_stats_label(
                                                             lang, clips, bytes,
                                                         ))
                                                         .size(10.5)
@@ -738,6 +739,23 @@ impl CutGutApp {
                         }
                     }
                 });
+                // The desktop owns the shortcut: its editor can rebind it, so
+                // what is in effect may differ from the combination above.
+                #[cfg(target_os = "linux")]
+                if let Some(bound) = self.recorder_bound_hotkey.as_deref() {
+                    let asked = crate::recorder_hotkey::portal_trigger(&self.settings.recorder.hotkey)
+                        .unwrap_or_default();
+                    let same = !asked.is_empty()
+                        && bound.replace(' ', "").eq_ignore_ascii_case(&asked.replace(' ', ""));
+                    if !same {
+                        let text = if bound.trim().is_empty() {
+                            t(lang, "recorder_hotkey_unavailable").to_string()
+                        } else {
+                            t(lang, "recorder_hotkey_bound").replace("{keys}", bound)
+                        };
+                        ui.label(RichText::new(text).size(11.5).color(palette.muted));
+                    }
+                }
                 settings_row(ui, t(lang, "recorder_seconds"), |ui| {
                     // 10 s to 5 min on a slider: the value applies live
                     // while dragging, and the recorder restarts once when
@@ -818,7 +836,7 @@ impl CutGutApp {
                         }
                     });
                 });
-                if self.settings.recorder.monitor < 0 {
+                if cfg!(windows) && self.settings.recorder.monitor < 0 {
                     // Auto is an option, not a fixed behaviour: with the
                     // follow switch off, auto resolves once at recorder
                     // start; on, capture moves to the focused window's
@@ -834,6 +852,57 @@ impl CutGutApp {
                     if self.settings.recorder.monitor_follow_focus {
                         ui.label(
                             RichText::new(t(lang, "recorder_monitor_auto_hint"))
+                                .size(11.0)
+                                .color(palette.muted),
+                        );
+                        ui.add_space(2.0);
+                    }
+                }
+                // Games-only mode: while the bare desktop is focused the
+                // capture session (ddagrab/NVENC) does not start at all;
+                // it begins automatically when a game/app is focused.
+                {
+                    let mut only_in_games = self.settings.recorder.only_in_games;
+                    if widgets::switch_row(
+                        ui,
+                        &mut only_in_games,
+                        t(lang, "recorder_only_in_games"),
+                    )
+                    .changed()
+                    {
+                        self.settings.recorder.only_in_games = only_in_games;
+                        changed = true;
+                        restart = true;
+                    }
+                    if self.settings.recorder.only_in_games {
+                        ui.label(
+                            RichText::new(t(lang, "recorder_only_in_games_hint"))
+                                .size(11.0)
+                                .color(palette.muted),
+                        );
+                        ui.add_space(2.0);
+                    }
+                }
+                // Smart Idle Pause: after 15 s without input or audible
+                // audio the capture process stops (the GPU idles down)
+                // and wakes instantly on any activity; the RAM buffer
+                // is kept across the pause.
+                {
+                    let mut pause_on_idle = self.settings.recorder.pause_on_idle;
+                    if widgets::switch_row(
+                        ui,
+                        &mut pause_on_idle,
+                        t(lang, "recorder_pause_on_idle"),
+                    )
+                    .changed()
+                    {
+                        self.settings.recorder.pause_on_idle = pause_on_idle;
+                        changed = true;
+                        restart = true;
+                    }
+                    if self.settings.recorder.pause_on_idle {
+                        ui.label(
+                            RichText::new(t(lang, "recorder_pause_on_idle_hint"))
                                 .size(11.0)
                                 .color(palette.muted),
                         );
@@ -1416,6 +1485,36 @@ impl CutGutApp {
                         .color(palette.muted),
                 );
                 ui.add_space(4.0);
+                let mut only_in_games = self.settings.recorder.only_in_games;
+                if widgets::switch_row(ui, &mut only_in_games, t(lang, "recorder_only_in_games"))
+                    .changed()
+                    && only_in_games != self.settings.recorder.only_in_games
+                {
+                    self.settings.recorder.only_in_games = only_in_games;
+                    changed = true;
+                    restart = true;
+                }
+                ui.label(
+                    RichText::new(t(lang, "recorder_only_in_games_hint"))
+                        .size(11.0)
+                        .color(palette.muted),
+                );
+                // Storage budget for this very folder and what happens
+                // when a clip pushes it over (GUI-side enforcement, so
+                // no recorder restart on change).
+                {
+                    let used = self.gallery.clip_storage_used_bytes();
+                    changed |= super::recording::clip_storage_limit_settings(
+                        ui,
+                        lang,
+                        &palette,
+                        &mut self.settings.recorder.clip_storage_limit_gb,
+                        &mut self.settings.recorder.clip_storage_limit_action,
+                        &mut self.settings.recorder.clip_storage_limit_enabled,
+                        used,
+                    );
+                }
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     if widgets::icon_button(
                         ui,
@@ -1456,9 +1555,7 @@ impl CutGutApp {
             self.mic_devices = crate::recorder_engine::list_capture_devices();
             self.mic_devices_loaded = true;
         }
-        if restart_now {
-            self.restart_recorder();
-        } else if restart {
+        if restart_now || restart {
             self.restart_recorder();
         }
         if self.encoder_info_open {
@@ -1479,7 +1576,7 @@ impl CutGutApp {
         let palette = Palette::get(ui);
         let frame = egui::Frame::new()
             .fill(theme::opaque_window_fill(ui.style()))
-            .stroke(Stroke::new(1.0, palette.line))
+            .stroke(Stroke::new(1.0_f32, palette.line))
             .corner_radius(egui::CornerRadius::same(10))
             .shadow(egui::Shadow::default())
             .inner_margin(18.0);
@@ -1531,6 +1628,7 @@ impl CutGutApp {
             Status::UpToDate => ("update_current", palette.good),
             Status::LocalAhead => ("update_local_ahead", palette.good),
             Status::Available(_) => ("update_available", palette.accent),
+            Status::Unsupported => ("update_unsupported", palette.muted),
             Status::Failed(_) => ("update_failed", palette.danger),
         };
         let available = match &self.update_status {

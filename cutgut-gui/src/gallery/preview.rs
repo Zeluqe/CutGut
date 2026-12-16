@@ -9,6 +9,18 @@
 
 use super::*;
 
+/// The glass transport capsule at the preview's bottom-left: a
+/// translucent dark fill with a hairline light border. The buttons
+/// inside stay transparent at rest (a faint wash shows on hover or
+/// press) and the sections are divided by hairline separators.
+fn capsule_fill() -> Color32 {
+    Color32::from_rgba_unmultiplied(18, 20, 26, 175)
+}
+
+fn capsule_separator_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 255, 255, 18)
+}
+
 impl Gallery {
     pub(super) fn modal(
         &mut self,
@@ -16,7 +28,6 @@ impl Gallery {
         lang: Lang,
         pause_overlay: bool,
         blocked: bool,
-        view: Rect,
     ) {
         let Some(clip) = self.selected.clone() else {
             return;
@@ -76,7 +87,27 @@ impl Gallery {
         // Fullscreen: the window itself goes fullscreen and the preview uses all
         // of it; there is no top bar, no outer gap and no rounded panel.
         let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
-        let view = if fullscreen { ctx.content_rect() } else { view };
+        // The preview owns the whole work area directly under the top bar:
+        // edge to edge (left/right/bottom included), with no central-panel
+        // margin or backdrop showing around it. `content_rect()` spans the
+        // whole viewport (it does not stop at panels), so the top is clamped
+        // to just below the app's top bar, whose bottom edge `top_bar`
+        // recorded this frame. In player fullscreen there is no top bar
+        // and the preview owns the entire window.
+        let screen = ctx.viewport_rect();
+        let bar_bottom = if fullscreen {
+            screen.top()
+        } else {
+            self.top_bar_bottom.max(screen.top())
+        };
+        let backdrop_rect = Rect::from_min_max(Pos2::new(screen.left(), bar_bottom), screen.max);
+        // The panel starts 1 px below the top bar's bottom edge, flush
+        // against it with no visible slit and no clipping of the tabs.
+        let view = if fullscreen {
+            screen
+        } else {
+            Rect::from_min_max(Pos2::new(screen.left(), bar_bottom + 1.0), screen.max)
+        };
         // F / F11 toggle the window fullscreen, like in any video player.
         let hotkey = !ctx.wants_keyboard_input()
             && !egui::Popup::is_any_open(ctx)
@@ -112,32 +143,27 @@ impl Gallery {
             egui::Area::new(egui::Id::new("preview_backdrop"))
                 .order(egui::Order::Middle)
                 .interactable(false)
-                .fixed_pos(view.min)
+                .fixed_pos(backdrop_rect.min)
                 .show(ctx, |ui| {
-                    ui.set_min_size(view.size());
+                    ui.set_min_size(backdrop_rect.size());
                     ui.painter().image(
                         texture.id(),
-                        view,
-                        theme::cover_uv(texture.size_vec2(), view.size()),
+                        backdrop_rect,
+                        theme::cover_uv(texture.size_vec2(), backdrop_rect.size()),
                         Color32::WHITE.gamma_multiply(backdrop_alpha),
                     );
                 });
         }
-        // The preview fills the gallery area and only dims the blurred backdrop by
-        // 20%, instead of being a small centred card.
-        let outer_gap = if fullscreen { 0.0 } else { 8.0 };
-        const HEADER_ROW: f32 = 48.0;
+        // The header row's height is measured where it is drawn, so the
+        // picture height always fits the exact remaining space.
         /// Width of the black bar the picture keeps free on each side for the
         /// previous/next arrows, so they never cover the video itself.
-        const ARROW_RESERVE: f32 = 50.0;
+        const ARROW_RESERVE: f32 = 24.0;
         // The control panel below the picture (scrubber, transport and
         // actions) is measured each frame into `preview_reserve_below`,
         // so the picture shrinks to fit it instead of pushing the panel
-        // off the dialog's bottom.
-        const DIALOG_MARGIN: f32 = 5.0;
-        let view = view.shrink(outer_gap);
-        let dialog_margin = if fullscreen { 0.0 } else { DIALOG_MARGIN };
-        let inner_height = (view.height() - 2.0 * dialog_margin).max(240.0);
+        // off the bottom.
+        let inner_height = view.height().max(240.0);
         let mut close = false;
         let style = ctx.style();
         let frame = theme::dialog(&style);
@@ -145,16 +171,15 @@ impl Gallery {
         // gallery show through the header strip and its rounded corners.
         // Its shadow is dropped as well - the area clips it, which leaves a
         // translucent rectangle hanging off the rounded corners.
+        // No window margin, border or rounded corners: the panel is flush
+        // with the work area on every side (in windowed and fullscreen
+        // previews alike).
         let frame = frame
             .fill(theme::opaque_window_fill(&style))
-            .shadow(egui::epaint::Shadow::NONE);
-        let frame = if fullscreen {
-            // A fullscreen preview is the video and nothing else: no window
-            // margin and no rounded corners around it.
-            frame.inner_margin(0).corner_radius(0).stroke(Stroke::NONE)
-        } else {
-            frame
-        };
+            .shadow(egui::epaint::Shadow::NONE)
+            .inner_margin(0)
+            .corner_radius(0)
+            .stroke(Stroke::NONE);
         egui::Area::new(egui::Id::new("gallery_preview"))
             .order(egui::Order::Foreground)
             .fixed_pos(view.min)
@@ -178,85 +203,148 @@ impl Gallery {
                     // Size everything from the real content width so the picture is
                     // never inset inside the panel.
                     let width = ui.available_width();
-                    let preview_height = if is_audio {
-                        90.0
-                    } else if fullscreen {
-                        // Fullscreen: the picture owns the whole panel. Header,
-                        // transport and actions float on top of it instead.
-                        inner_height
-                    } else {
-                        (inner_height - HEADER_ROW - self.preview_reserve_below).max(150.0)
-                    };
                     let palette = Palette::get(ui);
+                    // The picture's target rect, fitted (aspect preserved)
+                    // into the space between the header and the transport
+                    // card - both measured last frame - with a slim gutter
+                    // on each side for the navigation arrows. The header
+                    // sticks just above this rect and the transport card
+                    // just below it, instead of hugging the window edges
+                    // and leaving empty black bars around the picture.
+                    let gutter = if (previous.is_some() || next.is_some()) && !is_audio {
+                        ARROW_RESERVE
+                    } else {
+                        0.0
+                    };
+                    let media_rect = if fullscreen {
+                        Rect::from_min_size(view.min, Vec2::new(width, inner_height))
+                    } else {
+                        let avail_top = view.top() + self.preview_header_h + 4.0;
+                        let avail_bottom = (view.bottom() - self.preview_reserve_below - 4.0)
+                            .max(avail_top + 80.0);
+                        let avail = Rect::from_min_max(
+                            Pos2::new(view.left() + gutter, avail_top),
+                            Pos2::new(view.right() - gutter, avail_bottom),
+                        );
+                        if is_audio {
+                            Rect::from_center_size(avail.center(), Vec2::new(avail.width(), 90.0))
+                        } else {
+                            match self
+                                .preview_tex
+                                .as_ref()
+                                .or_else(|| self.textures.get(&key))
+                                .map(|texture| texture.size_vec2())
+                            {
+                                Some(size) => {
+                                    let scale =
+                                        (avail.width() / size.x).min(avail.height() / size.y);
+                                    Rect::from_center_size(avail.center(), size * scale)
+                                }
+                                None => avail,
+                            }
+                        }
+                    };
+                    // Header and transport card align to the picture's
+                    // left/right edges; narrow (e.g. 9:16) material keeps a
+                    // safe minimum width, centered on the picture, so the
+                    // buttons below never collide.
+                    let bar_rect = |top: f32, height: f32, min_width: f32| -> Rect {
+                        let w = media_rect.width().max(min_width);
+                        let x = (media_rect.center().x - w / 2.0)
+                            .clamp(view.left(), (view.right() - w).max(view.left()));
+                        Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, height))
+                    };
                     if !fullscreen {
-                        // The buttons own the full height of the header row, so they
+                        // The header row sticks directly above the picture
+                        // (4 px gap), clamped to the preview's top edge. The
+                        // buttons own the full height of the row, so they
                         // read as targets rather than icons.
-                        const HEADER_BUTTON: f32 = 44.0;
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(14.0);
-                            ui.vertical(|ui| {
-                                // Title and details sit close together: the gap is
-                                // mostly wasted space above the picture.
-                                ui.spacing_mut().item_spacing.y *= 0.3;
-                                let reserved =
-                                    3.0 * HEADER_BUTTON + 2.0 * ui.spacing().item_spacing.x + 18.0;
-                                ui.set_max_width((width - reserved).max(80.0));
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(clip.name()).size(19.0).strong(),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&key);
-                                let date = recording_date(&clip)
-                                    .unwrap_or_else(|| format_clip_date(clip.mtime));
-                                let group = match clip.group.as_str() {
-                                    "" => t(lang, "imported"),
-                                    OUTPUT_GROUP => t(lang, "cutgut_output"),
-                                    game => game,
-                                };
+                        const HEADER_BUTTON: f32 = 36.0;
+                        let header_top =
+                            (media_rect.top() - 4.0 - self.preview_header_h).max(view.top());
+                        let header_rect =
+                            bar_rect(header_top, self.preview_header_h.max(1.0), 300.0);
+                        let header =
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(header_rect), |ui| {
+                                ui.add_space(7.0);
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    ui.label(
-                                        theme::mono(format!(
-                                            "{date}  ·  {:.1} MB  ·",
-                                            clip.size as f64 / 1_000_000.0
-                                        ))
-                                        .size(11.0)
-                                        .color(palette.muted),
-                                    );
-                                    // The game's own icon, right before its name.
-                                    if !matches!(clip.group.as_str(), "" | OUTPUT_GROUP) {
-                                        let (rect, _) = ui
-                                            .allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                                        self.game_icons.paint(ui.painter(), &clip.group, rect);
-                                    }
-                                    ui.label(
-                                        RichText::new(group)
-                                            .size(11.0)
-                                            .family(egui::FontFamily::Monospace)
-                                            .color(palette.muted),
-                                    );
+                                    ui.vertical(|ui| {
+                                        // Title and details sit close together: the gap is
+                                        // mostly wasted space above the picture.
+                                        ui.spacing_mut().item_spacing.y *= 0.3;
+                                        let reserved = 3.0 * HEADER_BUTTON
+                                            + 2.0 * ui.spacing().item_spacing.x
+                                            + 18.0;
+                                        ui.set_max_width(
+                                            (header_rect.width() - reserved).max(80.0),
+                                        );
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(clip.name()).size(19.0).strong(),
+                                            )
+                                            .truncate(),
+                                        )
+                                        .on_hover_text(&key);
+                                        let date = recording_date(&clip)
+                                            .unwrap_or_else(|| format_clip_date(clip.mtime));
+                                        let group = match clip.group.as_str() {
+                                            "" => t(lang, "imported"),
+                                            OUTPUT_GROUP => t(lang, "cutgut_output"),
+                                            game => game,
+                                        };
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 5.0;
+                                            ui.label(
+                                                theme::mono(format!(
+                                                    "{date}  ·  {:.1} MB  ·",
+                                                    clip.size as f64 / 1_000_000.0
+                                                ))
+                                                .size(11.0)
+                                                .color(palette.muted),
+                                            );
+                                            // The game's own icon, right before its name.
+                                            if !matches!(clip.group.as_str(), "" | OUTPUT_GROUP) {
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    Vec2::splat(13.0),
+                                                    Sense::hover(),
+                                                );
+                                                self.game_icons.paint(
+                                                    ui.painter(),
+                                                    &clip.group,
+                                                    rect,
+                                                );
+                                            }
+                                            ui.label(
+                                                RichText::new(group)
+                                                    .size(11.0)
+                                                    .family(egui::FontFamily::Monospace)
+                                                    .color(palette.muted),
+                                            );
+                                        });
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        close = self.preview_buttons(
+                                            ui,
+                                            lang,
+                                            &clip,
+                                            fullscreen,
+                                            hotkey,
+                                            HEADER_BUTTON,
+                                        );
+                                    });
                                 });
+                                ui.add_space(1.0);
                             });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                close = self.preview_buttons(
-                                    ui,
-                                    lang,
-                                    &clip,
-                                    fullscreen,
-                                    hotkey,
-                                    HEADER_BUTTON,
-                                );
-                            });
-                        });
-                        ui.add_space(2.0);
+                        let measured = header.response.rect.height();
+                        if measured > 0.0 {
+                            self.preview_header_h = measured;
+                        }
                     }
-                    let (preview_rect, preview_response) = ui.allocate_exact_size(
-                        Vec2::new(width, preview_height),
-                        Sense::click_and_drag(),
-                    );
+                    let (preview_rect, preview_response) = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(media_rect), |ui| {
+                            ui.allocate_exact_size(media_rect.size(), Sense::click_and_drag())
+                        })
+                        .inner;
                     // Smooth "zoom in" of the picture: 0.90 -> 1.0 scale + fade.
                     let now = ctx.input(|input| input.time);
                     let opened = *self.modal_opened_at.get_or_insert(now);
@@ -266,16 +354,10 @@ impl Gallery {
                         ctx.request_repaint();
                     }
                     let painter = ui.painter_at(preview_rect);
-                    let corner = if fullscreen { 0 } else { 10 };
-                    painter.rect_filled(preview_rect, corner, Color32::from_rgb(13, 15, 17));
-                    // Reserve a gutter on both sides so the navigation arrows never
-                    // sit on top of the picture. Only clips with a neighbour need it.
-                    let gutter = if (previous.is_some() || next.is_some()) && !is_audio {
-                        ARROW_RESERVE
-                    } else {
-                        0.0
-                    };
-                    let picture_area = preview_rect.shrink2(Vec2::new(gutter, 0.0));
+                    painter.rect_filled(preview_rect, 0, Color32::from_rgb(13, 15, 17));
+                    // The fitted picture paints into `media_rect` exactly;
+                    // the arrow gutters are already outside it.
+                    let picture_area = preview_rect;
                     // The fitted picture, used to place the navigation arrows inside
                     // the black bars beside it.
                     let mut picture_rect: Option<Rect> = None;
@@ -320,7 +402,7 @@ impl Gallery {
                         theme::rounded_image_tinted(
                             &painter,
                             image_rect,
-                            CornerRadius::same(if fullscreen { 0 } else { 9 }),
+                            CornerRadius::same(0),
                             texture.id(),
                             Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
                             tint,
@@ -357,9 +439,15 @@ impl Gallery {
                     use widgets::PreviewAction;
                     // Big overlay arrows: the quickest way to flip through a gallery.
                     // They live in the letterbox bars when the aspect leaves any.
+                    // The arrows live in the full-width strip beside the
+                    // picture, so their clickable bars include the gutters.
+                    let arrows_area = Rect::from_min_max(
+                        Pos2::new(view.left(), media_rect.top()),
+                        Pos2::new(view.right(), media_rect.bottom()),
+                    );
                     let arrow = Self::preview_nav_arrows(
                         ui,
-                        preview_rect,
+                        arrows_area,
                         picture_rect.unwrap_or(preview_rect),
                         (can_navigate && previous.is_some()).then(|| t(lang, "previous_clip")),
                         (can_navigate && next.is_some()).then(|| t(lang, "next_clip")),
@@ -440,16 +528,26 @@ impl Gallery {
                     if fullscreen {
                         self.fullscreen_controls(ui, ctx, lang, preview_rect, is_image);
                     } else {
-                        let controls_h =
-                            self.control_panel(ui, lang, &key, is_image, is_audio, width);
-                        // Card + trailing gap + slack, fed back into
-                        // next frame's picture height above.
-                        self.preview_reserve_below = controls_h + 8.0 + 12.0;
-                        ui.add_space(8.0);
+                        // The transport card sticks directly under the
+                        // picture (4 px gap), not to the window's bottom.
+                        let card_rect = bar_rect(
+                            media_rect.bottom() + 4.0,
+                            self.preview_reserve_below.max(1.0),
+                            700.0,
+                        );
+                        let controls_h = ui
+                            .scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
+                                let card_width = card_rect.width();
+                                self.control_panel(ui, lang, &key, is_image, is_audio, card_width)
+                            })
+                            .inner;
+                        // Card + a few px slack, fed back into next frame's
+                        // media fit above.
+                        self.preview_reserve_below = controls_h + 1.0;
                     }
                 });
-                // A click on the dimmed margin around the panel closes the preview;
-                // clicks on the panel itself (padding included) belong to it.
+                // Clicks on the panel belong to it (it fills the whole
+                // work area now, so this only fires outside its rect).
                 let pointer = ctx
                     .input(|input| input.pointer.interact_pos())
                     .unwrap_or(egui::Pos2::new(-1.0, -1.0));
@@ -504,6 +602,13 @@ impl Gallery {
             // A neighbour slides in; there is no card to grow out of.
             self.zoom = None;
             self.open_clip(&clip);
+            // Keep the grid behind the preview in sync: focus the new
+            // clip's tile and scroll it into view (the highlight-scroll
+            // jump runs over the next two frames, so even a clip from
+            // days ago lands on screen). Without this the tile stays
+            // off-screen and the closing fly-back has no home.
+            self.focus_and_scroll_to(&clip.path);
+            ctx.request_repaint();
         }
     }
 
@@ -828,21 +933,26 @@ impl Gallery {
         let compact = width < 760.0;
         let frame = egui::Frame::new()
             .fill(palette.well)
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(10, 8))
+            .corner_radius(0)
+            .inner_margin(egui::Margin {
+                left: 0,
+                right: 0,
+                top: 2,
+                bottom: 5,
+            })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 if !is_image {
                     let scrubber = ui.available_width();
                     self.seek_bar(ui, scrubber);
-                    ui.add_space(6.0);
+                    ui.add_space(3.0);
                 }
                 ui.horizontal(|ui| {
                     widgets::borderless_controls(ui);
                     ui.spacing_mut().item_spacing.x = 9.0;
                     if !is_image {
-                        self.play_button(ui, lang);
-                        self.time_speed_volume(ui, lang);
+                        self.transport_capsule(ui, lang);
+                        self.tracks_button(ui, lang);
                     }
                     // Right to left: the first button added sits furthest right.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -897,6 +1007,24 @@ impl Gallery {
                             self.edit_position = self.current_position();
                             self.edit_request = Some(key.to_owned());
                             self.close_modal();
+                        }
+                        // File to the clipboard (CF_HDROP): paste it with
+                        // Ctrl+V into Discord/chat without leaving the app.
+                        if action_button(
+                            ui,
+                            Icon::Copy,
+                            t(lang, "copy_file"),
+                            BtnKind::Secondary,
+                            compact,
+                        ) {
+                            self.notice = Some(
+                                if crate::drag_out::copy_file_to_clipboard(Path::new(key)) {
+                                    t(lang, "copied_ready_paste")
+                                } else {
+                                    t(lang, "copy_failed")
+                                }
+                                .to_owned(),
+                            );
                         }
                     });
                 });
@@ -1162,7 +1290,7 @@ impl Gallery {
                                     if action_button(
                                         ui,
                                         Icon::Merge,
-                                        &merge_label,
+                                        merge_label,
                                         BtnKind::Glass,
                                         false,
                                     ) {
@@ -1173,7 +1301,7 @@ impl Gallery {
                                     && action_button(
                                         ui,
                                         Icon::Refresh,
-                                        &t(lang, "preview_reset_levels"),
+                                        t(lang, "preview_reset_levels"),
                                         BtnKind::Glass,
                                         false,
                                     )
@@ -1355,47 +1483,292 @@ impl Gallery {
         }
     }
 
-    /// Play/pause, shared by the modal panel and the fullscreen bar.
+    /// The wash behind a capsule button: nothing at rest, a faint glass
+    /// lightening on hover and a touch stronger while pressed.
+    fn capsule_wash(ui: &egui::Ui, response: &egui::Response) -> Color32 {
+        let hover = ui
+            .ctx()
+            .animate_bool(response.id.with("capsule_hover"), response.hovered());
+        let pressed = response.is_pointer_button_down_on();
+        let alpha = (18.0 * hover + if pressed { 14.0 } else { 0.0 }).min(36.0);
+        Color32::from_white_alpha(alpha.round() as u8)
+    }
+
+    /// Focus ring and pointer cursor for a capsule button.
+    fn capsule_finish(ui: &egui::Ui, response: egui::Response, rect: Rect) -> egui::Response {
+        if response.has_focus() {
+            let palette = Palette::get(ui);
+            ui.painter().rect_stroke(
+                rect,
+                CornerRadius::same(9),
+                Stroke::new(1.5_f32, palette.accent),
+                egui::StrokeKind::Inside,
+            );
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// A hairline vertical divider between capsule sections.
+    fn capsule_separator(ui: &mut egui::Ui) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.center().x, rect.top()),
+                Pos2::new(rect.center().x, rect.bottom()),
+            ],
+            Stroke::new(1.0_f32, capsule_separator_color()),
+        );
+    }
+
+    /// Play/pause inside the capsule: transparent at rest, with only a
+    /// soft glass wash on hover/press instead of a separate tile.
     fn play_button(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        let play_label = t(lang, if self.playing { "pause" } else { "play" });
+        let palette = Palette::get(ui);
+        let label = t(lang, if self.playing { "pause" } else { "play" });
         let icon = if self.playing {
             Icon::Pause
         } else {
             Icon::Play
         };
-        if widgets::icon_square(ui, icon, play_label, 32.0).clicked() {
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
+        });
+        let clicked = response.clicked();
+        let hover = ui
+            .ctx()
+            .animate_bool(response.id.with("icon_hover"), response.hovered());
+        let rect = if response.is_pointer_button_down_on() {
+            rect.shrink(1.0)
+        } else {
+            rect
+        };
+        let fill = Self::capsule_wash(ui, &response);
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, 9, fill);
+        }
+        icons::paint_animated(
+            ui.painter(),
+            icon,
+            Rect::from_center_size(rect.center(), Vec2::splat(18.0)),
+            palette.text,
+            1.6,
+            hover,
+        );
+        Self::capsule_finish(ui, response, rect).on_hover_text(label);
+        if clicked {
             self.toggle_play();
         }
     }
 
-    /// Elapsed/total time, speed and volume, shared by both transport layouts.
-    fn time_speed_volume(&mut self, ui: &mut egui::Ui, lang: Lang) {
+    /// The playback-rate selector inside the capsule: transparent at
+    /// rest (the shared `widgets::playback_speed` keeps its opaque tile
+    /// for the main window bar) and the same popup menu.
+    fn capsule_speed(&mut self, ui: &mut egui::Ui, lang: Lang) {
         let palette = Palette::get(ui);
-        widgets::playback_time(
-            ui,
-            format_time(self.position),
-            format_time(self.duration),
-            palette.muted,
+        let previous = self.playback_rate;
+        // Sized to the label: the arrow sits a few px after the text
+        // instead of at the far end of a fixed-width pill.
+        let text_font = FontId::proportional(13.0);
+        let text_width = ui
+            .painter()
+            .layout_no_wrap(
+                self.playback_rate.label().to_string(),
+                text_font.clone(),
+                palette.text,
+            )
+            .size()
+            .x;
+        let width = 8.0 + text_width + 8.0 + 8.0 + 8.0;
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+        let label = t(lang, "playback_speed");
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, response.enabled(), label)
+        });
+        let fill = Self::capsule_wash(ui, &response);
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, 9, fill);
+        }
+        ui.painter().text(
+            Pos2::new(rect.left() + 8.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            self.playback_rate.label(),
+            text_font,
+            palette.text,
         );
-        let mut rate = self.playback_rate;
-        if widgets::playback_speed(ui, &mut rate, lang) {
+        let arrow = Pos2::new(rect.left() + 8.0 + text_width + 8.0 + 4.0, rect.center().y);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                arrow + Vec2::new(-4.0, -2.0),
+                arrow + Vec2::new(4.0, -2.0),
+                arrow + Vec2::new(0.0, 3.0),
+            ],
+            palette.text,
+            Stroke::NONE,
+        ));
+        let [r, g, b, _] = palette.panel.to_srgba_unmultiplied();
+        // Compact popup fitted to the widest rate label ("0.25x") plus
+        // the check mark, instead of the selector button's width.
+        let row_width = PlaybackRate::OPTIONS
+            .iter()
+            .map(|rate| {
+                ui.painter()
+                    .layout_no_wrap(
+                        rate.label().to_string(),
+                        FontId::proportional(13.0),
+                        palette.text,
+                    )
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max)
+            + 26.0;
+        egui::Popup::menu(&response)
+            .width(row_width + 8.0)
+            .gap(3.0)
+            .frame(
+                egui::Frame::popup(ui.style())
+                    .inner_margin(4)
+                    .corner_radius(7)
+                    .fill(Color32::from_rgb(r, g, b))
+                    .stroke(Stroke::NONE),
+            )
+            .show(|ui| {
+                ui.set_width(row_width);
+                widgets::animate_menu(ui);
+                for option in PlaybackRate::OPTIONS {
+                    if widgets::choice_sized(
+                        ui,
+                        option.label(),
+                        self.playback_rate == option,
+                        row_width,
+                    )
+                    .clicked()
+                    {
+                        self.playback_rate = option;
+                        ui.close();
+                    }
+                }
+            });
+        Self::capsule_finish(ui, response, rect).on_hover_text(label);
+        if self.playback_rate != previous {
+            let rate = self.playback_rate;
             self.change_preview_rate(rate);
         }
-        if let Some(volume) = self.volume.show(ui, lang, 78.0) {
+    }
+
+    /// The volume section inside the capsule: the speaker toggle (its
+    /// glyph follows the muted / 1-25 / 26-65 / 66-100 stages), the
+    /// slider and the percent readout.
+    fn capsule_volume(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let palette = Palette::get(ui);
+        let before = self.volume.percent();
+        let mut percent = before;
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let muted = percent == 0.0;
+            let label = t(lang, if muted { "unmute" } else { "mute" });
+            let (rect, response) = ui.allocate_exact_size(Vec2::new(24.0, 28.0), Sense::click());
+            if response.clicked() {
+                self.volume.toggle_mute();
+                percent = self.volume.percent();
+            }
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Checkbox,
+                    response.enabled(),
+                    muted,
+                    label,
+                )
+            });
+            let progress = ui
+                .ctx()
+                .animate_bool(response.id.with("mute"), percent == 0.0);
+            let fill = Self::capsule_wash(ui, &response);
+            if fill.a() > 0 {
+                ui.painter().rect_filled(rect, 8, fill);
+            }
+            let speaker = Rect::from_center_size(rect.center(), Vec2::splat(19.0));
+            icons::speaker(
+                ui.painter(),
+                speaker,
+                palette.text,
+                1.5,
+                progress,
+                icons::speaker_waves(percent),
+            );
+            Self::capsule_finish(ui, response, rect).on_hover_text(label);
+
+            let volume_label = t(lang, "volume");
+            let slider =
+                widgets::thin_slider(ui, &mut percent, 0.0, 100.0, 78.0, palette.control_accent);
+            slider.widget_info(|| {
+                egui::WidgetInfo::slider(slider.enabled(), f64::from(percent), volume_label)
+            });
+            slider.on_hover_text(volume_label);
+            ui.add_sized(
+                [32.0, 22.0],
+                egui::Label::new(
+                    theme::mono(format!("{:>3.0}%", percent))
+                        .size(11.0)
+                        .color(palette.muted),
+                ),
+            );
+        });
+        self.volume.set_percent(percent);
+        let volume = self.volume.percent();
+        if volume != before {
             self.player.set_volume(volume);
             self.volume_change = Some(volume);
         }
-        self.tracks_button(ui, lang);
     }
 
-    fn controls_row(&mut self, ui: &mut egui::Ui, lang: Lang, width: f32) {
+    /// Play/pause, elapsed/total time, speed and volume as one glass
+    /// capsule - the shared left block of both transport layouts.
+    /// Sections are split by hairline separators; every button inside
+    /// is transparent at rest.
+    fn transport_capsule(&mut self, ui: &mut egui::Ui, lang: Lang) {
+        let palette = Palette::get(ui);
+        egui::Frame::new()
+            .fill(capsule_fill())
+            .stroke(Stroke::NONE)
+            .corner_radius(18)
+            .inner_margin(egui::Margin::symmetric(6, 2))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    self.play_button(ui, lang);
+                    Self::capsule_separator(ui);
+                    widgets::playback_time(
+                        ui,
+                        format_time(self.position),
+                        format_time(self.duration),
+                        palette.muted,
+                    );
+                    Self::capsule_separator(ui);
+                    self.capsule_speed(ui, lang);
+                    Self::capsule_separator(ui);
+                    self.capsule_volume(ui, lang);
+                });
+            });
+    }
+
+    fn controls_row(&mut self, ui: &mut egui::Ui, lang: Lang, _width: f32) {
         ui.add_space(3.0);
         ui.horizontal(|ui| {
             widgets::borderless_controls(ui);
             ui.spacing_mut().item_spacing.x = 9.0;
-            self.play_button(ui, lang);
-            self.seek_bar(ui, (width - 400.0).max(90.0));
-            self.time_speed_volume(ui, lang);
+            self.transport_capsule(ui, lang);
+            // The scrubber takes whatever the capsule and (when the clip
+            // has audio tracks to pick between) the track picker leave.
+            let tracks = if self.ensure_preview_tracks().is_some() {
+                124.0
+            } else {
+                0.0
+            };
+            let seek = (ui.available_width() - tracks - 9.0).max(70.0);
+            self.seek_bar(ui, seek);
+            self.tracks_button(ui, lang);
         });
         ui.add_space(3.0);
     }

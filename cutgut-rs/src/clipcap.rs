@@ -40,6 +40,19 @@ pub struct RecorderConfig {
     /// auto resolves once at recorder start and stays there.
     #[serde(default = "default_true")]
     pub monitor_follow_focus: bool,
+    /// Games-only mode: the engine does not start the capture session
+    /// while the desktop (or no window) is in the foreground; it waits
+    /// and begins capturing automatically once a game/app window is
+    /// focused. Off (default): capture runs from recorder start.
+    #[serde(default)]
+    pub only_in_games: bool,
+    /// Smart Idle Pause (default on): after 15 s without input,
+    /// foreground-app activity or audible audio/mic signal above
+    /// -50 dBFS (or when the session is locked), the capture FFmpeg
+    /// process stops so the GPU can idle — the RAM buffer is kept
+    /// and capture resumes the instant activity returns.
+    #[serde(default = "default_true")]
+    pub pause_on_idle: bool,
     /// "auto" | "nvenc" | "amf" | "qsv" | "cpu"
     pub encoder: String,
     /// "av1" | "h264" — AV1 roughly halves clip size at equal quality.
@@ -394,13 +407,32 @@ pub fn encoder_probe_args(codec: &str) -> Vec<String> {
 }
 
 /// The long-running capture command: Desktop Duplication video only,
-/// hardware-encoded into half-second segments in the ring directory. Audio
-/// is not part of this process at all (see `PcmChunk`): a stalled audio
-/// input here would stall the video frame delivery with it. Segment timestamps are deliberately *not* reset:
-/// TS segments form one continuous stream, so clip assembly byte-concatenates
-/// whole segments and stream-copies the result — no per-segment offset math
+/// hardware-encoded and streamed to stdout (`pipe:1`). Audio is not part
+/// of this process at all (see `PcmBlock`): a stalled audio input here
+/// would stall the video frame delivery with it. The engine's reader
+/// thread seals the stdout stream into in-RAM bundles — nothing lands on
+/// disk while recording, so a background replay buffer costs zero SSD
+/// writes. Segment timestamps are deliberately *not* reset: TS bundles
+/// form one continuous stream, so clip assembly multi-writes whole
+/// bundles and stream-copies the result — no per-bundle offset math
 /// anywhere (see the muxer note below).
-pub fn capture_args(config: &RecorderConfig, codec: &str, segment_start: u64) -> Vec<String> {
+pub fn capture_args(config: &RecorderConfig, codec: &str) -> Vec<String> {
+    capture_args_scaled(config, codec, None)
+}
+
+/// `capture_args` with an optional coded-size normalization: when the
+/// session's monitor differs from the replay buffer's target
+/// resolution (see `capture_resolution_plan`), frames scale to the
+/// target before encoding so every bundle in the buffer carries the
+/// same coded size and assembly can always stream-copy. Scaling runs
+/// on the CPU (`hwdownload` + `scale`) — it only happens on sessions
+/// captured from a non-target monitor, and it works with every
+/// encoder ffmpeg build, unlike the GPU `scale_d3d11` filter.
+pub fn capture_args_scaled(
+    config: &RecorderConfig,
+    codec: &str,
+    scale_to: Option<(u32, u32)>,
+) -> Vec<String> {
     let fps = config.effective_fps();
     let mut args = vec![
         "-hide_banner".into(),
@@ -421,80 +453,67 @@ pub fn capture_args(config: &RecorderConfig, codec: &str, segment_start: u64) ->
     // Duplication (zero copies). The CPU fallback has to download first;
     // hwdownload can only produce the surface format (bgra for ddagrab
     // frames), so it downloads to bgra and converts on the CPU.
-    let video_filter = if codec == "libx264" {
-        "[0:v]hwdownload,format=bgra,format=nv12[v]"
-    } else {
-        "[0:v]format=d3d11[v]"
+    let video_filter = match scale_to {
+        Some((width, height)) => format!(
+            "[0:v]hwdownload,format=bgra,scale={width}:{height}:flags=bilinear,format=nv12[v]"
+        ),
+        None if codec == "libx264" => "[0:v]hwdownload,format=bgra,format=nv12[v]".to_string(),
+        None => "[0:v]format=d3d11[v]".to_string(),
     };
     args.extend([
         "-filter_complex".into(),
-        video_filter.into(),
+        video_filter,
         "-map".into(),
         "[v]".into(),
     ]);
     args.extend(encoder_args(codec, config.effective_bitrate_mbps(), fps));
-    // MPEG-TS segments with *continuous* timestamps (no reset): the ring
-    // is then one logical TS stream chopped at keyframes, and assembly is
-    // a byte-level concatenation remuxed with stream copy. This matters:
-    // the previous MKV design reset timestamps per segment, and every
-    // stream's small start offset (AAC priming ≈21 ms on audio, the first
-    // captured frame's offset on video) was counted again by the concat
-    // demuxer at every boundary — a 60 s clip came out 61.8 s long, with
-    // a two-to-three-frame judder every second. Byte-concatenated TS has
-    // no per-file offsets to get wrong; the only offsets are global
-    // constants from session start.
     // Deep muxing queue for the same reason as the input queues: the
-    // segment muxer must never stall the encoder because one audio
-    // track is momentarily behind the others.
+    // muxer must never stall the encoder because the reader thread is
+    // momentarily behind.
     args.extend(["-max_muxing_queue_size".into(), "2048".into()]);
+    // The ring dir travels as global metadata purely as an ownership
+    // marker: the orphan sweep recognises (and reaps) a capture ffmpeg
+    // left behind by a crashed recorder by matching it on the command
+    // line. Forward slashes only, like every ffmpeg path we pass.
+    let ring_marker = format!("recorder_ring_dir={}", config.ring_dir.replace('\\', "/"));
     if is_av1_codec(codec) {
         // MPEG-TS cannot carry AV1 (ffmpeg's muxer writes it as opaque
-        // bin_data), so the AV1 ring is HLS-style fragmented MP4: one
-        // init segment plus media segments with continuous tfdt
-        // timestamps. Assembly plays a generated playlist back through
-        // the HLS demuxer — also a pure stream copy (verified: exact
-        // frame grid, no per-segment offsets).
-        let dir = Path::new(&config.ring_dir);
-        // Forward slashes only: with mixed separators ("C:/.../ring\seg…")
-        // ffmpeg's HLS muxer misplaces init.mp4 one directory up, and
-        // assembly then cannot find it. All-forward paths are proven.
-        let pattern = dir.join("seg%06d.mp4").to_string_lossy().replace('\\', "/");
-        let playlist = dir.join("ring.m3u8").to_string_lossy().replace('\\', "/");
-        // Numbering continues where the previous session stopped, so the
-        // ring (and with it the buffered footage) survives respawns. Each
-        // session writes its own init segment, named by its first index;
-        // assembly groups picked segments by init (see hls_playlist_text).
-        let init_name = format!("init-{segment_start}.mp4");
+        // bin_data), so AV1 streams fragmented MP4: one session header
+        // (`ftyp` + `moov`) followed by `moof`+`mdat` fragments with
+        // continuous tfdt timestamps, one keyframe per fragment. The
+        // engine's reader pairs every fragment with the header and
+        // buffers the pairs in RAM; assembly materialises real files
+        // (header + fragments + an HLS playlist) only for the mux at
+        // clip time — still a pure stream copy (verified: exact frame
+        // grid, no per-segment offsets).
         args.extend([
+            "-metadata".into(),
+            ring_marker,
             "-f".into(),
-            "hls".into(),
-            "-hls_time".into(),
-            "0.5".into(),
-            "-hls_list_size".into(),
-            "0".into(),
-            "-start_number".into(),
-            segment_start.to_string(),
-            "-hls_segment_type".into(),
-            "fmp4".into(),
-            "-hls_fmp4_init_filename".into(),
-            init_name,
-            "-hls_segment_filename".into(),
-            pattern,
-            playlist,
+            "mp4".into(),
+            "-movflags".into(),
+            "frag_keyframe+empty_moov+default_base_moof".into(),
+            "pipe:1".into(),
         ]);
         return args;
     }
-    let pattern = Path::new(&config.ring_dir).join("seg%06d.ts");
+    // MPEG-TS with *continuous* timestamps (no reset): the buffered
+    // bundles form one logical TS stream chopped at keyframes, and
+    // assembly rewrites them back-to-back into one temp stream for a
+    // stream-copy remux. This matters: the long-ago MKV design reset
+    // timestamps per segment, and every stream's small start offset
+    // (AAC priming ≈21 ms on audio, the first captured frame's offset
+    // on video) was counted again by the concat demuxer at every
+    // boundary — a 60 s clip came out 61.8 s long, with a
+    // two-to-three-frame judder every second. Concatenated TS has no
+    // per-file offsets to get wrong; the only offsets are global
+    // constants from session start.
     args.extend([
+        "-metadata".into(),
+        ring_marker,
         "-f".into(),
-        "segment".into(),
-        "-segment_time".into(),
-        "0.5".into(),
-        "-segment_start_number".into(),
-        segment_start.to_string(),
-        "-segment_format".into(),
         "mpegts".into(),
-        pattern.to_string_lossy().into_owned(),
+        "pipe:1".into(),
     ]);
     args
 }
@@ -533,30 +552,38 @@ pub fn init_name_for_index(inits: &[(u64, String)], index: u64) -> String {
         .to_string()
 }
 
-/// Keeps only picked segments whose owning init segment file exists.
-/// A capture session can die before writing its init (or an orphaned
-/// writer can leave segments the registry never owned); feeding the
-/// demuxer a playlist that names a missing init fails the whole clip
-/// with a bare "No such file or directory". Dropping the orphaned
-/// groups degrades to a shorter clip instead.
-pub fn drop_segments_missing_inits(
-    picked: Vec<PathBuf>,
-    inits: &[(u64, String)],
-    mut init_exists: impl FnMut(&str) -> bool,
-) -> Vec<PathBuf> {
-    let mut cache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
-    picked
-        .into_iter()
-        .filter(|path| {
-            let Some(index) = segment_index(path) else {
-                return false;
-            };
-            let init = init_name_for_index(inits, index);
-            *cache
-                .entry(init.clone())
-                .or_insert_with(|| init_exists(&init))
-        })
-        .collect()
+/// HLS playlist over session-length chunks instead of half-second
+/// segments: each entry is `(first_index, uri, duration_secs)` for one
+/// continuous fMP4 run (header written once, fragments appended).
+/// Long clips then need a handful of playlist entries — and a handful
+/// of feeders/temp files — instead of one entry (and file) per bundle.
+/// `#EXT-X-TARGETDURATION` covers the longest chunk, as HLS requires.
+pub fn hls_playlist_chunk_text(chunks: &[(u64, String, f64)], inits: &[(u64, String)]) -> String {
+    let init_for = |index: u64| init_name_for_index(inits, index);
+    let first_index = chunks.first().map(|(index, _, _)| *index).unwrap_or(0);
+    let target = chunks
+        .iter()
+        .map(|(_, _, duration)| duration.ceil() as u64)
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let mut text = format!(
+        "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:{first_index}\n"
+    );
+    let mut current: Option<String> = None;
+    for (index, uri, duration) in chunks {
+        let init = init_for(*index);
+        if current.as_deref() != Some(init.as_str()) {
+            if current.is_some() {
+                text.push_str("#EXT-X-DISCONTINUITY\n");
+            }
+            text.push_str(&format!("#EXT-X-MAP:URI=\"{init}\"\n"));
+            current = Some(init);
+        }
+        text.push_str(&format!("#EXTINF:{duration:.6},\n{uri}\n"));
+    }
+    text.push_str("#EXT-X-ENDLIST\n");
+    text
 }
 
 pub fn hls_playlist_text(segments: &[(u64, String)], inits: &[(u64, String)]) -> String {
@@ -581,85 +608,136 @@ pub fn hls_playlist_text(segments: &[(u64, String)], inits: &[(u64, String)]) ->
     text
 }
 
-/// Parses `seg000123.ts` into its ring index.
-pub fn segment_index(path: &Path) -> Option<u64> {
-    let stem = path.file_stem()?.to_str()?;
-    let digits = stem.strip_prefix("seg")?;
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse().ok()
+/// The ring indices that make up a clip ending "now": the most recent
+/// `seconds` of buffered footage (at `SEGMENTS_PER_SECOND` half-second
+/// bundles each). Every bundle in the RAM buffer is sealed (complete)
+/// by construction, unlike the old file ring whose newest segment was
+/// still being written — so no tail exclusion is needed here; assembly
+/// waits briefly for the bundle containing the press moment to seal,
+/// then takes the newest `seconds` worth. Pure selection over the
+/// buffered indices, so it is easy to test.
+pub fn select_clip_indices(indices: &[u64], seconds: u32) -> Vec<u64> {
+    let take = (seconds as usize * SEGMENTS_PER_SECOND as usize).min(indices.len());
+    indices[indices.len() - take..].to_vec()
 }
 
-/// All segment files in the ring dir, ascending by index.
-pub fn list_segment_files(dir: &Path) -> Vec<(u64, PathBuf)> {
-    // (kept ascending by index; see capture_args sessions)
-    let _ = ();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut segments: Vec<(u64, PathBuf)> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            segment_index(&path).map(|index| (index, path))
-        })
-        .collect();
-    segments.sort_by_key(|(index, _)| *index);
-    segments
-}
-
-/// The segments that make up a clip ending "now": every closed segment except
-/// the newest (still being written), taking the most recent `seconds` of
-/// footage (at `SEGMENTS_PER_SECOND` half-second segments each). Pure
-/// selection over the ring listing, so it is easy to test.
-pub fn select_clip_segments(segments: &[(u64, PathBuf)], seconds: u32) -> Vec<PathBuf> {
-    if segments.len() < 2 {
-        return Vec::new();
-    }
-    let closed = &segments[..segments.len() - 1];
-    let take = (seconds as usize * SEGMENTS_PER_SECOND as usize).min(closed.len());
-    closed[closed.len() - take..]
-        .iter()
-        .map(|(_, path)| path.clone())
-        .collect()
-}
-
-/// Drops the final segment of every finished capture session: the
-/// segment right before a later session's first index. A session killed by
-/// Desktop Duplication loss can leave a truncated/unreadable tail segment;
-/// excluding it keeps the clip playlist stream-copyable. The dropped
-/// half-second is spliced over by the playlist timeline, so the clip stays
-/// continuous. The live session's segments are never dropped (no later
-/// start follows them), and an empty `session_starts` leaves the list
-/// untouched.
-pub fn drop_session_final_segments(
-    segments: &[(u64, PathBuf)],
+/// Drops the final bundle index of every capture session that ended
+/// in error (Desktop Duplication access lost, unexpected ffmpeg exit —
+/// the engine records those session starts in `failed_starts`). Such
+/// a session can leave a truncated tail fragment on the pipe, and
+/// excluding its last sealed bundle keeps the clip stream-copyable;
+/// the half-second is spliced over by the clip timeline.
+///
+/// Sessions that ended cleanly (monitor switch, Smart Idle Pause,
+/// recorder stop) keep their final bundle: everything they sealed is
+/// complete, and dropping it would visibly truncate the last half
+/// second before every alt-tab. A failed session with no successor
+/// yet loses the newest bundle instead — unless it never sealed one
+/// (its start is past every buffered index), which drops nothing.
+pub fn drop_failed_session_final_indices(
+    indices: &[u64],
     session_starts: &[u64],
-) -> Vec<(u64, PathBuf)> {
-    segments
+    failed_starts: &[u64],
+) -> Vec<u64> {
+    let mut dropped: Vec<u64> = Vec::new();
+    for &start in failed_starts {
+        let final_index = session_starts
+            .iter()
+            .copied()
+            .filter(|next| *next > start)
+            .min()
+            .map(|next| next - 1)
+            .or_else(|| indices.iter().max().copied().filter(|max| *max >= start));
+        if let Some(final_index) = final_index {
+            if final_index >= start && !dropped.contains(&final_index) {
+                dropped.push(final_index);
+            }
+        }
+    }
+    indices
         .iter()
-        .filter(|(index, _)| !session_starts.contains(&(*index + 1)))
-        .cloned()
+        .copied()
+        .filter(|index| !dropped.contains(index))
         .collect()
 }
 
-/// Length of one PCM chunk file in the ring, in microseconds. Audio threads
-/// start a new file every second.
+/// Even-dimension version of a capture size: hardware encoders and
+/// 4:2:0 chroma subsampling need both axes even. Zero or absurd axes
+/// (a failed DXGI query) yield `None`.
+pub fn even_resolution(width: u32, height: u32) -> Option<(u32, u32)> {
+    let width = width & !1;
+    let height = height & !1;
+    ((16..=16384).contains(&width) && (16..=16384).contains(&height)).then_some((width, height))
+}
+
+/// The resolution every session of one replay buffer is coded at, and
+/// the scale this session needs to get there. The buffer target is
+/// sticky — the first capturing session's (even-ified) monitor
+/// resolution — so bundles from a later session on a differently
+/// sized monitor (auto-follow) scale to it instead of splicing a
+/// second coded size into the same buffer (a mid-stream SPS/resolution
+/// change breaks Discord playback and the editor preview). The
+/// recorder process clears the target when the ring is cleared
+/// (codec-family switch, stop), so the next ring re-anchors.
+/// Outcome of `capture_resolution_plan`: the buffer target to keep
+/// sticky, and the size this session must scale to (if any). Either
+/// is `None` when the native size could not be read and no target
+/// exists yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResolutionPlan {
+    pub target: Option<(u32, u32)>,
+    pub scale_to: Option<(u32, u32)>,
+}
+
+pub fn capture_resolution_plan(
+    native: Option<(u32, u32)>,
+    existing_target: Option<(u32, u32)>,
+) -> ResolutionPlan {
+    let native = native.and_then(|(width, height)| even_resolution(width, height));
+    let target = existing_target.or(native);
+    let scale_to = match (native, target) {
+        (Some(native), Some(target)) if native != target => Some(target),
+        _ => None,
+    };
+    ResolutionPlan { target, scale_to }
+}
+
+/// The target size for assembly-time normalization when `picked`
+/// bundles disagree on their coded dimensions: the first bundle's
+/// size (the resolution the clip started at). `None` when every
+/// known size matches — the normal case, where assembly stays a
+/// pure stream copy. Zero-sized entries (unknown) never trigger it.
+pub fn mixed_resolution_target(dims: &[(u32, u32)]) -> Option<(u32, u32)> {
+    let mut target: Option<(u32, u32)> = None;
+    for &(width, height) in dims {
+        if width == 0 || height == 0 {
+            continue;
+        }
+        match target {
+            None => target = Some((width, height)),
+            Some(found) if found != (width, height) => return Some(found),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Length of one in-RAM PCM block, in microseconds. Audio threads seal a
+/// new block every second of samples.
 pub const PCM_CHUNK_US: i64 = 1_000_000;
 
 /// Length of one ring segment in microseconds.
 pub const SEGMENT_US: i64 = 500_000;
 
-/// Wall-clock span of one closed ring segment, microseconds since the
-/// Unix epoch — the same clock PCM chunk names carry. Sealed when the
-/// segment muxer finishes the segment (its file mtime is the last frame
-/// written), so clip assembly can cut each track's audio segment by
-/// segment and skip real time the ring does not cover (a capture
-/// restart after `DXGI_ERROR_ACCESS_LOST`, a monitor switch) instead
-/// of anchoring one continuous window to the last segment's mtime —
-/// which shifted every clip's audio forward by the length of any gap
-/// inside it.
+/// Wall-clock span of one sealed ring bundle, microseconds since the
+/// Unix epoch — the same clock PCM block start stamps carry. Sealed by
+/// the engine's reader thread the moment a bundle completes on the
+/// capture pipe (its end is then the last frame written), so clip
+/// assembly can cut each track's audio segment by segment and skip
+/// real time the buffer does not cover (a capture restart after
+/// `DXGI_ERROR_ACCESS_LOST`, a monitor switch) instead of anchoring
+/// one continuous window to the newest bundle — which shifted every
+/// clip's audio forward by the length of any gap inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SegmentTiming {
     pub index: u64,
@@ -723,85 +801,56 @@ pub struct RawAudioTrack {
     pub title: String,
 }
 
-/// One 1-second chunk of raw s16le audio written by an audio thread.
-/// `start_us` is the wall-clock time of its first sample (microseconds since
-/// the Unix epoch), which is what lets the clip be aligned with the video.
+/// One in-RAM block of raw s16le audio for a single track. Audio threads
+/// append samples live (the newest block is the still-growing tail);
+/// `start_us` is the wall-clock time of its first sample (microseconds
+/// since the Unix epoch), which is what lets the clip be aligned with
+/// the video. Blocks were one-second chunk *files* before the RAM
+/// buffer redesign; the cadence (one block per second of samples) and
+/// the stamping are unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PcmChunk {
-    /// "game" | "discord" | "system" | "microphone"
-    pub role: String,
+pub struct PcmBlock {
+    pub start_us: i64,
     pub sample_rate: u32,
     pub channels: u16,
-    pub start_us: i64,
-    pub path: PathBuf,
+    /// Headerless s16le samples, interleaved by channel.
+    pub data: Vec<u8>,
 }
 
-pub fn pcm_chunk_name(role: &str, sample_rate: u32, channels: u16, start_us: i64) -> String {
-    format!("pcm-{role}-{sample_rate}-{channels}-{start_us}.raw")
+impl PcmBlock {
+    /// Sample frames currently held (a partial tail block included).
+    pub fn frames(&self) -> u64 {
+        let bytes_per_frame = self.channels.max(1) as usize * 2;
+        (self.data.len() / bytes_per_frame) as u64
+    }
+
+    /// Wall-clock time just past the last sample held.
+    pub fn end_us(&self) -> i64 {
+        let rate = self.sample_rate.max(1) as i128;
+        self.start_us + (self.frames() as i128 * 1_000_000 / rate) as i64
+    }
 }
 
-/// Parses `pcm-<role>-<rate>-<channels>-<start_us>.raw` into its fields.
-pub fn parse_pcm_chunk_name(name: &str) -> Option<(String, u32, u16, i64)> {
-    let body = name.strip_prefix("pcm-")?.strip_suffix(".raw")?;
-    let mut parts = body.rsplitn(4, '-');
-    let start_us = parts.next()?.parse().ok()?;
-    let channels = parts.next()?.parse().ok()?;
-    let sample_rate = parts.next()?.parse().ok()?;
-    let role = parts.next().filter(|role| !role.is_empty())?;
-    Some((role.to_string(), sample_rate, channels, start_us))
-}
-
-/// Every PCM chunk in the ring directory, ascending by start time.
-pub fn list_pcm_chunks(dir: &Path) -> Vec<PcmChunk> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut chunks: Vec<PcmChunk> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let name = path.file_name()?.to_str()?;
-            let (role, sample_rate, channels, start_us) = parse_pcm_chunk_name(name)?;
-            Some(PcmChunk {
-                role,
-                sample_rate,
-                channels,
-                start_us,
-                path,
-            })
-        })
-        .collect();
-    chunks.sort_by_key(|chunk| chunk.start_us);
-    chunks
-}
-
-/// The chunks of one role overlapping `[start_us, end_us)`, ascending. When a
-/// device switch changed the format mid-window, the newest format wins and
-/// older-format chunks are dropped rather than mixed into one track.
-pub fn pcm_track_chunks(
-    chunks: &[PcmChunk],
-    role: &str,
-    start_us: i64,
-    end_us: i64,
-) -> Vec<PcmChunk> {
-    let overlapping: Vec<&PcmChunk> = chunks
+/// The blocks of one track overlapping `[start_us, end_us)`, ascending.
+/// The caller passes only that track's blocks (the engine keeps one
+/// deque per track). When a device switch changed the format
+/// mid-window, the newest format wins and older-format blocks are
+/// dropped rather than mixed into one track.
+pub fn pcm_track_blocks(blocks: &[PcmBlock], start_us: i64, end_us: i64) -> Vec<PcmBlock> {
+    let overlapping: Vec<&PcmBlock> = blocks
         .iter()
-        .filter(|chunk| {
-            chunk.role == role
-                && chunk.start_us < end_us
-                && chunk.start_us + PCM_CHUNK_US > start_us
-        })
+        .filter(|block| block.start_us < end_us && block.end_us() > start_us)
         .collect();
-    let Some(newest) = overlapping.iter().max_by_key(|chunk| chunk.start_us) else {
+    let Some(newest) = overlapping.iter().max_by_key(|block| block.start_us) else {
         return Vec::new();
     };
     let (rate, channels) = (newest.sample_rate, newest.channels);
-    let mut picked: Vec<PcmChunk> = overlapping
+    let mut picked: Vec<PcmBlock> = overlapping
         .iter()
-        .filter(|chunk| chunk.sample_rate == rate && chunk.channels == channels)
-        .map(|chunk| (*chunk).clone())
+        .filter(|block| block.sample_rate == rate && block.channels == channels)
+        .map(|block| (*block).clone())
         .collect();
-    picked.sort_by_key(|chunk| chunk.start_us);
+    picked.sort_by_key(|block| block.start_us);
     picked
 }
 
@@ -820,12 +869,12 @@ fn write_silence(
 }
 
 /// Writes exactly `frames` frames of one track onto a timeline starting at
-/// `window_start_us`. Each chunk lands at the frame offset of its own start
+/// `window_start_us`. Each block lands at the frame offset of its own start
 /// time; gaps (a stopped device, a late writer) and the tail are silence, so
-/// the track always has the length of the video it accompanies. `chunks`
-/// must be one role and format, as returned by `pcm_track_chunks`.
-pub fn render_pcm_track(
-    chunks: &[PcmChunk],
+/// the track always has the length of the video it accompanies. `blocks`
+/// must be one track and format, as returned by `pcm_track_blocks`.
+pub fn render_pcm_blocks(
+    blocks: &[PcmBlock],
     window_start_us: i64,
     frames: u64,
     sample_rate: u32,
@@ -835,19 +884,19 @@ pub fn render_pcm_track(
     let bytes_per_frame = channels as usize * 2;
     let rate = sample_rate.max(1) as i128;
     let mut written: u64 = 0;
-    for (index, chunk) in chunks.iter().enumerate() {
+    for (index, block) in blocks.iter().enumerate() {
         if written >= frames {
             break;
         }
-        let data = std::fs::read(&chunk.path)?;
+        let data = &block.data;
         let chunk_frames = (data.len() / bytes_per_frame) as u64;
-        // Frame index of this chunk on the output timeline (negative when
-        // the chunk starts before the window). A following chunk wins any
+        // Frame index of this block on the output timeline (negative when
+        // the block starts before the window). A following block wins any
         // overlap: stale audio from a previous device session must not push
         // the new stream late.
-        let at = (chunk.start_us as i128 - window_start_us as i128) * rate / 1_000_000;
+        let at = (block.start_us as i128 - window_start_us as i128) * rate / 1_000_000;
         let end = at + chunk_frames as i128;
-        let next_at = chunks
+        let next_at = blocks
             .get(index + 1)
             .map(|next| (next.start_us as i128 - window_start_us as i128) * rate / 1_000_000);
         let stop = next_at.map_or(end, |next| next.min(end));
@@ -861,7 +910,7 @@ pub fn render_pcm_track(
             write_silence(out, dst - written, bytes_per_frame)?;
             written = dst;
         } else if dst < written {
-            // Defensive: chunks are sorted and trimmed above, so only an
+            // Defensive: blocks are sorted and trimmed above, so only an
             // unexpected overlap lands here.
             skip += written - dst;
         }
@@ -884,14 +933,14 @@ pub fn render_pcm_track(
 
 /// Writes one track as the concatenation of its slices of `windows`
 /// (see `segment_windows`), in order. Each window renders through
-/// `render_pcm_track`, so a window with no surviving chunks is silence
+/// `render_pcm_blocks`, so a window with no surviving blocks is silence
 /// and the output is exactly the summed window lengths — real time
 /// between windows (a capture-session restart inside the clip) is
 /// skipped, never played, which is what keeps the audio glued to the
-/// video segment it was cut for. `chunks` must be one role and format
+/// video segment it was cut for. `blocks` must be one track and format
 /// (the caller picks them over the union of the windows).
-pub fn render_pcm_track_windows(
-    chunks: &[PcmChunk],
+pub fn render_pcm_blocks_windows(
+    blocks: &[PcmBlock],
     windows: &[(i64, i64)],
     sample_rate: u32,
     channels: u16,
@@ -900,12 +949,12 @@ pub fn render_pcm_track_windows(
     let rate = sample_rate.max(1) as i128;
     for &(start_us, end_us) in windows {
         let frames = ((end_us - start_us).max(0) as i128 * rate / 1_000_000) as u64;
-        let overlapping: Vec<PcmChunk> = chunks
+        let overlapping: Vec<PcmBlock> = blocks
             .iter()
-            .filter(|chunk| chunk.start_us < end_us && chunk.start_us + PCM_CHUNK_US > start_us)
+            .filter(|block| block.start_us < end_us && block.end_us() > start_us)
             .cloned()
             .collect();
-        render_pcm_track(&overlapping, start_us, frames, sample_rate, channels, out)?;
+        render_pcm_blocks(&overlapping, start_us, frames, sample_rate, channels, out)?;
     }
     Ok(())
 }
@@ -920,6 +969,46 @@ pub fn clip_assemble_args(
     output: &Path,
     label: &str,
     tracks: &[RawAudioTrack],
+) -> Vec<String> {
+    clip_assemble_args_inner(input, output, label, tracks, None)
+}
+
+/// Assembly variant for the rare clip whose picked bundles carry
+/// different coded sizes (the capture-time normalization in
+/// `capture_args_scaled` normally prevents this; it is the safety
+/// net for sessions whose monitor size could not be read). Video is
+/// decoded and re-encoded at the clip's first bundle size with the
+/// session codec instead of stream-copied — a mid-stream resolution
+/// change cannot land in one Matroska stream. Homogeneous clips
+/// never take this path and stay pure `-c:v copy`.
+/// Re-encode parameters for `clip_assemble_args_scaled`: the
+/// session codec at its configured bitrate/FPS, output scaled to
+/// `width` x `height`.
+#[derive(Clone, Debug)]
+pub struct ClipReencode {
+    pub codec: String,
+    pub bitrate_mbps: u32,
+    pub fps: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub fn clip_assemble_args_scaled(
+    input: &Path,
+    output: &Path,
+    label: &str,
+    tracks: &[RawAudioTrack],
+    reencode: &ClipReencode,
+) -> Vec<String> {
+    clip_assemble_args_inner(input, output, label, tracks, Some(reencode))
+}
+
+fn clip_assemble_args_inner(
+    input: &Path,
+    output: &Path,
+    label: &str,
+    tracks: &[RawAudioTrack],
+    reencode: Option<&ClipReencode>,
 ) -> Vec<String> {
     let mut args = vec![
         "-hide_banner".into(),
@@ -941,7 +1030,17 @@ pub fn clip_assemble_args(
             track.path.to_string_lossy().into_owned(),
         ]);
     }
-    args.extend(["-map".into(), "0:v:0".into(), "-c:v".into(), "copy".into()]);
+    args.extend(["-map".into(), "0:v:0".into()]);
+    match reencode {
+        Some(spec) => {
+            args.extend([
+                "-vf".into(),
+                format!("scale={}:{}:flags=bilinear", spec.width, spec.height),
+            ]);
+            args.extend(encoder_args(&spec.codec, spec.bitrate_mbps, spec.fps));
+        }
+        None => args.extend(["-c:v".into(), "copy".into()]),
+    }
     for index in 0..tracks.len() {
         args.extend(["-map".into(), format!("{}:a:0", index + 1)]);
     }
@@ -1027,6 +1126,8 @@ mod tests {
             fps: 60,
             monitor_idx: 1,
             monitor_follow_focus: true,
+            only_in_games: false,
+            pause_on_idle: true,
             encoder: "auto".into(),
             video_format: "h264".into(),
             bitrate_mbps: 0,
@@ -1192,71 +1293,169 @@ mod tests {
     }
 
     #[test]
-    fn segment_selection_excludes_the_open_segment() {
-        let segments: Vec<(u64, PathBuf)> = (0..10)
-            .map(|i| (i, PathBuf::from(format!("seg{:06}.mkv", i))))
-            .collect();
-        // 3 seconds at two half-second segments each; index 9 is the
-        // still-open segment and is excluded.
-        let picked = select_clip_segments(&segments, 3);
-        assert_eq!(picked.len(), 6);
-        assert!(picked[0].to_string_lossy().contains("000003"));
-        assert!(picked[5].to_string_lossy().contains("000008"));
-        assert_eq!(select_clip_segments(&segments[..1], 60).len(), 0);
-        assert_eq!(select_clip_segments(&segments, 600).len(), 9);
+    fn segment_selection_takes_the_newest_sealed_bundles() {
+        let indices: Vec<u64> = (0..10).collect();
+        // 3 seconds at two half-second bundles each. Every RAM bundle is
+        // sealed on completion, so the newest bundle (index 9) is part
+        // of the clip when the user asks for 3 s.
+        let picked = select_clip_indices(&indices, 3);
+        assert_eq!(picked, vec![4, 5, 6, 7, 8, 9]);
+        assert_eq!(select_clip_indices(&indices[..1], 60), vec![0]);
+        assert_eq!(select_clip_indices(&indices, 600).len(), 10);
+        assert!(select_clip_indices(&[], 60).is_empty());
     }
 
     #[test]
-    fn session_final_segments_are_dropped() {
-        let segments: Vec<(u64, PathBuf)> = (0..30)
-            .map(|i| (i, PathBuf::from(format!("seg{:06}.mp4", i))))
-            .collect();
-        // Sessions started at 0, 10 and 25: segments 9 and 24 are the
-        // finished sessions' final segments and are dropped; the live
-        // session's last segment (29) stays.
-        let kept = drop_session_final_segments(&segments, &[0, 10, 25]);
-        let kept_idx: Vec<u64> = kept.iter().map(|(index, _)| *index).collect();
+    fn failed_session_final_indices_are_dropped() {
+        let indices: Vec<u64> = (0..30).collect();
+        // Sessions started at 0, 10 and 25. Only error-ended sessions
+        // lose their final bundle (9 for the session at 0, 24 for the
+        // one at 10); a cleanly ended session keeps its last half
+        // second, and the live session's bundles are never dropped.
+        let kept = drop_failed_session_final_indices(&indices, &[0, 10, 25], &[0]);
+        assert_eq!(kept.len(), 29);
+        assert!(!kept.contains(&9));
+        assert!(kept.contains(&24));
+        assert!(kept.contains(&8));
+        assert!(kept.contains(&29));
+        let kept = drop_failed_session_final_indices(&indices, &[0, 10, 25], &[0, 10]);
         assert_eq!(kept.len(), 28);
-        assert!(!kept_idx.contains(&9));
-        assert!(!kept_idx.contains(&24));
-        assert!(kept_idx.contains(&8));
-        assert!(kept_idx.contains(&29));
-        // No recorded starts (or starts beyond the listing): untouched.
-        assert_eq!(drop_session_final_segments(&segments, &[]).len(), 30);
-        assert_eq!(drop_session_final_segments(&segments, &[99]).len(), 30);
-        // A start at 30 would make 29 a final — only once a successor
-        // session actually began there.
-        assert_eq!(drop_session_final_segments(&segments, &[0, 30]).len(), 29);
+        assert!(!kept.contains(&24));
+        // No failed sessions (or starts beyond the buffer): untouched.
+        assert_eq!(
+            drop_failed_session_final_indices(&indices, &[0, 10, 25], &[]).len(),
+            30
+        );
+        assert_eq!(
+            drop_failed_session_final_indices(&indices, &[0, 10, 25], &[99]).len(),
+            30
+        );
+        // A failed session with no successor yet loses the newest
+        // bundle — but a failed session that sealed nothing (its
+        // start is past every buffered index) drops nothing.
+        let kept = drop_failed_session_final_indices(&indices, &[0, 10, 25], &[25]);
+        assert_eq!(kept.len(), 29);
+        assert!(!kept.contains(&29));
+        let head: Vec<u64> = (0..10).collect();
+        assert_eq!(
+            drop_failed_session_final_indices(&head, &[0, 10], &[10]).len(),
+            10
+        );
     }
 
     #[test]
-    fn segment_index_parses_only_ring_names() {
-        assert_eq!(segment_index(Path::new("seg000042.mkv")), Some(42));
-        assert_eq!(segment_index(Path::new("clip.mkv")), None);
-        assert_eq!(segment_index(Path::new("segx.mkv")), None);
+    fn capture_resolution_plan_anchors_on_the_first_session() {
+        // First session sets the buffer target (odd axes even-ified);
+        // it needs no scaling itself.
+        let plan = capture_resolution_plan(Some((2558, 1438)), None);
+        assert_eq!(plan.target, Some((2558, 1438)));
+        assert_eq!(plan.scale_to, None);
+        // A later session on a smaller monitor scales UP to the
+        // target so its bundles splice into the same coded size.
+        let plan = capture_resolution_plan(Some((1920, 1080)), Some((2560, 1440)));
+        assert_eq!(plan.target, Some((2560, 1440)));
+        assert_eq!(plan.scale_to, Some((2560, 1440)));
+        // Same size: no scaling, zero-copy graph untouched.
+        let plan = capture_resolution_plan(Some((2560, 1440)), Some((2560, 1440)));
+        assert_eq!(plan.scale_to, None);
+        // Unknown native size once a target exists: cannot scale, but
+        // the target survives for the next session.
+        let plan = capture_resolution_plan(None, Some((2560, 1440)));
+        assert_eq!(plan.target, Some((2560, 1440)));
+        assert_eq!(plan.scale_to, None);
+        // Unknown everything: no plan (session codes at native size).
+        assert_eq!(
+            capture_resolution_plan(None, None),
+            ResolutionPlan {
+                target: None,
+                scale_to: None
+            }
+        );
+        assert_eq!(even_resolution(0, 1080), None);
+        assert_eq!(even_resolution(1921, 1081), Some((1920, 1080)));
+    }
+
+    #[test]
+    fn mixed_resolution_target_only_when_sizes_disagree() {
+        assert_eq!(mixed_resolution_target(&[]), None);
+        assert_eq!(mixed_resolution_target(&[(1920, 1080), (1920, 1080)]), None);
+        assert_eq!(mixed_resolution_target(&[(0, 0), (1920, 1080)]), None);
+        assert_eq!(
+            mixed_resolution_target(&[(2560, 1440), (1920, 1080)]),
+            Some((2560, 1440))
+        );
+        assert_eq!(
+            mixed_resolution_target(&[(0, 0), (1920, 1080), (2560, 1440)]),
+            Some((1920, 1080))
+        );
+    }
+
+    #[test]
+    fn capture_args_scale_to_the_buffer_target() {
+        let cfg = config();
+        let joined = capture_args_scaled(&cfg, "h264_nvenc", Some((1920, 1080))).join(" ");
+        assert!(
+            joined.contains("[0:v]hwdownload,format=bgra,scale=1920:1080:flags=bilinear"),
+            "{joined}"
+        );
+        // The unscaled capture keeps the zero-copy d3d11 graph.
+        let joined = capture_args(&cfg, "h264_nvenc").join(" ");
+        assert!(joined.contains("[0:v]format=d3d11[v]"), "{joined}");
+        assert!(!joined.contains("scale="), "{joined}");
+    }
+
+    #[test]
+    fn assemble_args_scaled_reencodes_instead_of_copying() {
+        let tracks = vec![RawAudioTrack {
+            path: PathBuf::from("pipe/track.raw"),
+            sample_rate: 48_000,
+            channels: 2,
+            title: "Game".to_string(),
+        }];
+        let args = clip_assemble_args_scaled(
+            Path::new("in.ts"),
+            Path::new("out.mkv"),
+            "Game",
+            &tracks,
+            &ClipReencode {
+                codec: "av1_nvenc".to_string(),
+                bitrate_mbps: 11,
+                fps: 60,
+                width: 2560,
+                height: 1440,
+            },
+        );
+        let joined = args.join(" ");
+        assert!(
+            joined.contains("scale=2560:1440:flags=bilinear"),
+            "{joined}"
+        );
+        assert!(joined.contains("-c:v av1_nvenc"), "{joined}");
+        assert!(!joined.contains("copy"), "{joined}");
     }
 
     #[test]
     fn capture_args_are_video_only() {
         let cfg = config();
-        let args = capture_args(&cfg, "h264_nvenc", 0);
+        let args = capture_args(&cfg, "h264_nvenc");
         let joined = args.join(" ");
         assert!(
             joined.contains("ddagrab=output_idx=1:framerate=60"),
             "{joined}"
         );
         // CFR: duplicated frames keep the stream at the configured rate
-        // even on a static desktop, so a segment's stream duration is
+        // even on a static desktop, so a bundle's stream duration is
         // its wall-clock duration and per-segment audio windows line up.
         assert!(joined.contains("dup_frames=1"), "{joined}");
         assert!(joined.contains("h264_nvenc"), "{joined}");
-        assert!(joined.contains("-f segment"), "{joined}");
-        assert!(joined.contains("seg%06d.ts"), "{joined}");
+        // The stream goes to stdout for the engine's RAM reader; the
+        // ring dir rides along as a global-metadata ownership marker
+        // for the orphan sweep. Nothing is written to disk.
+        assert!(joined.contains("-f mpegts"), "{joined}");
+        assert!(joined.contains("pipe:1"), "{joined}");
+        assert!(joined.contains("recorder_ring_dir=C:/ring"), "{joined}");
+        assert!(!joined.contains("seg%06d"), "{joined}");
         assert!(joined.contains("-b:v 20M"), "{joined}");
-        // Half-second TS segments with a half-second GOP and continuous
-        // timestamps (no reset): clean byte-concatenation at assembly.
-        assert!(joined.contains("-segment_time 0.5"), "{joined}");
-        assert!(joined.contains("-segment_format mpegts"), "{joined}");
         assert!(joined.contains("-g 30"), "{joined}");
         assert!(!joined.contains("reset_timestamps"), "{joined}");
         assert!(joined.contains("-thread_queue_size 1024"), "{joined}");
@@ -1269,39 +1468,20 @@ mod tests {
     }
 
     #[test]
-    fn drop_segments_missing_inits_keeps_only_owned_by_existing_files() {
-        let dir = Path::new("ring");
-        let picked: Vec<PathBuf> = [38u64, 39, 40, 41, 42]
-            .iter()
-            .map(|index| dir.join(format!("seg{index:06}.mp4")))
-            .collect();
-        let inits = vec![
-            (40u64, "init-40.mp4".to_string()),
-            (42u64, "init-42.mp4".to_string()),
-        ];
-        // init-42 never landed (its session died instantly): segments
-        // 38-41 resolve to the existing init-40 and survive; segment 42
-        // belongs to the missing init and is dropped.
-        let kept =
-            drop_segments_missing_inits(picked.clone(), &inits, |name| name == "init-40.mp4");
-        let kept_idx: Vec<u64> = kept.iter().filter_map(|path| segment_index(path)).collect();
-        assert_eq!(kept_idx, vec![38, 39, 40, 41]);
-        // Nothing exists at all: everything drops.
-        let none = drop_segments_missing_inits(picked, &inits, |_| false);
-        assert!(none.is_empty());
-    }
-
-    #[test]
-    fn av1_capture_uses_hls_fmp4_ring() {
+    fn av1_capture_streams_fragmented_mp4_to_stdout() {
         let cfg = config();
-        let args = capture_args(&cfg, "av1_nvenc", 7);
+        let args = capture_args(&cfg, "av1_nvenc");
         let joined = args.join(" ");
-        assert!(joined.contains("-f hls"), "{joined}");
-        assert!(joined.contains("-hls_segment_type fmp4"), "{joined}");
-        assert!(joined.contains("seg%06d.mp4"), "{joined}");
-        assert!(joined.contains("ring.m3u8"), "{joined}");
-        assert!(joined.contains("-start_number 7"), "{joined}");
-        assert!(joined.contains("init-7.mp4"), "{joined}");
+        // Fragmented MP4 to the pipe: the reader pairs each
+        // moof+mdat fragment with the ftyp+moov session header.
+        assert!(joined.contains("-f mp4"), "{joined}");
+        assert!(
+            joined.contains("-movflags frag_keyframe+empty_moov+default_base_moof"),
+            "{joined}"
+        );
+        assert!(joined.contains("pipe:1"), "{joined}");
+        assert!(joined.contains("recorder_ring_dir=C:/ring"), "{joined}");
+        assert!(!joined.contains("seg%06d"), "{joined}");
         assert!(!joined.contains("mpegts"), "{joined}");
         assert!(is_av1_codec("av1_nvenc"));
         assert!(!is_av1_codec("h264_nvenc"));
@@ -1325,6 +1505,30 @@ mod tests {
             text.contains("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init-50.mp4\""),
             "{text}"
         );
+        assert!(text.ends_with("#EXT-X-ENDLIST\n"), "{text}");
+    }
+
+    #[test]
+    fn hls_chunk_playlist_covers_longest_chunk() {
+        // Two session chunks (180 s + 2.5 s): the target duration must
+        // cover the long chunk, each chunk carries its real duration,
+        // and the init switch emits MAP + DISCONTINUITY exactly once.
+        let text = hls_playlist_chunk_text(
+            &[
+                (0, "chunk-0.pipe".to_string(), 180.0),
+                (360, "chunk-1.pipe".to_string(), 2.5),
+            ],
+            &[
+                (0, "init-0.pipe".to_string()),
+                (360, "init-1.pipe".to_string()),
+            ],
+        );
+        assert!(text.contains("#EXT-X-TARGETDURATION:180"), "{text}");
+        assert!(text.contains("#EXT-X-MEDIA-SEQUENCE:0"), "{text}");
+        assert!(text.contains("#EXTINF:180.000000,\nchunk-0.pipe"), "{text}");
+        assert!(text.contains("#EXTINF:2.500000,\nchunk-1.pipe"), "{text}");
+        assert_eq!(text.matches("#EXT-X-MAP:").count(), 2, "{text}");
+        assert_eq!(text.matches("#EXT-X-DISCONTINUITY").count(), 1, "{text}");
         assert!(text.ends_with("#EXT-X-ENDLIST\n"), "{text}");
     }
 
@@ -1370,68 +1574,26 @@ mod tests {
     }
 
     #[test]
-    fn pcm_chunk_names_round_trip_and_tracks_render_on_wall_clock() {
-        let name = pcm_chunk_name("microphone", 48000, 1, 1_234_567);
-        assert_eq!(
-            parse_pcm_chunk_name(&name),
-            Some(("microphone".to_string(), 48000, 1, 1_234_567))
-        );
-        assert_eq!(parse_pcm_chunk_name("seg000001.ts"), None);
-        assert_eq!(parse_pcm_chunk_name("pcm-game-x-2-3.raw"), None);
-
-        let dir = std::env::temp_dir().join(format!(
-            "cutgut-pcm-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let write_chunk =
-            |role: &str, rate: u32, channels: u16, start_us: i64, value: i16, frames: usize| {
-                let path = dir.join(pcm_chunk_name(role, rate, channels, start_us));
-                let mut bytes = Vec::new();
-                for _ in 0..frames * channels as usize {
-                    bytes.extend_from_slice(&value.to_le_bytes());
-                }
-                std::fs::write(&path, bytes).unwrap();
-                path
-            };
-        // Window: 1.0 .. 1.5 s at 1000 Hz mono. Chunks overlap; samples must
+    fn pcm_blocks_render_on_wall_clock() {
+        // In-RAM blocks (the engine keeps one deque per track): window
+        // 1.0 .. 1.5 s at 1000 Hz mono. Blocks overlap; samples must
         // land at their wall-clock offsets and silence fills the rest.
-        let a = write_chunk("game", 1000, 1, 1_000_000, 100, 200);
-        let b = write_chunk("game", 1000, 1, 1_100_000, 200, 300);
-        let mic = write_chunk("microphone", 1000, 1, 1_400_000, 300, 200);
-        let chunks = vec![
-            PcmChunk {
-                role: "game".into(),
-                sample_rate: 1000,
-                channels: 1,
-                start_us: 1_000_000,
-                path: a,
-            },
-            PcmChunk {
-                role: "game".into(),
-                sample_rate: 1000,
-                channels: 1,
-                start_us: 1_100_000,
-                path: b,
-            },
-            PcmChunk {
-                role: "microphone".into(),
-                sample_rate: 1000,
-                channels: 1,
-                start_us: 1_400_000,
-                path: mic,
-            },
-        ];
-        let picked = pcm_track_chunks(&chunks, "game", 1_000_000, 1_500_000);
+        let block = |start_us: i64, value: i16, frames: usize| PcmBlock {
+            start_us,
+            sample_rate: 1000,
+            channels: 1,
+            data: value.to_le_bytes().repeat(frames),
+        };
+        let game = vec![block(1_000_000, 100, 200), block(1_100_000, 200, 300)];
+        let mic = vec![block(1_400_000, 300, 200)];
+        let picked = pcm_track_blocks(&game, 1_000_000, 1_500_000);
         assert_eq!(picked.len(), 2);
         let mut out = Vec::new();
-        render_pcm_track(&picked, 1_000_000, 500, 1000, 1, &mut out).unwrap();
+        render_pcm_blocks(&picked, 1_000_000, 500, 1000, 1, &mut out).unwrap();
         let samples: Vec<i16> = out
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         assert_eq!(samples.len(), 500);
@@ -1440,11 +1602,41 @@ mod tests {
         assert_eq!(samples[100], 200);
         assert_eq!(samples[399], 200);
         assert_eq!(samples[400], 0); // gap after the last written frame
-                                     // Track selection never mixes formats.
-        let mic_chunks = pcm_track_chunks(&chunks, "microphone", 1_000_000, 1_500_000);
-        assert_eq!(mic_chunks.len(), 1);
-        assert_eq!(mic_chunks[0].sample_rate, 1000);
-        let _ = std::fs::remove_dir_all(&dir);
+                                     // A partial tail block (still growing when the clip was pressed)
+                                     // ends where its samples end; the rest is silence.
+        let tail = PcmBlock {
+            start_us: 1_400_000,
+            sample_rate: 1000,
+            channels: 1,
+            data: 300_i16.to_le_bytes().repeat(50),
+        };
+        assert_eq!(tail.frames(), 50);
+        assert_eq!(tail.end_us(), 1_450_000);
+        let mic_picked = pcm_track_blocks(&[tail], 1_000_000, 1_500_000);
+        let mut mic_out = Vec::new();
+        render_pcm_blocks(&mic_picked, 1_400_000, 100, 1000, 1, &mut mic_out).unwrap();
+        let mic_samples: Vec<i16> = mic_out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(mic_samples[0], 300);
+        assert_eq!(mic_samples[49], 300);
+        assert_eq!(mic_samples[50], 0);
+        // Track selection never mixes formats: a 2000 Hz block arriving
+        // later in the window wins and the 1000 Hz ones drop.
+        let mut mixed = game.clone();
+        mixed.push(PcmBlock {
+            start_us: 1_200_000,
+            sample_rate: 2000,
+            channels: 1,
+            data: vec![0; 200],
+        });
+        let picked = pcm_track_blocks(&mixed, 1_000_000, 1_500_000);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].sample_rate, 2000);
+        let _ = mic;
     }
 
     #[test]
@@ -1483,37 +1675,25 @@ mod tests {
             ]
         );
 
-        // One chunk per wall-clock second, filled with its own second
-        // number, at 10 frames/s mono: 4 s of windows = 40 frames.
-        let dir = std::env::temp_dir().join(format!(
-            "cutgut-pcm-gap-test-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut chunks = Vec::new();
-        for second in 0..15_i64 {
-            let path = dir.join(pcm_chunk_name("game", 10, 1, second * 1_000_000));
-            let mut bytes = Vec::new();
-            for _ in 0..10 {
-                bytes.extend_from_slice(&(second as i16).to_le_bytes());
-            }
-            std::fs::write(&path, bytes).unwrap();
-            chunks.push(PcmChunk {
-                role: "game".into(),
+        // One RAM block per wall-clock second, filled with its own
+        // second number, at 10 frames/s mono: 4 s of windows = 40
+        // frames. This is the A/V sync contract for clips assembled
+        // purely from the in-RAM buffers: per-segment windows skip the
+        // restart gap, so no audio is shifted early or late.
+        let blocks: Vec<PcmBlock> = (0..15_i64)
+            .map(|second| PcmBlock {
+                start_us: second * 1_000_000,
                 sample_rate: 10,
                 channels: 1,
-                start_us: second * 1_000_000,
-                path,
-            });
-        }
+                data: (second as i16).to_le_bytes().repeat(10),
+            })
+            .collect();
         let mut out = Vec::new();
-        render_pcm_track_windows(&chunks, &windows, 10, 1, &mut out).unwrap();
+        render_pcm_blocks_windows(&blocks, &windows, 10, 1, &mut out).unwrap();
         let samples: Vec<i16> = out
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|b| i16::from_le_bytes([b[0], b[1]]))
             .collect();
         assert_eq!(samples.len(), 40);
@@ -1525,7 +1705,6 @@ mod tests {
             expected.extend_from_slice(&[second; 10]);
         }
         assert_eq!(samples, expected);
-        let _ = std::fs::remove_dir_all(&dir);
 
         // An unsealed segment stays contiguous with its predecessor...
         let partial = segment_windows(&[7, 8], &timings[..1], 0);

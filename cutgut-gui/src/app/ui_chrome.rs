@@ -16,6 +16,11 @@ use super::*;
 impl CutGutApp {
     pub(super) fn switch_view(&mut self, gallery: bool) {
         if self.show_gallery == gallery {
+            if gallery {
+                // Already on the gallery: clicking its tab again puts
+                // an open preview away (fly-back animation included).
+                self.gallery.begin_close_preview();
+            }
             return;
         }
         if self.preview_press.cancel() {
@@ -43,7 +48,7 @@ impl CutGutApp {
         if palette.glass {
             frame.fill = palette.panel;
         }
-        egui::TopBottomPanel::top("topbar")
+        let panel = egui::TopBottomPanel::top("topbar")
             .frame(frame)
             .exact_height(TOP_BAR_HEIGHT)
             .show_separator_line(false)
@@ -230,6 +235,10 @@ impl CutGutApp {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
             });
+        // The preview starts exactly below this bar; record its bottom
+        // edge before the gallery (and any open preview) is drawn.
+        self.gallery
+            .set_top_bar_bottom(panel.response.rect.bottom());
     }
 
     pub(super) fn toggle_theme(&mut self, ctx: &egui::Context, origin: egui::Pos2) {
@@ -1305,6 +1314,7 @@ impl CutGutApp {
                         && self.pending_video.is_none()
                         && self.cleanup.is_none();
                     let mut export_clicked = false;
+                    let mut export_copy_clicked = false;
                     ui.add_enabled_ui(enabled, |ui| {
                         if widgets::icon_button(
                             ui,
@@ -1317,11 +1327,27 @@ impl CutGutApp {
                         {
                             export_clicked = true;
                         }
+                        ui.add_space(4.0);
+                        // One click export + clipboard: Discord pastes the
+                        // file from Ctrl+V straight off the CF_HDROP.
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Copy,
+                            t(self.lang, "export_copy"),
+                            BtnKind::Secondary,
+                            ui.available_width(),
+                        )
+                        .clicked()
+                        {
+                            export_copy_clicked = true;
+                        }
                     });
                     if export_clicked {
                         self.start_export();
+                    } else if export_copy_clicked {
+                        self.start_export_with(true);
                     }
-                    if let Some(output) = &self.last_output {
+                    if let Some(output) = self.last_output.clone() {
                         if widgets::icon_button(
                             ui,
                             Icon::Folder,
@@ -1333,6 +1359,25 @@ impl CutGutApp {
                         {
                             if let Some(parent) = output.parent() {
                                 let _ = std::process::Command::new("explorer").arg(parent).spawn();
+                            }
+                        }
+                        ui.add_space(4.0);
+                        if widgets::icon_button(
+                            ui,
+                            Icon::Copy,
+                            t(self.lang, "copy_file"),
+                            BtnKind::Secondary,
+                            170.0,
+                        )
+                        .clicked()
+                        {
+                            if crate::drag_out::copy_file_to_clipboard(&output) {
+                                self.show_toast_kind(
+                                    ToastKind::Success,
+                                    t(self.lang, "copied_ready_paste"),
+                                );
+                            } else {
+                                self.show_toast_kind(ToastKind::Error, t(self.lang, "copy_failed"));
                             }
                         }
                     }
@@ -1490,8 +1535,8 @@ impl CutGutApp {
                     changed = true;
                 }
             }
-            if self.settings.export.limit == 4 {
-                if ui
+            if self.settings.export.limit == 4
+                && ui
                     .add(
                         egui::DragValue::new(&mut self.settings.export.custom_mb)
                             .range(1.0..=2000.0)
@@ -1499,9 +1544,8 @@ impl CutGutApp {
                             .suffix(" MB"),
                     )
                     .changed()
-                {
-                    changed = true;
-                }
+            {
+                changed = true;
             }
         });
         changed
@@ -2449,7 +2493,7 @@ pub(super) fn preset_thumb(
         return Some(texture.clone());
     }
     let bytes = preset.thumbnail()?;
-    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
     let image = image.into_rgba8();
     let pixels = egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],
@@ -2941,6 +2985,7 @@ fn select_value<T: PartialEq>(ui: &mut egui::Ui, value: &mut T, item: T, label: 
 
 /// A soft wash of the dialog colour, used to fade changelog text into the
 /// panel where the scroll area clips it.
+#[allow(dead_code)] // dormant chrome helpers, kept for the planned redesign
 fn paint_scroll_fade(painter: &egui::Painter, view: Rect, fill: Color32, from_top: bool) {
     let height = 42.0_f32.min(view.height() * 0.5);
     let rect = if from_top {
@@ -2976,6 +3021,7 @@ fn paint_scroll_fade(painter: &egui::Painter, view: Rect, fill: Color32, from_to
 }
 
 /// Width of the compact checkbox row, so callers can centre it.
+#[allow(dead_code)] // dormant chrome helpers, kept for the planned redesign
 fn square_check_width(ui: &egui::Ui, label: &str) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         label.to_owned(),
@@ -2988,6 +3034,7 @@ fn square_check_width(ui: &egui::Ui, label: &str) -> f32 {
 /// A compact square checkbox. The themed one is round and tall enough to nudge
 /// the dialog taller, and this line has to stay quiet under the buttons.
 /// Returns true when the value changed.
+#[allow(dead_code)] // dormant chrome helpers, kept for the planned redesign
 fn square_check(
     ui: &mut egui::Ui,
     pos: egui::Pos2,

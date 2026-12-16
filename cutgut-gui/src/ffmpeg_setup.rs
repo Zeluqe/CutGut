@@ -4,6 +4,9 @@
 //! who already record gameplay have one in PATH. When it is missing, this
 //! dialog offers to download the official Windows build into
 //! `%APPDATA%\CutGut\ffmpeg\bin`, where the engine searches before PATH.
+//! Elsewhere the download is not offered (the pinned archive is a Windows
+//! build); the dialog points at the distribution's package and still lets
+//! the user point at a folder holding both binaries.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -18,13 +21,17 @@ use crate::widgets::{self, BtnKind};
 /// Pinned FFmpeg build (see `FFMPEG_SHA256`): the versioned essentials
 /// archive from the GyanD/codexffmpeg mirror, instead of the rolling
 /// `ffmpeg-release-essentials.zip` on gyan.dev.
+#[cfg(windows)]
 const FFMPEG_VERSION: &str = "9.1";
+#[cfg(windows)]
 const URL: &str =
     "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip";
 /// SHA-256 of the pinned archive (matches gyan.dev's published
 /// `ffmpeg-release-essentials.zip.sha256` for 9.1).
+#[cfg(windows)]
 const FFMPEG_SHA256: &str = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd";
 /// Hard ceiling for the download, via curl's `--max-filesize`.
+#[cfg(windows)]
 const MAX_DOWNLOAD_BYTES: u64 = 300 * 1024 * 1024;
 
 enum State {
@@ -65,7 +72,8 @@ impl FfmpegSetup {
     }
 
     fn install_dir() -> PathBuf {
-        crate::settings::config_dir().join("ffmpeg").join("bin")
+        cutgut::ffmpeg::managed_binary_dir()
+            .unwrap_or_else(|| crate::settings::config_dir().join("ffmpeg").join("bin"))
     }
 
     fn finish(&mut self) {
@@ -123,9 +131,16 @@ impl FfmpegSetup {
                 widgets::heading(ui, Icon::Film, t(lang, "ffmpeg_required"));
                 ui.add_space(5.0);
                 ui.label(
-                    egui::RichText::new(t(lang, "ffmpeg_explain"))
-                        .size(12.5)
-                        .color(theme::Palette::get(ui).muted),
+                    egui::RichText::new(t(
+                        lang,
+                        if cfg!(windows) {
+                            "ffmpeg_explain"
+                        } else {
+                            "ffmpeg_explain_unix"
+                        },
+                    ))
+                    .size(12.5)
+                    .color(theme::Palette::get(ui).muted),
                 );
                 ui.add_space(9.0);
                 match &self.state {
@@ -155,21 +170,24 @@ impl FfmpegSetup {
                 if !downloading {
                     ui.horizontal(|ui| {
                         let retry = matches!(self.state, State::Error(_));
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Upload,
-                            t(
-                                lang,
-                                if retry {
-                                    "ffmpeg_retry"
-                                } else {
-                                    "ffmpeg_download"
-                                },
-                            ),
-                            BtnKind::Primary,
-                            176.0,
-                        )
-                        .clicked()
+                        // The pinned archive is a Windows build; elsewhere
+                        // the distribution's package is the way in.
+                        if cfg!(windows)
+                            && widgets::icon_button(
+                                ui,
+                                Icon::Upload,
+                                t(
+                                    lang,
+                                    if retry {
+                                        "ffmpeg_retry"
+                                    } else {
+                                        "ffmpeg_download"
+                                    },
+                                ),
+                                BtnKind::Primary,
+                                176.0,
+                            )
+                            .clicked()
                         {
                             download = true;
                         }
@@ -235,25 +253,43 @@ impl FfmpegSetup {
 
 /// `None` means the file dialog was cancelled, which is not an error.
 fn locate_ffmpeg() -> Result<(), Option<String>> {
-    let Some(selected) = rfd::FileDialog::new()
-        .add_filter("ffmpeg.exe", &["exe"])
-        .pick_file()
-    else {
+    let mut dialog = rfd::FileDialog::new();
+    if cfg!(windows) {
+        dialog = dialog.add_filter("ffmpeg.exe", &["exe"]);
+    }
+    let Some(selected) = dialog.pick_file() else {
         return Err(None);
     };
     let directory = selected
         .parent()
         .ok_or_else(|| Some("That file has no folder.".to_owned()))?;
-    let ffmpeg = directory.join("ffmpeg.exe");
-    let ffprobe = directory.join("ffprobe.exe");
+    let ffmpeg = directory.join(binary_name("ffmpeg"));
+    let ffprobe = directory.join(binary_name("ffprobe"));
     if !ffmpeg.is_file() || !ffprobe.is_file() {
-        return Err(Some(
-            "Pick the folder that contains both ffmpeg.exe and ffprobe.exe.".to_owned(),
-        ));
+        return Err(Some(format!(
+            "Pick the folder that contains both {} and {}.",
+            binary_name("ffmpeg"),
+            binary_name("ffprobe")
+        )));
     }
     install(&ffmpeg, &ffprobe).map_err(Some)
 }
 
+/// The on-disk name of an FFmpeg binary on this platform.
+fn binary_name(stem: &str) -> String {
+    if cfg!(windows) {
+        format!("{stem}.exe")
+    } else {
+        stem.to_owned()
+    }
+}
+
+#[cfg(not(windows))]
+fn download() -> Result<(), String> {
+    Err("The bundled FFmpeg download is a Windows build; install FFmpeg from your distribution's packages instead.".to_owned())
+}
+
+#[cfg(windows)]
 fn download() -> Result<(), String> {
     // Random temp directory: a predictable `cutgut-ffmpeg-<pid>` path would
     // let another local process pre-plant files (or a symlink) there.
@@ -279,6 +315,7 @@ fn download() -> Result<(), String> {
 
 /// Quotes a value for a single-quoted PowerShell string. A single quote
 /// inside the value is escaped by doubling it.
+#[cfg(windows)]
 fn ps_quote(value: &str) -> String {
     let quote = char::from_u32(0x27).expect("quote");
     let mut out = String::new();
@@ -293,6 +330,7 @@ fn ps_quote(value: &str) -> String {
     out
 }
 
+#[cfg(windows)]
 fn parse_sha256_output(text: &str) -> Option<String> {
     text.lines().map(str::trim).find_map(|line| {
         let lower = line.to_ascii_lowercase();
@@ -300,6 +338,7 @@ fn parse_sha256_output(text: &str) -> Option<String> {
     })
 }
 
+#[cfg(windows)]
 fn sha256_hex(path: &Path) -> Result<String, String> {
     let output = cutgut::ffmpeg::system32_command("certutil.exe")
         .arg("-hashfile")
@@ -314,6 +353,7 @@ fn sha256_hex(path: &Path) -> Result<String, String> {
         .ok_or_else(|| "Could not read the archive checksum.".to_owned())
 }
 
+#[cfg(windows)]
 fn verify_sha256(path: &Path) -> Result<(), String> {
     let actual = sha256_hex(path)?;
     if actual == FFMPEG_SHA256 {
@@ -325,6 +365,7 @@ fn verify_sha256(path: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
 fn download_file(zip: &Path) -> Result<(), String> {
     let max_filesize = MAX_DOWNLOAD_BYTES.to_string();
     let curl = cutgut::ffmpeg::curl_command()
@@ -373,6 +414,7 @@ fn download_file(zip: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(windows)]
 fn extract(zip: &Path, destination: &Path) -> Result<(), String> {
     let tar = cutgut::ffmpeg::system32_command("tar.exe")
         .args(["-xf"])
@@ -398,6 +440,7 @@ fn extract(zip: &Path, destination: &Path) -> Result<(), String> {
     }
 }
 
+#[cfg(windows)]
 fn find_named(directory: &Path, name: &str, depth: usize) -> Option<PathBuf> {
     if depth == 0 {
         return None;
@@ -421,8 +464,10 @@ fn find_named(directory: &Path, name: &str, depth: usize) -> Option<PathBuf> {
 fn install(ffmpeg: &Path, ffprobe: &Path) -> Result<(), String> {
     let directory = FfmpegSetup::install_dir();
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    std::fs::copy(ffmpeg, directory.join("ffmpeg.exe")).map_err(|error| error.to_string())?;
-    std::fs::copy(ffprobe, directory.join("ffprobe.exe")).map_err(|error| error.to_string())?;
+    std::fs::copy(ffmpeg, directory.join(binary_name("ffmpeg")))
+        .map_err(|error| error.to_string())?;
+    std::fs::copy(ffprobe, directory.join(binary_name("ffprobe")))
+        .map_err(|error| error.to_string())?;
     if cutgut::ffmpeg::ffmpeg_available() {
         Ok(())
     } else {
@@ -430,7 +475,7 @@ fn install(ffmpeg: &Path, ffprobe: &Path) -> Result<(), String> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

@@ -321,7 +321,7 @@ pub fn settings_style(style: &egui::Style, accent: Accent) -> egui::Style {
     let mut style = style.clone();
     let palette = Palette::with_glass(style.visuals.dark_mode, false, accent);
     configure_visuals(&mut style, palette, 4);
-    style.visuals.menu_corner_radius = CornerRadius::same(4);
+    style.visuals.menu_corner_radius = CornerRadius::same(8);
     style.spacing.interact_size.y = 24.0;
     // The settings page is drawn on glass: no control wears a border and every
     // control surface is a translucent wash over whatever sits behind it.
@@ -373,14 +373,19 @@ fn configure_visuals(style: &mut egui::Style, palette: Palette, control_radius: 
     visuals.error_fg_color = palette.danger;
     visuals.selection.bg_fill = palette.accent_tint;
     visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
-    visuals.window_corner_radius = CornerRadius::same(6);
-    visuals.menu_corner_radius = CornerRadius::same(6);
-    visuals.window_stroke = Stroke::new(1.0_f32, palette.line);
+    visuals.window_corner_radius = CornerRadius::same(8);
+    visuals.menu_corner_radius = CornerRadius::same(8);
+    visuals.window_stroke = Stroke::NONE;
     visuals.window_shadow = shadow(palette);
     visuals.popup_shadow = shadow(palette);
     if palette.glass {
         // A deeper tint keeps text legible when a menu overlaps other controls.
         visuals.window_fill = Palette::new(dark).panel.gamma_multiply(0.86);
+    }
+    if dark {
+        // Tooltips and popup menus share the preview capsule's dark
+        // glass fill, borderless like the capsule and the cards.
+        visuals.window_fill = Color32::from_rgba_unmultiplied(18, 20, 26, 175);
     }
 
     for widget in [
@@ -424,7 +429,7 @@ pub fn opaque_window_fill(style: &egui::Style) -> Color32 {
 }
 
 pub fn dialog(style: &egui::Style) -> Frame {
-    Frame::window(style).inner_margin(5).corner_radius(6)
+    Frame::window(style).inner_margin(5).corner_radius(8)
 }
 
 /// Settings glass: the dialog is a translucent sheet over the blurred gallery,
@@ -628,169 +633,36 @@ pub fn background(ui: &Ui) {
 pub struct BackgroundPreset {
     pub id: &'static str,
     pub name: &'static str,
-    jpeg: &'static [u8],
 }
 
+/// The built-in background themes: the custom-media pseudo-preset
+/// plus the five dark themes that ship on disk (see
+/// `background_loops`). The empty settings id is the flat `Default`
+/// look — no entry needed.
 pub const BACKGROUND_PRESETS: &[BackgroundPreset] = &[
     BackgroundPreset {
         id: "custom-media",
         name: "Custom media",
-        jpeg: &[],
     },
     BackgroundPreset {
         id: "orchid-dusk",
         name: "Orchid Dusk",
-        jpeg: include_bytes!("../assets/backgrounds/orchid-dusk.jpg"),
     },
     BackgroundPreset {
         id: "ember-dusk",
         name: "Ember Dusk",
-        jpeg: include_bytes!("../assets/backgrounds/ember-dusk.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-mesh-gradient-beach",
-        name: "Mesh Gradient Beach",
-        jpeg: include_bytes!("../assets/backgrounds/paper-mesh-gradient-beach.jpg"),
     },
     BackgroundPreset {
         id: "aurora-blobs",
         name: "Aurora Blobs",
-        jpeg: include_bytes!("../assets/backgrounds/aurora-blobs.jpg"),
-    },
-    BackgroundPreset {
-        id: "1960s-rust",
-        name: "1960s Rust",
-        jpeg: include_bytes!("../assets/backgrounds/1960s-rust.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-static-mesh-gradient-1960s",
-        name: "Static Mesh Gradient 1960s",
-        jpeg: include_bytes!("../assets/backgrounds/paper-static-mesh-gradient-1960s.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-smoke-ring-cloud",
-        name: "Smoke Ring Cloud",
-        jpeg: include_bytes!("../assets/backgrounds/paper-smoke-ring-cloud.jpg"),
     },
     BackgroundPreset {
         id: "light-leak",
         name: "Light Leak",
-        jpeg: include_bytes!("../assets/backgrounds/light-leak.jpg"),
     },
     BackgroundPreset {
         id: "halo-veil",
         name: "Halo Veil",
-        jpeg: include_bytes!("../assets/backgrounds/halo-veil.jpg"),
-    },
-    BackgroundPreset {
-        id: "plasma-pink",
-        name: "Plasma Pink",
-        jpeg: include_bytes!("../assets/backgrounds/plasma-pink.jpg"),
-    },
-    BackgroundPreset {
-        id: "cloud-sky",
-        name: "Cloud Sky",
-        jpeg: include_bytes!("../assets/backgrounds/cloud-sky.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-neuro-noise-ghost",
-        name: "Neuro Noise Ghost",
-        jpeg: include_bytes!("../assets/backgrounds/paper-neuro-noise-ghost.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-warp-live-ink",
-        name: "Warp Live Ink",
-        jpeg: include_bytes!("../assets/backgrounds/paper-warp-live-ink.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-warp-cauldron-pot",
-        name: "Warp Cauldron Pot",
-        jpeg: include_bytes!("../assets/backgrounds/paper-warp-cauldron-pot.jpg"),
-    },
-    BackgroundPreset {
-        id: "ribbed-sunset",
-        name: "Ribbed Sunset",
-        jpeg: include_bytes!("../assets/backgrounds/ribbed-sunset.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-fluted-glass-default",
-        name: "Fluted Glass",
-        jpeg: include_bytes!("../assets/backgrounds/paper-fluted-glass-default.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-water-slow-mo",
-        name: "Water Slow Mo",
-        jpeg: include_bytes!("../assets/backgrounds/paper-water-slow-mo.jpg"),
-    },
-    BackgroundPreset {
-        id: "halftone-sunset",
-        name: "Halftone Sunset",
-        jpeg: include_bytes!("../assets/backgrounds/halftone-sunset.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-halftone-cmyk-vintage",
-        name: "Halftone CMYK Vintage",
-        jpeg: include_bytes!("../assets/backgrounds/paper-halftone-cmyk-vintage.jpg"),
-    },
-    BackgroundPreset {
-        id: "crimson-dither",
-        name: "Crimson Dither",
-        jpeg: include_bytes!("../assets/backgrounds/crimson-dither.jpg"),
-    },
-    BackgroundPreset {
-        id: "gold-drift-dither",
-        name: "Gold Drift Dither",
-        jpeg: include_bytes!("../assets/backgrounds/gold-drift-dither.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-dithering-swirl",
-        name: "Dithering Swirl",
-        jpeg: include_bytes!("../assets/backgrounds/paper-dithering-swirl.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-image-dithering-default",
-        name: "Image Dithering",
-        jpeg: include_bytes!("../assets/backgrounds/paper-image-dithering-default.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-swirl-default",
-        name: "Swirl",
-        jpeg: include_bytes!("../assets/backgrounds/paper-swirl-default.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-spiral-jungle",
-        name: "Spiral Jungle",
-        jpeg: include_bytes!("../assets/backgrounds/paper-spiral-jungle.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-gem-smoke-infrared",
-        name: "Gem Smoke Infrared",
-        jpeg: include_bytes!("../assets/backgrounds/paper-gem-smoke-infrared.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-warp-passion",
-        name: "Warp Passion",
-        jpeg: include_bytes!("../assets/backgrounds/paper-warp-passion.jpg"),
-    },
-    BackgroundPreset {
-        id: "ripple-cursor",
-        name: "Ripple Cursor",
-        jpeg: include_bytes!("../assets/backgrounds/ripple-cursor.jpg"),
-    },
-    BackgroundPreset {
-        id: "dot-swell",
-        name: "Dot Swell",
-        jpeg: include_bytes!("../assets/backgrounds/dot-swell.jpg"),
-    },
-    BackgroundPreset {
-        id: "paper-grain-gradient-truchet",
-        name: "Grain Gradient Truchet",
-        jpeg: include_bytes!("../assets/backgrounds/paper-grain-gradient-truchet.jpg"),
-    },
-    BackgroundPreset {
-        id: "grain-gradient-ember",
-        name: "Grain Gradient Ember",
-        jpeg: include_bytes!("../assets/backgrounds/grain-gradient-ember.jpg"),
     },
 ];
 
@@ -801,91 +673,53 @@ pub fn background_preset(id: &str) -> Option<&'static BackgroundPreset> {
 #[derive(Clone, Copy)]
 enum ImageEffect {
     Plain,
-    Water,
-    FlutedGlass,
 }
 
 impl BackgroundPreset {
-    /// Tiny 16:9 preview of the theme, drawn in front of its name in the picker.
+    /// Full-size preset poster JPEG read from disk
+    /// (`assets/backgrounds/<id>.jpg` beside the exe — see
+    /// `background_loops::backgrounds_dir`). `None` when the asset
+    /// folder is not shipped next to the exe: callers fall back to a
+    /// flat canvas. The custom-media pseudo-preset has no poster.
+    pub fn jpeg_bytes(&self) -> Option<Vec<u8>> {
+        if self.id == "custom-media" {
+            return None;
+        }
+        std::fs::read(crate::background_loops::backgrounds_dir().join(format!("{}.jpg", self.id)))
+            .ok()
+    }
+
+    /// Tiny 16:9 preview of the theme, drawn in front of its name in
+    /// the picker (`thumbs/<id>.jpg` on disk, like `jpeg_bytes`).
+    ///
+    /// Upstream hands the bytes out as an owned `Vec<u8>`; the
+    /// `&'static [u8]` here keeps the existing `preset_thumb` caller
+    /// (`app/ui_chrome.rs`, which passes the result straight to
+    /// `image::load_from_memory_with_format`) compiling both before
+    /// and after that file adopts upstream's `&bytes`. Each thumbnail
+    /// is read from disk once and kept for the process lifetime.
     pub fn thumbnail(&self) -> Option<&'static [u8]> {
-        let bytes: &'static [u8] = match self.id {
-            "orchid-dusk" => include_bytes!("../assets/backgrounds/thumbs/orchid-dusk.jpg"),
-            "ember-dusk" => include_bytes!("../assets/backgrounds/thumbs/ember-dusk.jpg"),
-            "paper-mesh-gradient-beach" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-mesh-gradient-beach.jpg")
-            }
-            "aurora-blobs" => include_bytes!("../assets/backgrounds/thumbs/aurora-blobs.jpg"),
-            "1960s-rust" => include_bytes!("../assets/backgrounds/thumbs/1960s-rust.jpg"),
-            "paper-static-mesh-gradient-1960s" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-static-mesh-gradient-1960s.jpg")
-            }
-            "paper-smoke-ring-cloud" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-smoke-ring-cloud.jpg")
-            }
-            "light-leak" => include_bytes!("../assets/backgrounds/thumbs/light-leak.jpg"),
-            "halo-veil" => include_bytes!("../assets/backgrounds/thumbs/halo-veil.jpg"),
-            "plasma-pink" => include_bytes!("../assets/backgrounds/thumbs/plasma-pink.jpg"),
-            "cloud-sky" => include_bytes!("../assets/backgrounds/thumbs/cloud-sky.jpg"),
-            "paper-neuro-noise-ghost" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-neuro-noise-ghost.jpg")
-            }
-            "paper-warp-live-ink" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-warp-live-ink.jpg")
-            }
-            "paper-warp-cauldron-pot" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-warp-cauldron-pot.jpg")
-            }
-            "ribbed-sunset" => include_bytes!("../assets/backgrounds/thumbs/ribbed-sunset.jpg"),
-            "paper-fluted-glass-default" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-fluted-glass-default.jpg")
-            }
-            "paper-water-slow-mo" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-water-slow-mo.jpg")
-            }
-            "halftone-sunset" => include_bytes!("../assets/backgrounds/thumbs/halftone-sunset.jpg"),
-            "paper-halftone-cmyk-vintage" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-halftone-cmyk-vintage.jpg")
-            }
-            "crimson-dither" => include_bytes!("../assets/backgrounds/thumbs/crimson-dither.jpg"),
-            "gold-drift-dither" => {
-                include_bytes!("../assets/backgrounds/thumbs/gold-drift-dither.jpg")
-            }
-            "paper-dithering-swirl" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-dithering-swirl.jpg")
-            }
-            "paper-image-dithering-default" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-image-dithering-default.jpg")
-            }
-            "paper-swirl-default" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-swirl-default.jpg")
-            }
-            "paper-spiral-jungle" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-spiral-jungle.jpg")
-            }
-            "paper-gem-smoke-infrared" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-gem-smoke-infrared.jpg")
-            }
-            "paper-warp-passion" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-warp-passion.jpg")
-            }
-            "ripple-cursor" => include_bytes!("../assets/backgrounds/thumbs/ripple-cursor.jpg"),
-            "dot-swell" => include_bytes!("../assets/backgrounds/thumbs/dot-swell.jpg"),
-            "paper-grain-gradient-truchet" => {
-                include_bytes!("../assets/backgrounds/thumbs/paper-grain-gradient-truchet.jpg")
-            }
-            "grain-gradient-ember" => {
-                include_bytes!("../assets/backgrounds/thumbs/grain-gradient-ember.jpg")
-            }
-            _ => return None,
-        };
+        if self.id == "custom-media" {
+            return None;
+        }
+        let path = crate::background_loops::backgrounds_dir()
+            .join("thumbs")
+            .join(format!("{}.jpg", self.id));
+        static CACHE: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<&'static str, &'static [u8]>>,
+        > = std::sync::OnceLock::new();
+        let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
+        if let Some(bytes) = cache.get(self.id).copied() {
+            return Some(bytes);
+        }
+        let bytes: &'static [u8] = Box::leak(std::fs::read(path).ok()?.into_boxed_slice());
+        cache.insert(self.id, bytes);
         Some(bytes)
     }
 
     fn image_effect(&self) -> Option<ImageEffect> {
         match self.id {
             "custom-media" => Some(ImageEffect::Plain),
-            "paper-water-slow-mo" => Some(ImageEffect::Water),
-            "paper-fluted-glass-default" => Some(ImageEffect::FlutedGlass),
             _ => None,
         }
     }
@@ -1065,31 +899,17 @@ impl ImageEffect {
     fn sample(self, x: f32, y: f32) -> (f32, f32, f32) {
         match self {
             ImageEffect::Plain => (x, y, 1.0),
-            ImageEffect::Water => {
-                let wave = (27.0 * y + (11.0 * x - 5.0 * y).sin() * 1.8).sin();
-                let crossing = (17.0 * x - 23.0 * y + (9.0 * y).sin()).sin();
-                (
-                    x + 0.014 * wave + 0.008 * crossing,
-                    y + 0.012 * crossing,
-                    1.0 + 0.09 * (wave * crossing).max(0.0),
-                )
-            }
-            ImageEffect::FlutedGlass => {
-                let rib = std::f32::consts::TAU * 26.0 * x;
-                (x + 0.012 * rib.sin(), y, 0.94 + 0.11 * rib.cos())
-            }
         }
     }
 }
 
 #[derive(Default)]
 pub struct Background {
-    swirl: Option<std::sync::Arc<crate::swirl::Swirl>>,
     texture: Option<(&'static str, egui::TextureHandle)>,
     recent_previews: Option<(&'static str, Vec<RecentBackground>)>,
     motion: Option<crate::background_motion::MotionBackground>,
     motion_file: Option<(PathBuf, ImageEffect)>,
-    built_in_loop: Option<tempfile::NamedTempFile>,
+    built_in_loop: bool,
     next_motion_texture: Option<egui::TextureHandle>,
     motion_started: bool,
     custom_job: Option<(
@@ -1106,11 +926,8 @@ pub struct RecentBackground {
 }
 
 impl Background {
-    pub fn new(gl: Option<std::sync::Arc<eframe::glow::Context>>) -> Self {
-        Self {
-            swirl: gl.and_then(crate::swirl::Swirl::new),
-            ..Self::default()
-        }
+    pub fn new(_gl: Option<std::sync::Arc<eframe::glow::Context>>) -> Self {
+        Self::default()
     }
 
     pub fn recent_previews(
@@ -1239,7 +1056,7 @@ impl Background {
         self.texture = None;
         self.stop_motion();
         self.motion_file = None;
-        self.built_in_loop = None;
+        self.built_in_loop = false;
         self.recent_previews = None;
     }
 
@@ -1258,13 +1075,13 @@ impl Background {
             self.texture = None;
             self.stop_motion();
             self.motion_file = None;
-            self.built_in_loop = None;
+            self.built_in_loop = false;
             return;
         }
         if let Some(preset) = preset {
             if self.texture.as_ref().is_none_or(|(id, _)| *id != preset.id) {
                 self.stop_motion();
-                self.built_in_loop = None;
+                self.built_in_loop = false;
                 let active = preset.active_recent();
                 self.motion_file = active.as_ref().and_then(|entry| {
                     let motion = entry.with_extension("motion");
@@ -1284,20 +1101,16 @@ impl Background {
                         .ok()
                     })
                     .flatten();
-                if custom.is_none()
-                    && self.motion_file.is_none()
-                    && preset.id != "paper-swirl-default"
-                {
-                    if let Some(bytes) = crate::background_loops::preset_loop(preset.id) {
-                        if let Ok(file) = crate::background_motion::open_built_in(bytes) {
-                            self.motion_file =
-                                Some((file.path().to_path_buf(), ImageEffect::Plain));
-                            self.built_in_loop = Some(file);
-                        }
+                if custom.is_none() && self.motion_file.is_none() {
+                    if let Some(path) = crate::background_loops::preset_loop_path(preset.id) {
+                        self.motion_file = Some((path, ImageEffect::Plain));
+                        self.built_in_loop = true;
                     }
                 }
                 let pixels = match custom.or_else(|| {
-                    image::load_from_memory_with_format(preset.jpeg, image::ImageFormat::Jpeg).ok()
+                    preset.jpeg_bytes().and_then(|bytes| {
+                        image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()
+                    })
                 }) {
                     Some(image) => {
                         let image = image.into_rgba8();
@@ -1316,7 +1129,7 @@ impl Background {
         } else {
             self.stop_motion();
             self.motion_file = None;
-            self.built_in_loop = None;
+            self.built_in_loop = false;
         }
         let mut mix = 0.0;
         // Nothing is watching while the window is minimized or in the background,
@@ -1327,7 +1140,7 @@ impl Background {
         if inactive {
             self.stop_motion();
         } else if let Some((path, _)) = &self.motion_file {
-            let interpolate = self.built_in_loop.is_some();
+            let interpolate = self.built_in_loop;
             let motion = self.motion.get_or_insert_with(|| {
                 if interpolate {
                     crate::background_motion::MotionBackground::start_built_in(ctx, path)
@@ -1367,38 +1180,19 @@ impl Background {
             let canvas = Palette::new(dark).canvas;
             painter.rect_filled(area, 0, canvas);
             let tint = Color32::from_white_alpha((255.0 * opacity).round() as u8);
-            if selected == "paper-swirl-default" {
-                let angle =
-                    ctx.input(|input| (input.time * 0.18).rem_euclid(std::f64::consts::TAU)) as f32;
-                if let Some(swirl) = &self.swirl {
-                    swirl.paint(&painter, area, angle * 3.0, opacity);
-                } else {
-                    paint_swirl(&painter, area, texture.id(), angle, opacity);
-                }
-                if !inactive {
-                    // The animated swirl is decorative: 30 FPS is smooth enough and
-                    // avoids keeping the whole UI at display rate while it is up.
-                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 / 30.0));
-                }
-            } else if let Some((_, effect @ (ImageEffect::Water | ImageEffect::FlutedGlass))) =
-                &self.motion_file
-            {
-                paint_motion_effect(&painter, area, texture.id(), *effect, opacity);
-            } else {
+            painter.image(
+                texture.id(),
+                area,
+                Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                tint,
+            );
+            if let Some(next) = &self.next_motion_texture {
                 painter.image(
-                    texture.id(),
+                    next.id(),
                     area,
                     Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
-                    tint,
+                    Color32::from_white_alpha((255.0 * opacity * mix).round() as u8),
                 );
-                if let Some(next) = &self.next_motion_texture {
-                    painter.image(
-                        next.id(),
-                        area,
-                        Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
-                        Color32::from_white_alpha((255.0 * opacity * mix).round() as u8),
-                    );
-                }
             }
             let veil = if dark { 0.52 } else { 0.62 };
             painter.rect_filled(
@@ -1413,66 +1207,6 @@ impl Background {
             );
         }
     }
-}
-
-fn swirl_uv(x: f32, y: f32, angle: f32) -> egui::Pos2 {
-    // Fit the rotating rectangle inside the source image so its edges
-    // never reach the texture sampler's clamped border.
-    let dx = (x - 0.5) * 0.70;
-    let dy = (y - 0.5) * 0.70;
-    let (sin, cos) = angle.sin_cos();
-    pos2(0.5 + dx * cos - dy * sin, 0.5 + dx * sin + dy * cos)
-}
-
-fn paint_swirl(painter: &egui::Painter, area: Rect, id: egui::TextureId, angle: f32, opacity: f32) {
-    let mut mesh = egui::Mesh::with_texture(id);
-    for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos: area.min + area.size() * vec2(x, y),
-            uv: swirl_uv(x, y, angle),
-            color: Color32::from_white_alpha((255.0 * opacity).round() as u8),
-        });
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-fn paint_motion_effect(
-    painter: &egui::Painter,
-    area: Rect,
-    id: egui::TextureId,
-    effect: ImageEffect,
-    opacity: f32,
-) {
-    const COLUMNS: u32 = 104;
-    const ROWS: u32 = 28;
-    let mut mesh = egui::Mesh::with_texture(id);
-    for row in 0..=ROWS {
-        for column in 0..=COLUMNS {
-            let x = column as f32 / COLUMNS as f32;
-            let y = row as f32 / ROWS as f32;
-            let (u, v, gain) = effect.sample(x, y);
-            let color = (255.0 * opacity * (gain * 0.94).min(1.0)).round() as u8;
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: area.min + area.size() * vec2(x, y),
-                uv: pos2(u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)),
-                color: Color32::from_rgba_premultiplied(
-                    color,
-                    color,
-                    color,
-                    (255.0 * opacity).round() as u8,
-                ),
-            });
-            if row > 0 && column > 0 {
-                let right = row * (COLUMNS + 1) + column;
-                let above = right - COLUMNS - 1;
-                mesh.add_triangle(above - 1, above, right);
-                mesh.add_triangle(above - 1, right, right - 1);
-            }
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
 }
 
 pub fn rounded_image(
@@ -1508,23 +1242,47 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn custom_background_effects_render_the_photo_differently() {
+    fn custom_background_renders_the_photo_cover_cropped() {
         let source = image::RgbImage::from_pixel(10, 10, image::Rgb([120, 70, 30]));
-        let water = render_custom_image(&source, ImageEffect::Water);
-        let glass = render_custom_image(&source, ImageEffect::FlutedGlass);
-        assert_eq!(water.dimensions(), (1920, 1080));
-        assert_eq!(glass.dimensions(), water.dimensions());
-        assert_ne!(glass.get_pixel(0, 0), glass.get_pixel(35, 0));
-        assert_ne!(water.get_pixel(0, 0), glass.get_pixel(0, 0));
+        let rendered = render_custom_image(&source, ImageEffect::Plain);
+        assert_eq!(rendered.dimensions(), (1920, 1080));
+        // A uniform photo stays uniform under the Plain effect.
+        assert_eq!(rendered.get_pixel(0, 0), &image::Rgb([120, 70, 30]));
+        assert_eq!(rendered.get_pixel(1919, 1079), &image::Rgb([120, 70, 30]));
+    }
+
+    #[test]
+    fn background_presets_are_custom_media_plus_the_five_dark_themes() {
+        let ids: Vec<&str> = BACKGROUND_PRESETS.iter().map(|preset| preset.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "custom-media",
+                "orchid-dusk",
+                "ember-dusk",
+                "aurora-blobs",
+                "light-leak",
+                "halo-veil",
+            ]
+        );
+        // Removed theme ids (including ones an older settings.ini may
+        // still name) resolve to nothing — the caller falls back to
+        // the flat Default look.
+        assert!(background_preset("crimson-dither").is_none());
+        assert!(background_preset("paper-swirl-default").is_none());
+        assert!(background_preset("").is_none());
     }
 
     #[test]
     fn every_background_preset_decodes() {
         for preset in BACKGROUND_PRESETS
             .iter()
-            .filter(|preset| !preset.jpeg.is_empty())
+            .filter(|preset| preset.id != "custom-media")
         {
-            let image = image::load_from_memory_with_format(preset.jpeg, image::ImageFormat::Jpeg)
+            let bytes = preset
+                .jpeg_bytes()
+                .unwrap_or_else(|| panic!("{}: poster missing on disk", preset.id));
+            let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
                 .unwrap_or_else(|error| panic!("{}: {error}", preset.id));
             assert_eq!(
                 (image.width(), image.height()),

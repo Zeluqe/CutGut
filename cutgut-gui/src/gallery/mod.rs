@@ -26,6 +26,7 @@ use crate::keybinds::{Action, Keybinds};
 use crate::library::Library;
 use crate::player::{self, PlaybackRate, Player, PreviewSize, TrackMix};
 use crate::scrub::ScrubCache;
+use crate::settings::ClipStorageLimitAction;
 use crate::still_preview::StillPreview;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, BtnKind, Volume};
@@ -47,7 +48,7 @@ use scan::{
 };
 #[allow(unused_imports)] // category_color is exercised via this path by tests
 pub use usage::{category_color, CategoryUsage};
-use usage::{format_bytes, usage_menu};
+use usage::{clip_effective_size, format_bytes, storage_limit_bytes, usage_menu};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum Filter {
@@ -201,7 +202,15 @@ impl SortBy {
     }
 }
 
-fn sort_clips<K: Ord>(clips: &mut [Clip], descending: bool, key: impl Fn(&Clip) -> Option<K>) {
+/// Orders any slice of clips (or clip references) by one criterion. Clips
+/// without a value for the criterion always sink to the bottom, and the path
+/// breaks ties so the order never flickers between equal entries.
+fn sort_clips<T, K: Ord>(
+    clips: &mut [T],
+    descending: bool,
+    path: impl Fn(&T) -> &Path,
+    key: impl Fn(&T) -> Option<K>,
+) {
     clips.sort_by_cached_key(|clip| {
         let value = key(clip);
         let missing = value.is_none();
@@ -210,8 +219,78 @@ fn sort_clips<K: Ord>(clips: &mut [Clip], descending: bool, key: impl Fn(&Clip) 
         } else {
             (value, None)
         };
-        (missing, order, clip.path.clone())
+        (missing, order, path(clip).to_path_buf())
     });
+}
+
+/// Applies a criterion and direction to a slice of clips or clip references,
+/// so the per-group sort and the gallery-wide section order cannot drift.
+fn sort_items<T>(
+    sort_by: SortBy,
+    descending: bool,
+    durations: &HashMap<String, f64>,
+    items: &mut [T],
+    clip: impl Fn(&T) -> &Clip,
+) {
+    match sort_by {
+        SortBy::Date => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| recording_timestamp(clip(item)),
+        ),
+        SortBy::Name => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| Some(clip(item).name().to_lowercase()),
+        ),
+        SortBy::FileType => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| {
+                let clip = clip(item);
+                Some((
+                    clip.path
+                        .extension()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_ascii_lowercase(),
+                    clip.name().to_lowercase(),
+                ))
+            },
+        ),
+        SortBy::Size => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| Some(clip(item).size),
+        ),
+        SortBy::Duration => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| {
+                durations
+                    .get(clip(item).path.to_string_lossy().as_ref())
+                    .map(|seconds| (seconds * 1_000_000.0) as u64)
+            },
+        ),
+    }
+}
+
+/// Recording time as a comparable timestamp: the stamp in the file name when
+/// there is one, the file's modification time otherwise.
+fn recording_timestamp(clip: &Clip) -> Option<i64> {
+    recording_datetime(clip)
+        .map(|date| date.and_utc().timestamp())
+        .or_else(|| {
+            chrono::Local
+                .timestamp_opt(clip.mtime as i64, 0)
+                .single()
+                .map(|date| date.naive_local().and_utc().timestamp())
+        })
 }
 struct ThumbMsg {
     clip: Clip,
@@ -415,6 +494,10 @@ pub struct Gallery {
     /// Result of a quick audio merge running on its own thread.
     audio_merge_rx: Option<Receiver<Result<PathBuf, String>>>,
     audio_merging: bool,
+    /// Result of a Discord-fit (10 MB) export running on its own thread;
+    /// the finished file is copied to the clipboard when it lands.
+    discord_rx: Option<Receiver<Result<PathBuf, String>>>,
+    discord_exporting: bool,
     preview_press: widgets::PreviewPress,
     /// Speed badge that slides in from the top of the picture while it is held
     /// down (or right after the speed was picked from the menu).
@@ -433,6 +516,14 @@ pub struct Gallery {
     /// Starts at the plain transport's reserve and converges within
     /// a frame.
     preview_reserve_below: f32,
+    /// Measured header-row height of the preview (title + buttons),
+    /// fed back into the next frame's media fit so the header can stick
+    /// directly above the picture.
+    preview_header_h: f32,
+    /// Bottom edge of the app's top bar in screen coordinates, recorded
+    /// by `top_bar` every frame so the preview area can start exactly
+    /// below it instead of covering it.
+    top_bar_bottom: f32,
     /// Media position (seconds) of the frame that is/should be on screen.
     position: f64,
     duration: f64,
@@ -490,6 +581,38 @@ pub struct Gallery {
     volume: Volume,
     /// Volume just changed by the user; the app persists it in the settings file.
     volume_change: Option<f32>,
+    /// Clips-folder storage limit pushed from settings (`0` = off); see
+    /// `usage.rs`. Kept in sync by the app every frame, so edits in the
+    /// settings window apply without a restart.
+    storage_limit_gb: u32,
+    storage_limit_action: ClipStorageLimitAction,
+    /// The on/off switch behind the limit; while off the alert and
+    /// the automatic cleanup stay completely inert, whatever the
+    /// remembered budget is.
+    storage_limit_enabled: bool,
+    storage_clips_dir: String,
+    /// Last on-disk snapshot of the clips folder (video files only, with
+    /// real sizes/mtimes from `media::scan_gallery`), taken independently
+    /// of the gallery scan so the limit also works while the window is in
+    /// the tray and the gallery view was never opened.
+    storage_snapshot: Vec<Clip>,
+    /// Bytes the snapshot occupies, sidecars (`.cutgut.json`) included.
+    storage_snapshot_used: u64,
+    storage_snapshot_at: Option<Instant>,
+    storage_snapshot_dirty: bool,
+    /// The red alert should be on screen (over the limit and not
+    /// silenced). It is only painted while the window is open and not
+    /// minimized; otherwise the tray notification carries the news.
+    storage_alert_pending: bool,
+    /// Set once per crossing into the over-limit state; the app drains it
+    /// to send a single tray balloon instead of one per frame.
+    storage_notify_pending: bool,
+    /// Snapshot usage at the moment the user pressed "Ignore"; the alert
+    /// stays hidden until usage grows another 5 GB past it (or the app
+    /// restarts, which clears this in-memory silence).
+    storage_silenced_at: Option<u64>,
+    /// Clips ticked in the alert's quick-pick lists.
+    storage_selected: HashSet<PathBuf>,
 }
 
 /// The recorder's system safety track carries this exact title. It is
@@ -745,13 +868,17 @@ impl Gallery {
             tracks_popover_rect: None,
             audio_merge_rx: None,
             audio_merging: false,
+            discord_rx: None,
+            discord_exporting: false,
             preview_press: widgets::PreviewPress::default(),
             rate_osd: None,
             rate_osd_held: false,
             zoom: None,
             card_rects: HashMap::new(),
             picture_rect: None,
-            preview_reserve_below: 104.0,
+            preview_reserve_below: 78.0,
+            preview_header_h: 48.0,
+            top_bar_bottom: 0.0,
             position: 0.0,
             duration: 0.0,
             seeking: false,
@@ -778,6 +905,18 @@ impl Gallery {
             fullscreen_bar_shown: None,
             volume: Volume::default(),
             volume_change: None,
+            storage_limit_gb: 0,
+            storage_limit_action: ClipStorageLimitAction::default(),
+            storage_limit_enabled: true,
+            storage_clips_dir: String::new(),
+            storage_snapshot: Vec::new(),
+            storage_snapshot_used: 0,
+            storage_snapshot_at: None,
+            storage_snapshot_dirty: true,
+            storage_alert_pending: false,
+            storage_notify_pending: false,
+            storage_silenced_at: None,
+            storage_selected: HashSet::new(),
         }
     }
 
@@ -1039,6 +1178,9 @@ impl Gallery {
             || self.rename.is_some()
             || self.delete.is_some()
             || self.assign.is_some()
+            // The storage alert is a modal too: grid scrolling/keyboard
+            // navigation stays out of the way while it is up.
+            || self.storage_alert_pending
     }
 
     pub fn stop_all(&mut self) {
@@ -1153,6 +1295,27 @@ impl Gallery {
         self.close_modal();
     }
 
+    /// Smoothly puts the preview away (fly-back into its card) from
+    /// outside the gallery — e.g. clicking the Gallery tab while a
+    /// preview is open. No-op when nothing is open or the fly-back is
+    /// already playing.
+    /// Records the top bar's bottom edge for this frame (see the
+    /// `top_bar_bottom` field); called from `top_bar` before the
+    /// gallery — and with it any open preview — is drawn.
+    pub(crate) fn set_top_bar_bottom(&mut self, bottom: f32) {
+        self.top_bar_bottom = bottom;
+    }
+
+    pub(crate) fn begin_close_preview(&mut self) {
+        let closing = self
+            .zoom
+            .as_ref()
+            .is_some_and(|zoom| zoom.closing.is_some());
+        if self.selected.is_some() && !closing {
+            self.begin_close();
+        }
+    }
+
     /// Draws the morphing thumbnail above the panel while it travels.
     fn paint_zoom(&mut self, ctx: &egui::Context, fullscreen: bool) {
         if fullscreen {
@@ -1166,8 +1329,19 @@ impl Gallery {
         };
         let target = self.picture_rect.unwrap_or(zoom.to);
         let now = ctx.input(|input| input.time);
+        // While closing, re-resolve the destination every frame from the
+        // grid's live card rects: the tile may only have scrolled into
+        // view after navigation, or the window may have been resized
+        // mid-animation. The captured `zoom.to` is only the fallback
+        // until the tile is on screen.
+        let closing_target = self
+            .selected
+            .as_ref()
+            .and_then(|clip| self.card_rects.get(&clip.path))
+            .copied()
+            .unwrap_or(zoom.to);
         let (started, from, to, fading_out) = match zoom.closing {
-            Some(at) => (at, target, zoom.to, false),
+            Some(at) => (at, target, closing_target, false),
             None => (zoom.opened_at, zoom.from, target, true),
         };
         let duration = if fading_out {
@@ -1389,6 +1563,114 @@ impl Gallery {
             Err(TryRecvError::Disconnected) => {
                 self.audio_merge_rx = None;
                 self.audio_merging = false;
+            }
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    /// "Export for Discord (10 MB) & copy": a clip that already fits
+    /// the cap goes straight to the clipboard; a bigger video is
+    /// re-encoded to 10 MB on a side thread first (fast/hardware,
+    /// mixed-down audio so Discord plays it everywhere), and the
+    /// result is copied when the encode lands (`poll_discord_export`).
+    fn start_discord_export(&mut self, clip: &Clip, lang: Lang) {
+        if self.discord_exporting {
+            self.notice = Some(t(lang, "discord_exporting").to_owned());
+            return;
+        }
+        if clip.size <= DISCORD_LIMIT_BYTES || media::is_gallery_image(&clip.path) {
+            self.notice = Some(
+                if crate::drag_out::copy_file_to_clipboard(&clip.path) {
+                    t(lang, "copied_ready_paste")
+                } else {
+                    t(lang, "copy_failed")
+                }
+                .to_owned(),
+            );
+            return;
+        }
+        let source = clip.path.clone();
+        let stem = source
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "clip".to_owned());
+        let dir = source
+            .parent()
+            .map(|parent| parent.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let date = self.recording_day(&source);
+        let output = media::generate_output_filepath_dated(&dir, &stem, "mp4", &date);
+        let game = if clip.group.is_empty() || clip.group == OUTPUT_GROUP {
+            None
+        } else {
+            Some(clip.group.clone())
+        };
+        self.discord_exporting = true;
+        self.notice = Some(t(lang, "discord_exporting").to_owned());
+        let (tx, rx) = mpsc::channel();
+        self.discord_rx = Some(rx);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let input = source.to_string_lossy().into_owned();
+                let info = media::probe_video_strict(&input)?;
+                if info.duration <= 0.0 {
+                    return Err("clip duration unknown".to_string());
+                }
+                let mut progress = |_: &ffmpeg::ProgressUpdate| {};
+                let cancel = ffmpeg::CancellationToken::new();
+                ffmpeg::encode_video_with_game_mode(
+                    &input,
+                    &output.to_string_lossy(),
+                    0.0,
+                    info.duration,
+                    10.0,
+                    "auto",
+                    None,
+                    "fast",
+                    Some(true),
+                    None,
+                    game.as_deref(),
+                    None,
+                    None,
+                    cutgut::plan::AudioTrackMode::Mix,
+                    &mut progress,
+                    &cancel,
+                )
+            })();
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Lands a finished Discord-fit export: the 10 MB file goes to the
+    /// clipboard (ready to paste with Ctrl+V) and into the grid,
+    /// highlighted like any fresh export.
+    fn poll_discord_export(&mut self, lang: Lang) {
+        let Some(rx) = self.discord_rx.as_ref() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(path)) => {
+                self.discord_rx = None;
+                self.discord_exporting = false;
+                if crate::drag_out::copy_file_to_clipboard(&path) {
+                    self.notice = Some(t(lang, "copied_ready_paste").to_owned());
+                    self.highlight = Some(path);
+                    self.highlight_scroll = true;
+                    self.start_scan();
+                } else {
+                    self.notice = Some(t(lang, "copy_failed").to_owned());
+                }
+            }
+            Ok(Err(error)) => {
+                self.discord_rx = None;
+                self.discord_exporting = false;
+                self.notice = Some(format!("{}: {error}", t(lang, "discord_export_failed")));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.discord_rx = None;
+                self.discord_exporting = false;
             }
             Err(TryRecvError::Empty) => {}
         }
@@ -1876,6 +2158,20 @@ impl Gallery {
         self.flash = Some((false, Instant::now()));
     }
 
+    /// Points the grid's keyboard focus at `path` and arms the one-shot
+    /// highlight scroll (the grid locates the tile's content Y from its
+    /// section/row layout over the next frames and jumps there), so the
+    /// tile is on screen even when it sits many screens away. Used when
+    /// the preview navigates to a neighbour: the grid behind the
+    /// preview must follow, or the closing fly-back has no tile to
+    /// land on.
+    fn focus_and_scroll_to(&mut self, path: &Path) {
+        self.focused_clip = Some(path.to_owned());
+        self.highlight = Some(path.to_owned());
+        self.highlight_y = None;
+        self.highlight_scroll = true;
+    }
+
     fn neighbors(&self, path: &Path, lang: Lang) -> (Option<Clip>, Option<Clip>) {
         let mut clips = self
             .sections(lang)
@@ -2110,9 +2406,15 @@ enum ClipCommand {
     ShowInFolder,
     CopyPath,
     CopyFile,
+    ExportDiscordCopy,
     ToggleFavorite,
     Delete,
 }
+
+/// Discord's free upload cap (decimal MB, matching the export size
+/// limits): a clip at or under it is copied as-is, a bigger one is
+/// re-encoded to fit before it reaches the clipboard.
+const DISCORD_LIMIT_BYTES: u64 = 10_000_000;
 
 fn file_name(path: &Path) -> String {
     path.file_name()
@@ -2294,6 +2596,12 @@ fn clip_menu_body(
             never,
         ),
         (
+            ClipCommand::ExportDiscordCopy,
+            Icon::Upload,
+            t(lang, "export_discord_copy"),
+            Some(palette.accent),
+        ),
+        (
             ClipCommand::ToggleFavorite,
             // A filled heart means "click to remove", an empty one "click to add".
             if favorite {
@@ -2364,6 +2672,9 @@ impl Gallery {
                     self.notice = Some(t(lang, "copy_failed").to_owned());
                 }
             }
+            ClipCommand::ExportDiscordCopy => {
+                self.start_discord_export(clip, lang);
+            }
             ClipCommand::ToggleFavorite => self.toggle_favorite(&clip.path, lang),
             ClipCommand::Delete => {
                 self.stop_playback();
@@ -2433,9 +2744,24 @@ fn recording_date(clip: &Clip) -> Option<String> {
     recording_datetime(clip).map(|date| date.format("%Y-%m-%d %H:%M").to_string())
 }
 
+/// CutGut's own recorder names: `<label>_<YYYYMMDD-HHMMSS>_<n>s`.
+fn cutgut_stamp(stem: &str) -> Option<chrono::NaiveDateTime> {
+    let (head, seconds) = stem.rsplit_once('_')?;
+    let (_, stamp) = head.rsplit_once('_')?;
+    let digits = seconds.strip_suffix('s')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S").ok()
+}
+
 fn recording_datetime(clip: &Clip) -> Option<chrono::NaiveDateTime> {
     let stem = clip.path.file_stem()?.to_str()?;
-    let (name, date) = dated_name(original_export_name(stem))?;
+    let stem = original_export_name(stem);
+    if let Some(date) = cutgut_stamp(stem) {
+        return Some(date);
+    }
+    let (name, date) = dated_name(stem)?;
     let folder = clip.path.parent()?.file_name()?.to_str()?;
     if game_icons::game_name(name).eq_ignore_ascii_case(&clip.group)
         || name.eq_ignore_ascii_case(folder)

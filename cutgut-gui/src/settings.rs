@@ -14,6 +14,52 @@ pub enum OriginalCleanup {
     Automatic,
 }
 
+/// What happens when the clips folder grows past
+/// `RecorderSettings::clip_storage_limit_gb`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ClipStorageLimitAction {
+    /// Permanently delete the oldest clips that are not favorited
+    /// (together with their `.cutgut.json` sidecar) until the folder is
+    /// back under the limit. Never asks, so it is an explicit opt-in.
+    AutoDeleteOldest,
+    /// Show the red storage alert (largest/oldest quick-pick lists) and
+    /// notify from the tray while the window is hidden or another app
+    /// (a game) has focus. The default: existing libraries must never
+    /// lose clips just because a new limit appeared.
+    #[default]
+    WarnOverlay,
+}
+
+impl ClipStorageLimitAction {
+    pub const OPTIONS: [(Self, &'static str); 2] = [
+        (Self::WarnOverlay, "clip_storage_limit_action_warn"),
+        (Self::AutoDeleteOldest, "clip_storage_limit_action_auto"),
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WarnOverlay => "clip_storage_limit_action_warn",
+            Self::AutoDeleteOldest => "clip_storage_limit_action_auto",
+        }
+    }
+
+    fn code(self) -> &'static str {
+        match self {
+            Self::WarnOverlay => "warn",
+            Self::AutoDeleteOldest => "auto_delete_oldest",
+        }
+    }
+
+    fn from_code(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto_delete_oldest" | "autodeleteoldest" | "auto-delete-oldest" | "auto" => {
+                Self::AutoDeleteOldest
+            }
+            _ => Self::WarnOverlay,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExportSettings {
     pub profile: usize,
@@ -41,6 +87,14 @@ pub struct RecorderSettings {
     /// the user switches apps/displays (default on). Off: auto resolves
     /// once when the recorder starts.
     pub monitor_follow_focus: bool,
+    /// Games-only mode (default off): the capture session does not
+    /// start while the bare desktop is in the foreground; it begins
+    /// automatically once a game/app window is focused.
+    pub only_in_games: bool,
+    /// Smart Idle Pause (default on): stop the capture process after
+    /// 15 s without input/foreground/app-audio activity (or when the
+    /// session locks), keeping the RAM buffer; resume on activity.
+    pub pause_on_idle: bool,
     /// 0 = per-app tracks + system safety track, 1 = system only,
     /// 2 = per-app tracks only.
     pub audio_mode: u8,
@@ -74,6 +128,16 @@ pub struct RecorderSettings {
     /// Save each clip into a subfolder named after the game/app it was
     /// recorded in (`<clips_dir>\<Game>\…`), like NVIDIA's replay buffer.
     pub organize_by_app: bool,
+    /// Storage budget for `clips_dir` in gigabytes. Kept separate
+    /// from `clip_storage_limit_enabled` so switching the limit off
+    /// remembers the budget for when it is switched back on; a legacy
+    /// `0` here (files predating the switch) reads as switched off.
+    pub clip_storage_limit_gb: u32,
+    /// Whether the storage limit is enforced at all (no alert, no
+    /// automatic cleanup while off).
+    pub clip_storage_limit_enabled: bool,
+    /// Reaction once the clips folder passes the budget above.
+    pub clip_storage_limit_action: ClipStorageLimitAction,
 }
 
 pub fn default_clips_dir() -> String {
@@ -95,6 +159,8 @@ impl Default for RecorderSettings {
             fps: 60,
             monitor: -1,
             monitor_follow_focus: true,
+            only_in_games: false,
+            pause_on_idle: true,
             audio_mode: 0,
             audio_auto_detect: true,
             audio_threshold_db: -45.0,
@@ -110,11 +176,20 @@ impl Default for RecorderSettings {
             hotkey: "ctrl+alt+f9".to_string(),
             clips_dir: default_clips_dir(),
             organize_by_app: true,
+            clip_storage_limit_gb: 50,
+            clip_storage_limit_enabled: true,
+            clip_storage_limit_action: ClipStorageLimitAction::default(),
         }
     }
 }
 
 impl RecorderSettings {
+    /// The limit bites only when switched on and a budget is set
+    /// (legacy files with `0` GB read as switched off).
+    pub fn clip_storage_limit_active(&self) -> bool {
+        self.clip_storage_limit_enabled && self.clip_storage_limit_gb > 0
+    }
+
     pub fn encoder_name(&self) -> &'static str {
         match self.encoder {
             1 => "nvenc",
@@ -184,6 +259,12 @@ impl RecorderSettings {
             "recorder_monitor_follow" => {
                 self.monitor_follow_focus = parse_bool(value, true);
             }
+            "recorder_only_in_games" => {
+                self.only_in_games = parse_bool(value, false);
+            }
+            "recorder_pause_on_idle" => {
+                self.pause_on_idle = parse_bool(value, true);
+            }
             "recorder_audio_mode" => {
                 self.audio_mode = match value {
                     "1" => 1,
@@ -232,13 +313,33 @@ impl RecorderSettings {
             "recorder_organize_by_app" => {
                 self.organize_by_app = parse_bool(value, true);
             }
+            "recorder_clip_storage_limit_gb" => {
+                if let Ok(gb) = value.parse::<u32>() {
+                    // Absurd values are clamped instead of breaking the
+                    // byte conversion downstream (which saturates anyway).
+                    self.clip_storage_limit_gb = gb.min(1_000_000);
+                    // Legacy files used `0` GB as "no limit" and have
+                    // no switch key: read that as switched off. Files
+                    // written by current builds carry the explicit key
+                    // below, which is parsed after this one.
+                    if gb == 0 {
+                        self.clip_storage_limit_enabled = false;
+                    }
+                }
+            }
+            "recorder_clip_storage_limit_action" => {
+                self.clip_storage_limit_action = ClipStorageLimitAction::from_code(value);
+            }
+            "recorder_clip_storage_limit_enabled" => {
+                self.clip_storage_limit_enabled = parse_bool(value, true);
+            }
             _ => {}
         }
     }
 
     fn encode(&self) -> String {
         format!(
-            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\n",
+            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\nrecorder_clip_storage_limit_gb={}\nrecorder_clip_storage_limit_action={}\nrecorder_clip_storage_limit_enabled={}\n",
             self.enabled,
             self.clip_seconds,
             self.fps,
@@ -259,6 +360,11 @@ impl RecorderSettings {
             self.hotkey,
             self.clips_dir,
             self.organize_by_app,
+            self.only_in_games,
+            self.pause_on_idle,
+            self.clip_storage_limit_gb,
+            self.clip_storage_limit_action.code(),
+            self.clip_storage_limit_enabled,
         )
     }
 }
@@ -438,11 +544,13 @@ impl Default for Settings {
 }
 
 pub fn config_dir() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .map(|h| PathBuf::from(h).join("AppData").join("Roaming"))
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".config"))
         })
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("CutGut")
@@ -649,6 +757,24 @@ mod tests {
     use crate::keybinds::{Action, Binding};
 
     #[test]
+    fn unknown_background_theme_falls_back_to_default() {
+        // A settings.ini written by an older build may name a theme
+        // that no longer ships: parsing must land on the Default
+        // (empty id) silently — no panic, no leftover id.
+        let settings = Settings::parse("background_theme=crimson-dither\n");
+        assert!(settings.background_theme.is_empty());
+        let settings = Settings::parse("background_theme=does-not-exist\n");
+        assert!(settings.background_theme.is_empty());
+        // Shipped themes (and the empty Default) survive untouched.
+        let settings = Settings::parse("background_theme=halo-veil\n");
+        assert_eq!(settings.background_theme, "halo-veil");
+        let settings = Settings::parse("background_theme=custom-media\n");
+        assert_eq!(settings.background_theme, "custom-media");
+        let settings = Settings::parse("background_theme=\n");
+        assert!(settings.background_theme.is_empty());
+    }
+
+    #[test]
     fn legacy_gallery_folders_keep_the_primary_folder_first() {
         let settings = Settings::parse("gallery_dirs=C:/b;C:/a; ;;C:/c\ngallery_dir=C:/a\n");
         assert_eq!(settings.gallery_dirs, ["C:/a", "C:/b", "C:/c"]);
@@ -719,8 +845,10 @@ mod tests {
     fn pause_on_minimize_round_trips_and_defaults_on() {
         // Files without the key (older builds) keep the default: on.
         assert!(Settings::parse("version=2\n").pause_on_minimize);
-        let mut settings = Settings::default();
-        settings.pause_on_minimize = false;
+        let settings = Settings {
+            pause_on_minimize: false,
+            ..Default::default()
+        };
         let encoded = settings.encode();
         assert!(encoded.contains("pause_on_minimize=false"));
         assert!(!Settings::parse(&encoded).pause_on_minimize);
@@ -730,8 +858,10 @@ mod tests {
     fn launch_on_startup_round_trips_and_defaults_off() {
         // Files without the key (older builds) keep the default: off.
         assert!(!Settings::parse("version=2\n").launch_on_startup);
-        let mut settings = Settings::default();
-        settings.launch_on_startup = true;
+        let settings = Settings {
+            launch_on_startup: true,
+            ..Default::default()
+        };
         let encoded = settings.encode();
         assert!(encoded.contains("launch_on_startup=true"));
         assert!(Settings::parse(&encoded).launch_on_startup);
@@ -780,37 +910,46 @@ mod tests {
 
     #[test]
     fn recorder_preferences_round_trip_and_clamp() {
-        let mut settings = Settings::default();
-        settings.recorder = RecorderSettings {
-            enabled: true,
-            clip_seconds: 90,
-            fps: 120,
-            monitor: 1,
-            monitor_follow_focus: false,
-            audio_mode: 1,
-            audio_auto_detect: false,
-            audio_threshold_db: -30.5,
-            audio_include_apps: vec!["chrome".into(), "spotify".into()],
-            audio_exclude_apps: vec!["teams".into()],
-            include_mic: false,
-            microphone_id: "{0.0.1.00000000}.{user-chosen-mic}".to_string(),
-            microphone_label: "Yeti X (USB)".to_string(),
-            include_discord: false,
-            encoder: 1,
-            format: 0,
-            bitrate_mbps: 35,
-            hotkey: "ctrl+alt+f10".to_string(),
-            clips_dir: "D:/Clips".to_string(),
-            organize_by_app: false,
+        let settings = Settings {
+            recorder: RecorderSettings {
+                enabled: true,
+                clip_seconds: 90,
+                fps: 120,
+                monitor: 1,
+                monitor_follow_focus: false,
+                only_in_games: true,
+                pause_on_idle: false,
+                audio_mode: 1,
+                audio_auto_detect: false,
+                audio_threshold_db: -30.5,
+                audio_include_apps: vec!["chrome".into(), "spotify".into()],
+                audio_exclude_apps: vec!["teams".into()],
+                include_mic: false,
+                microphone_id: "{0.0.1.00000000}.{user-chosen-mic}".to_string(),
+                microphone_label: "Yeti X (USB)".to_string(),
+                include_discord: false,
+                encoder: 1,
+                format: 0,
+                bitrate_mbps: 35,
+                hotkey: "ctrl+alt+f10".to_string(),
+                clips_dir: "D:/Clips".to_string(),
+                organize_by_app: false,
+                clip_storage_limit_gb: 25,
+                clip_storage_limit_enabled: true,
+                clip_storage_limit_action: ClipStorageLimitAction::AutoDeleteOldest,
+            },
+            ..Default::default()
         };
         let restored = Settings::parse(&settings.encode());
         assert_eq!(restored.recorder, settings.recorder);
         assert_eq!(restored.recorder.encoder_name(), "nvenc");
         // Defaults: recorder off until the user opts in; the auto-
-        // monitor follow defaults on (absent key included).
+        // monitor follow defaults on (absent key included); games-only
+        // capture stays off until it is asked for.
         let fresh = Settings::default();
         assert!(!fresh.recorder.enabled);
         assert!(fresh.recorder.monitor_follow_focus);
+        assert!(!fresh.recorder.only_in_games);
         // Audio list parsing: trim/case/`.exe` normalized, junk dropped.
         let mut lists = RecorderSettings::default();
         lists.read("recorder_audio_include", " Chrome.exe ; ;SPOTIFY;");
@@ -823,6 +962,24 @@ mod tests {
         assert!(!follow.monitor_follow_focus);
         follow.read("recorder_monitor_follow", "1");
         assert!(follow.monitor_follow_focus);
+        // Games-only defaults off (also for settings files predating
+        // the key) and round-trips when enabled.
+        assert!(!RecorderSettings::default().only_in_games);
+        let mut games = RecorderSettings::default();
+        games.read("recorder_only_in_games", "1");
+        assert!(games.only_in_games);
+        games.read("recorder_only_in_games", "0");
+        assert!(!games.only_in_games);
+        assert!(games.encode().contains("recorder_only_in_games=false"));
+        // Smart Idle Pause defaults ON (absent key included) and
+        // round-trips when turned off.
+        assert!(RecorderSettings::default().pause_on_idle);
+        let mut idle = RecorderSettings::default();
+        idle.read("recorder_pause_on_idle", "0");
+        assert!(!idle.pause_on_idle);
+        idle.read("recorder_pause_on_idle", "1");
+        assert!(idle.pause_on_idle);
+        assert!(idle.encode().contains("recorder_pause_on_idle=true"));
         assert_eq!(fresh.recorder.clip_seconds, 60);
         assert_eq!(fresh.recorder.fps, 60);
         // Invalid values are ignored/clamped instead of breaking the feature.
@@ -833,6 +990,61 @@ mod tests {
         assert_eq!(loaded.clip_seconds, 300);
         loaded.read("recorder_hotkey", "notakey!!");
         assert_eq!(loaded.hotkey, "ctrl+alt+f9");
+    }
+
+    #[test]
+    fn clip_storage_limit_defaults_round_trip_and_clamps() {
+        // Older builds have no key: 50 GB with the non-destructive
+        // warning, so an existing large library is never trimmed by
+        // surprise on the first run after the upgrade.
+        let fresh = Settings::parse("version=2\n");
+        assert_eq!(fresh.recorder.clip_storage_limit_gb, 50);
+        assert_eq!(
+            fresh.recorder.clip_storage_limit_action,
+            ClipStorageLimitAction::WarnOverlay
+        );
+        // `0` is a real setting (limit off), not a missing key.
+        let mut settings = Settings::default();
+        settings.recorder.clip_storage_limit_gb = 0;
+        settings.recorder.clip_storage_limit_action = ClipStorageLimitAction::AutoDeleteOldest;
+        let encoded = settings.encode();
+        assert!(encoded.contains("recorder_clip_storage_limit_gb=0"));
+        assert!(encoded.contains("recorder_clip_storage_limit_action=auto_delete_oldest"));
+        let restored = Settings::parse(&encoded);
+        assert_eq!(restored.recorder.clip_storage_limit_gb, 0);
+        assert_eq!(
+            restored.recorder.clip_storage_limit_action,
+            ClipStorageLimitAction::AutoDeleteOldest
+        );
+        // Junk values cannot break the feature: an unknown action reads
+        // as the safe warning, a non-number leaves the limit alone, and
+        // an absurd number is clamped.
+        let mut loaded = RecorderSettings::default();
+        loaded.read("recorder_clip_storage_limit_action", "shred_everything");
+        assert_eq!(
+            loaded.clip_storage_limit_action,
+            ClipStorageLimitAction::WarnOverlay
+        );
+        loaded.read("recorder_clip_storage_limit_gb", "lots");
+        assert_eq!(loaded.clip_storage_limit_gb, 50);
+        loaded.read("recorder_clip_storage_limit_gb", "999999999");
+        assert_eq!(loaded.clip_storage_limit_gb, 1_000_000);
+        // The switch state round-trips with the budget remembered, so
+        // turning the limit back on restores the same GB value.
+        assert!(fresh.recorder.clip_storage_limit_enabled);
+        assert!(fresh.recorder.clip_storage_limit_active());
+        let mut off = Settings::default();
+        off.recorder.clip_storage_limit_enabled = false;
+        off.recorder.clip_storage_limit_gb = 25;
+        let encoded = off.encode();
+        assert!(encoded.contains("recorder_clip_storage_limit_enabled=false"));
+        let restored = Settings::parse(&encoded);
+        assert!(!restored.recorder.clip_storage_limit_enabled);
+        assert_eq!(restored.recorder.clip_storage_limit_gb, 25);
+        assert!(!restored.recorder.clip_storage_limit_active());
+        // Legacy file: `0` GB with no switch key reads as switched off.
+        let legacy = Settings::parse("recorder_clip_storage_limit_gb=0\n");
+        assert!(!legacy.recorder.clip_storage_limit_active());
     }
 
     #[test]

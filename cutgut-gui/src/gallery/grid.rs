@@ -18,8 +18,6 @@ impl Gallery {
         pause_overlay: bool,
         scroll_locked: bool,
     ) {
-        // The preview modal fills exactly this area, leaving the top bar visible.
-        let view = ui.max_rect();
         self.poll_scan();
         self.game_icons.poll(ctx);
         self.poll_thumbnails(ctx);
@@ -27,6 +25,7 @@ impl Gallery {
         self.poll_probe(lang);
         self.poll_player(ctx);
         self.poll_audio_merge(lang);
+        self.poll_discord_export(lang);
         let palette = Palette::get(ui);
         let total = self.all_clips().count();
         let favorites = self
@@ -239,18 +238,20 @@ impl Gallery {
         } else if self.autoscroll.is_some() {
             ctx.set_cursor_icon(egui::CursorIcon::ResizeVertical);
         }
+        // Drag scrolling stays off (`drag: false`): egui's native
+        // drag-to-scroll only engages on the empty background (cards win
+        // the drag over thumbnails), which made panning feel different
+        // there; our own pan + glide below behaves the same everywhere.
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("gallery_grid_scroll")
             .scroll_source(if scroll_locked {
                 egui::scroll_area::ScrollSource::NONE
             } else {
-                egui::scroll_area::ScrollSource::ALL
+                egui::scroll_area::ScrollSource {
+                    drag: false,
+                    ..egui::scroll_area::ScrollSource::ALL
+                }
             })
-            // egui's native drag-to-scroll only engages on the empty
-            // background (cards win the drag over thumbnails), which made
-            // panning feel different there; our own pan + glide below
-            // behaves the same everywhere.
-            .drag_to_scroll(false)
             .auto_shrink([false, false]);
         if self.reset_scroll {
             scroll = scroll.vertical_scroll_offset(0.0);
@@ -565,7 +566,7 @@ impl Gallery {
                                     row_ui.painter().rect_stroke(
                                         card_rect.expand(1.5),
                                         egui::CornerRadius::same(6),
-                                        Stroke::new(2.0, palette.accent),
+                                        Stroke::new(2.0_f32, palette.accent),
                                         egui::StrokeKind::Inside,
                                     );
                                 }
@@ -688,7 +689,7 @@ impl Gallery {
             crate::drag_out::drag_file_out(&path);
         }
         if self.selected.is_some() {
-            self.modal(ctx, lang, pause_overlay, scroll_locked, view);
+            self.modal(ctx, lang, pause_overlay, scroll_locked);
         }
         self.rename_delete_modals(ctx, lang);
         self.assign_modal(ctx, lang);
@@ -1177,44 +1178,15 @@ impl Gallery {
         if !std::mem::take(&mut self.sort_dirty) {
             return;
         }
+        let sort_by = self.sort_by;
+        let descending = self.descending;
         for clips in self
             .groups
             .iter_mut()
             .map(|(_, clips)| clips)
             .chain([&mut self.imported])
         {
-            let descending = self.descending;
-            match self.sort_by {
-                SortBy::Date => sort_clips(clips, descending, |clip| {
-                    recording_datetime(clip)
-                        .map(|date| date.and_utc().timestamp())
-                        .or_else(|| {
-                            chrono::Local
-                                .timestamp_opt(clip.mtime as i64, 0)
-                                .single()
-                                .map(|date| date.naive_local().and_utc().timestamp())
-                        })
-                }),
-                SortBy::Name => {
-                    sort_clips(clips, descending, |clip| Some(clip.name().to_lowercase()))
-                }
-                SortBy::FileType => sort_clips(clips, descending, |clip| {
-                    Some((
-                        clip.path
-                            .extension()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_ascii_lowercase(),
-                        clip.name().to_lowercase(),
-                    ))
-                }),
-                SortBy::Size => sort_clips(clips, descending, |clip| Some(clip.size)),
-                SortBy::Duration => sort_clips(clips, descending, |clip| {
-                    self.durations
-                        .get(clip.path.to_string_lossy().as_ref())
-                        .map(|seconds| (seconds * 1_000_000.0) as u64)
-                }),
-            }
+            sort_items(sort_by, descending, &self.durations, clips, |clip| clip);
         }
     }
     pub(super) fn sections(&self, lang: Lang) -> Vec<Section<'_>> {
@@ -1252,6 +1224,15 @@ impl Gallery {
         if entries.is_empty() {
             return Vec::new();
         }
+        // One order for the whole gallery, so sections (and the flat view)
+        // always read newest first instead of group by group.
+        sort_items(
+            self.sort_by,
+            self.descending,
+            &self.durations,
+            &mut entries,
+            |(_, clip)| clip,
+        );
         if self.group_by == GroupBy::None {
             return vec![Section {
                 name: Cow::Borrowed(""),
@@ -1296,16 +1277,19 @@ impl Gallery {
                 ),
                 GroupBy::Date => (Cow::Owned(date_label(clip)), false, Some(Icon::Calendar)),
             };
-            match buckets.iter_mut().find(|(known, _, _, _)| *known == name) {
-                Some((_, _, _, clips)) => clips.push(clip),
-                None => buckets.push((name, is_imported, icon, vec![clip])),
+            // A section is a run of one category in the sorted order: a clip
+            // from another category in between starts a new block rather
+            // than being pushed below the whole category.
+            let continues = buckets
+                .last()
+                .is_some_and(|(known, _, _, _)| known == &name);
+            if continues {
+                if let Some((_, _, _, clips)) = buckets.last_mut() {
+                    clips.push(clip);
+                }
+            } else {
+                buckets.push((name, is_imported, icon, vec![clip]));
             }
-        }
-        // Dates read newest first, names alphabetically; games keep scan order.
-        match self.group_by {
-            GroupBy::Date => buckets.sort_by(|a, b| b.0.cmp(&a.0)),
-            GroupBy::Folder | GroupBy::FileType => buckets.sort_by(|a, b| a.0.cmp(&b.0)),
-            _ => {}
         }
         buckets
             .into_iter()
