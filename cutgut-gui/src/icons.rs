@@ -56,6 +56,7 @@ pub enum Icon {
     Discord,
     Chrome,
     Spotify,
+    Tray,
 }
 
 /// Rotates `point` around `center`, so a glyph can tilt its own parts.
@@ -744,6 +745,18 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             painter.line_segment([p(0.5, 0.15), p(0.5, 0.67)], stroke);
             painter.add(Shape::line(
                 vec![p(0.30, 0.35), p(0.5, 0.15), p(0.70, 0.35)],
+                stroke,
+            ));
+        }
+        Icon::Tray => {
+            // The upload glyph mirrored: an arrow dropping into the tray.
+            painter.add(Shape::line(
+                vec![p(0.14, 0.61), p(0.14, 0.84), p(0.86, 0.84), p(0.86, 0.61)],
+                stroke,
+            ));
+            painter.line_segment([p(0.5, 0.15), p(0.5, 0.66)], stroke);
+            painter.add(Shape::line(
+                vec![p(0.30, 0.46), p(0.5, 0.66), p(0.70, 0.46)],
                 stroke,
             ));
         }
