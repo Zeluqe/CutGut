@@ -52,7 +52,7 @@ struct Tray {
     ctx: egui::Context,
     labels: [String; 4],
     tip: String,
-    icon: ksni::Icon,
+    icons: Vec<ksni::Icon>,
 }
 
 impl Tray {
@@ -77,13 +77,13 @@ impl ksni::Tray for Tray {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        vec![self.icon.clone()]
+        self.icons.clone()
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
         ksni::ToolTip {
             icon_name: "cutgut".to_owned(),
-            icon_pixmap: vec![self.icon.clone()],
+            icon_pixmap: self.icons.clone(),
             title: "CutGut".to_owned(),
             description: self.tip.clone(),
         }
@@ -115,25 +115,38 @@ impl ksni::Tray for Tray {
     }
 }
 
-fn icon_pixmap() -> ksni::Icon {
-    let image = image::load_from_memory_with_format(
+/// Tray icons at the sizes a panel picks from.
+///
+/// The asset is a white mark on an opaque black tile; a tray wants the mark
+/// alone, so the tile's brightness becomes the alpha channel and every
+/// pixel keeps the mark's white.
+fn icon_pixmaps() -> Vec<ksni::Icon> {
+    let source = image::load_from_memory_with_format(
         include_bytes!("../assets/cutgut.png"),
         image::ImageFormat::Png,
     )
-    .expect("embedded CutGut icon must be a valid PNG")
-    .resize(64, 64, image::imageops::FilterType::Lanczos3)
-    .into_rgba8();
-    let (width, height) = image.dimensions();
-    let mut data = image.into_vec();
-    // The spec wants ARGB32, the decoder gives RGBA.
-    for pixel in data.chunks_exact_mut(4) {
-        pixel.rotate_right(1);
-    }
-    ksni::Icon {
-        width: width as i32,
-        height: height as i32,
-        data,
-    }
+    .expect("embedded CutGut icon must be a valid PNG");
+    [22u32, 32, 48, 64]
+        .iter()
+        .map(|size| {
+            let image = source
+                .resize(*size, *size, image::imageops::FilterType::Lanczos3)
+                .into_rgba8();
+            let (width, height) = image.dimensions();
+            let mut data = image.into_vec();
+            for pixel in data.chunks_exact_mut(4) {
+                let alpha = pixel[0].max(pixel[1]).max(pixel[2]);
+                pixel.copy_from_slice(&[255, 255, 255, alpha]);
+                // The spec wants ARGB32, the buffer is RGBA.
+                pixel.rotate_right(1);
+            }
+            ksni::Icon {
+                width: width as i32,
+                height: height as i32,
+                data,
+            }
+        })
+        .collect()
 }
 
 pub struct TrayIcon {
@@ -148,7 +161,7 @@ impl TrayIcon {
             ctx,
             labels: std::array::from_fn(|_| String::new()),
             tip: "CutGut".to_owned(),
-            icon: icon_pixmap(),
+            icons: icon_pixmaps(),
         };
         let handle = tray.spawn().map_err(|error| error.to_string())?;
         Ok(Self { handle })
@@ -184,5 +197,28 @@ impl TrayIcon {
 pub fn wake_main_window() {
     if let Some(ctx) = CONTEXT.get() {
         ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_icons_ship_panel_sizes_with_the_mark_on_a_transparent_tile() {
+        let icons = icon_pixmaps();
+        let sizes: Vec<i32> = icons.iter().map(|icon| icon.width).collect();
+        assert_eq!(sizes, [22, 32, 48, 64]);
+        for icon in &icons {
+            assert_eq!(icon.width, icon.height);
+            assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+            // ARGB: the corner is the tile, which must not paint anything.
+            assert_eq!(icon.data[0], 0);
+            // The mark itself stays opaque white.
+            assert!(icon
+                .data
+                .chunks_exact(4)
+                .any(|pixel| pixel == [255, 255, 255, 255]));
+        }
     }
 }

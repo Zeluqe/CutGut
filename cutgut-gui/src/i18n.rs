@@ -211,6 +211,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Settings"
             }
         }
+        "hide_to_tray" => {
+            if pl {
+                "Schowaj do zasobnika"
+            } else {
+                "Hide to tray"
+            }
+        }
         "play" => {
             if pl {
                 "Odtwórz"

@@ -738,15 +738,24 @@ impl CutGutApp {
         }
         if self.tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            // Nothing may keep playing while hidden: stop the editor
-            // clip and the gallery preview (positions are kept).
-            self.pause_playback();
-            self.gallery.stop_preview();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.window_hidden_to_tray = true;
-            crate::log::write("app", "window hidden to tray (clips keep recording)");
-            ctx.request_repaint_after(Duration::from_millis(50));
+            self.hide_to_tray(ctx);
         }
+    }
+
+    /// Hides the window into the tray, the same way closing it does: the
+    /// app and the recorder keep running, the tray menu brings it back.
+    pub(super) fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        if self.tray.is_none() {
+            return;
+        }
+        // Nothing may keep playing while hidden: stop the editor
+        // clip and the gallery preview (positions are kept).
+        self.pause_playback();
+        self.gallery.stop_preview();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.window_hidden_to_tray = true;
+        crate::log::write("app", "window hidden to tray (clips keep recording)");
+        ctx.request_repaint_after(Duration::from_millis(50));
     }
 
     /// Pausing on minimize (Settings → Playback, on by default): the
