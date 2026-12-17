@@ -25,6 +25,7 @@ mod recorder_hotkey;
 mod recorder_service;
 mod scrub;
 mod settings;
+mod shell;
 mod steam_icons;
 mod still_preview;
 mod theme;
