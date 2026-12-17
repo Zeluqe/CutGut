@@ -1,8 +1,13 @@
 # CutGut
 
-[![CI](https://github.com/Zeluqe/CutGut/actions/workflows/ci.yml/badge.svg)](https://github.com/Zeluqe/CutGut/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-8a8a8a.svg)](LICENSE)
-[![Platform: Windows](https://img.shields.io/badge/platform-Windows-8a8a8a.svg)](#requirements)
+[![Platform: Linux](https://img.shields.io/badge/platform-Linux-8a8a8a.svg)](#linux-port)
+[![Upstream: Windows](https://img.shields.io/badge/upstream-Windows-8a8a8a.svg)](https://github.com/Zeluqe/CutGut)
+
+> **This fork is a native Linux port** (Wayland / KDE Plasma) of
+> [Zeluqe/CutGut](https://github.com/Zeluqe/CutGut), which is Windows-only.
+> [Linux port](#linux-port) lists what changes on Linux; everything below that section is
+> upstream's documentation.
 
 CutGut is a Windows app built around NVIDIA's built-in recordings. NVIDIA writes every match
 into `Videos\NVIDIA` with a timestamp for a name; CutGut opens that folder, groups the clips
@@ -17,6 +22,60 @@ I built it for my own clips. The loop I wanted to get rid of was: open a convert
 bitrate, export, check the size, export again. CutGut is that loop in one window.
 
 ![CutGut editor](docs/screenshots/editor.png)
+
+## Linux port
+
+This fork builds and runs natively on Linux. It is based on upstream 0.4.0 and keeps the
+engine, the editor and the gallery; what changes is everything that touches the operating
+system:
+
+- **Recorder** — [gpu-screen-recorder](https://git.dec05eba.com/gpu-screen-recorder/about/)
+  owns capture, hardware encoding and the replay buffer in place of the Windows capture
+  engine. A saved replay is remuxed into CutGut's clip naming with the `cutgut_game`
+  container tag and a `.cutgut.json` sidecar. Capture falls back to the screen-cast portal
+  when direct capture fails.
+- **Global hotkey** — bound through the XDG GlobalShortcuts portal; Wayland never hands raw
+  key events to a client.
+- **Tray** — a StatusNotifierItem (`ksni`) with the same actions as the Windows
+  notification-area icon.
+- **Window management** — minimising and raising the window goes through KWin on the session
+  bus, because winit can do neither on Wayland.
+- **Game detection** — the focused window is named through `kdotool`, `xdotool` or `xprop`,
+  and only counts as a game on a positive signal (Steam app id or a known binary name).
+  The gallery groups a recorded clip by the game stored in its sidecar.
+- **Clip cue** — a short two-note WAV played through `pw-play`, `paplay` or `aplay`.
+- **Autostart and config** — `$XDG_CONFIG_HOME/autostart/cutgut.desktop` instead of the
+  `HKCU` Run key, and `$XDG_CONFIG_HOME/CutGut` instead of `%APPDATA%`. Logs are in
+  `$XDG_CONFIG_HOME/CutGut/logs`.
+- **Audio tracks** — every application is recorded on exactly one track. GSR can leave only
+  one application out of a track, so a pinned application is skipped when the system track
+  already carries it; the recorder says so in the log instead of recording it twice.
+
+### Requirements
+
+- Linux with Wayland and KDE Plasma — the window management talks to KWin.
+- `gpu-screen-recorder` for the recorder, and `ffmpeg` with `ffprobe` in `PATH` for exports.
+  The first-run dialog points at the distribution's package; nothing is downloaded.
+- `xdg-desktop-portal` with GlobalShortcuts (the clip hotkey) and ScreenCast (capture
+  fallback).
+- `kdotool`, `xdotool` or `xprop` for game detection, and `pw-play`, `paplay` or `aplay`
+  for the clip cue. Each is optional: the feature that needs a missing one stays off.
+
+### Build and run
+
+```sh
+cargo build --release --manifest-path cutgut-gui/Cargo.toml
+cp cutgut-gui/target/release/cutgut-gui ~/.local/bin/
+```
+
+### Limitations of the port
+
+- There is no per-application level meter, so the recorder cannot auto-detect which
+  applications are sounding the way the Windows engine does.
+- Only one application can be left out of a track: `app-inverse:` takes a single name.
+- The hotkey needs a portal that implements GlobalShortcuts; without one it cannot be bound.
+- The Windows installer and the in-app updater are not ported. On Linux the updater reports
+  that updates are unsupported, so a new build is a rebuild.
 
 ## What it does
 
@@ -39,7 +98,8 @@ bitrate, export, check the size, export again. CutGut is that loop in one window
   mix are recorded as separate audio tracks.
 - **Per-track audio mixer.** Each track has its own volume (0–200%) and mute, in the clip
   preview and in the export panel. Mix them into one track or keep them separate.
-- **Tray and autostart.** CutGut can minimise or close to the system tray and start with Windows.
+- **Tray and autostart.** CutGut can minimise or close to the system tray and start with the
+  session.
 
 ## Gallery
 
@@ -67,6 +127,8 @@ CutGut* opens the editor immediately instead of animating back to the grid first
 </details>
 
 ## Requirements
+
+Upstream's Windows build. This fork's requirements are in [Linux port](#linux-port).
 
 - Windows 10 or 11 (the app uses `waveOut`, OLE drag-out and `%APPDATA%`).
 - [FFmpeg](https://ffmpeg.org/) with `ffmpeg.exe` and `ffprobe.exe` in `PATH`, or both files
@@ -157,8 +219,8 @@ behind the 4% safety margin, is in
 
 ## Known limitations
 
-- Windows only. Nothing here is portable to Linux or macOS without replacing the audio and
-  drag-and-drop code.
+- Upstream is Windows-only; this fork targets Linux (Wayland / KDE Plasma). macOS is not
+  supported.
 - Updates are installer-based. The installer is not code-signed, so Windows SmartScreen may
   ask for confirmation the first time you run it; the app never replaces its own executable
   without that installer step.
