@@ -47,9 +47,14 @@ system:
 - **Autostart and config** — `$XDG_CONFIG_HOME/autostart/cutgut.desktop` instead of the
   `HKCU` Run key, and `$XDG_CONFIG_HOME/CutGut` instead of `%APPDATA%`. Logs are in
   `$XDG_CONFIG_HOME/CutGut/logs`.
-- **Audio tracks** — every application is recorded on exactly one track. GSR can leave only
-  one application out of a track, so a pinned application is skipped when the system track
-  already carries it; the recorder says so in the log instead of recording it twice.
+- **Audio tracks** — every application is recorded on exactly one track, and the split is
+  there whether a game is in front or not. The recorder names the applications that are
+  playing: the game in front gets a track of its own (asked for under its binary name, its
+  window class and its display name, so a game launched after capture started is picked
+  up), then Discord, then everything else that is playing. A catch-all track leaves all of
+  them out at once, so nothing is recorded twice and an application that starts playing
+  later still ends up on the catch-all. Applications you never want recorded are left out
+  of it as well.
 
 ### Requirements
 
@@ -65,14 +70,19 @@ system:
 
 ```sh
 cargo build --release --manifest-path cutgut-gui/Cargo.toml
-cp cutgut-gui/target/release/cutgut-gui ~/.local/bin/
+cp target/release/cutgut-gui ~/.local/bin/
 ```
+
+The workspace builds into `target/` at the repository root, so that is where the
+binary lands.
 
 ### Limitations of the port
 
 - There is no per-application level meter, so the recorder cannot auto-detect which
   applications are sounding the way the Windows engine does.
-- Only one application can be left out of a track: `app-inverse:` takes a single name.
+- An application that starts playing after the capture does gets no track of its own: it is
+  recorded on the catch-all track until the session restarts. The recorder restarts the
+  session by itself when a new game appears.
 - The hotkey needs a portal that implements GlobalShortcuts; without one it cannot be bound.
 - The Windows installer and the in-app updater are not ported. On Linux the updater reports
   that updates are unsupported, so a new build is a rebuild.

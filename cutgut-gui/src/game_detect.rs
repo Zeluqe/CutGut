@@ -22,7 +22,18 @@ pub struct Focus {
 #[derive(Clone, Debug)]
 pub struct Sighting {
     pub name: String,
+    /// The names the game's audio streams may carry.
+    pub aliases: Vec<String>,
     pub at: Instant,
+}
+
+/// The game in front of the user, and the names its audio may be recorded
+/// under: an audio stream is named after the binary or the window class as
+/// often as after the game itself.
+#[derive(Clone, Debug)]
+pub struct Game {
+    pub name: String,
+    pub aliases: Vec<String>,
 }
 
 /// Longest a desktop tool may take to answer before it is given up on.
@@ -88,21 +99,35 @@ const KNOWN: &[(&str, &str)] = &[
 const KNOWN_TITLES: &[(&str, &str)] = &[("fortnite", "Fortnite")];
 
 /// The game in front of the user right now, if any.
-pub fn current_game() -> Option<String> {
+pub fn current_game() -> Option<Game> {
     let focus = focused_window()?;
     let environ = std::fs::read(format!("/proc/{}/environ", focus.pid)).unwrap_or_default();
     let stem = process_stem(focus.pid).unwrap_or_default();
     let app_id = parse_steam_app_id(&environ).or_else(|| steam_app_id_from_class(&focus.class));
-    match app_id {
+    let name = match app_id {
         // Steam names the game exactly, so its own manifest beats anything
         // the window could tell us.
-        Some(app_id) => Some(
-            steam_app_name(&app_id)
-                .or_else(window_title)
-                .unwrap_or_else(|| format!("steam_app_{app_id}")),
-        ),
-        None => known_game(&focus.class, &stem).or_else(|| known_title(&window_title()?)),
+        Some(app_id) => steam_app_name(&app_id)
+            .or_else(window_title)
+            .unwrap_or_else(|| format!("steam_app_{app_id}")),
+        None => known_game(&focus.class, &stem).or_else(|| known_title(&window_title()?))?,
+    };
+    // XWayland classes can be namespaced ("wine.cs2"), and the bare name is
+    // what the audio stream usually carries.
+    let bare = focus.class.rsplit('.').next().unwrap_or_default();
+    let mut aliases: Vec<String> = Vec::new();
+    for candidate in [stem.as_str(), focus.class.as_str(), bare, name.as_str()] {
+        let candidate = candidate.trim();
+        if candidate.is_empty()
+            || aliases
+                .iter()
+                .any(|known: &String| known.eq_ignore_ascii_case(candidate))
+        {
+            continue;
+        }
+        aliases.push(candidate.to_owned());
     }
+    Some(Game { name, aliases })
 }
 
 /// The label a clip gets: the last game seen, as long as it was in front
@@ -438,11 +463,13 @@ mod tests {
         let window = Duration::from_secs(30);
         let fresh = Sighting {
             name: "Counter-Strike 2".to_owned(),
+            aliases: Vec::new(),
             at: Instant::now(),
         };
         assert_eq!(label_for(Some(&fresh), window), "Counter-Strike 2");
         let stale = Sighting {
             name: "Counter-Strike 2".to_owned(),
+            aliases: Vec::new(),
             at: Instant::now() - Duration::from_secs(120),
         };
         assert_eq!(label_for(Some(&stale), window), "Desktop");

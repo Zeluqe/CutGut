@@ -587,7 +587,6 @@ impl CutGutApp {
                 }
                 RecorderEvent::ClipReady { .. } => {
                     self.gallery.reload();
-                    crate::notify_sound::clip_saved();
                     // A fresh clip also moves the storage-limit needle:
                     // retake the folder snapshot (and, in auto-delete
                     // mode, trim) on the next storage poll.
