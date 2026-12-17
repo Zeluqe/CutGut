@@ -2919,11 +2919,8 @@ fn truncate_middle(text: &str, max: usize) -> String {
 }
 
 pub(crate) fn open_folder(path: &str) -> bool {
-    Path::new(path).is_dir()
-        && std::process::Command::new("explorer")
-            .arg(path)
-            .spawn()
-            .is_ok()
+    let folder = Path::new(path);
+    folder.is_dir() && crate::shell::open_folder(folder).is_ok()
 }
 
 /// One clip action: a labelled button, or a plain square icon when the panel is
@@ -2937,8 +2934,5 @@ fn action_button(ui: &mut egui::Ui, icon: Icon, label: &str, kind: BtnKind, comp
 }
 
 fn reveal_path(path: &str) {
-    let _ = std::process::Command::new("explorer")
-        .arg("/select,")
-        .arg(path)
-        .spawn();
+    let _ = crate::shell::reveal_file(Path::new(path));
 }

@@ -242,14 +242,17 @@ struct AudioTrack {
     label: String,
 }
 
+/// The tracks to record, and what had to be given up to keep every
+/// application on exactly one of them.
 fn audio_tracks(
     config: &RecorderConfig,
     apps: &[String],
     devices: &[CaptureDevice],
-) -> Vec<AudioTrack> {
+) -> (Vec<AudioTrack>, Vec<String>) {
     let mut tracks = Vec::new();
+    let mut warnings = Vec::new();
     // The never-capture list comes first: `default_output` is the whole
-    // mixer, excluded apps included, so the system track has to honour it
+    // mixer, excluded apps included, so a system track has to honour it
     // as well or the exclusion is worth nothing.
     let mut excluded: Vec<String> = Vec::new();
     for stem in &config.audio_exclude_apps {
@@ -265,32 +268,9 @@ fn audio_tracks(
             excluded.push(name);
         }
     }
-    let inverse = |names: &[String]| {
-        names
-            .iter()
-            .map(|name| format!("app-inverse:{name}"))
-            .collect::<Vec<_>>()
-            .join("|")
-    };
-    // True once a track already carries "everything except the excluded
-    // apps"; a second one would only duplicate it.
-    let mut all_but_excluded_recorded = false;
-    if config.audio_mode != "apps" {
-        if excluded.is_empty() {
-            tracks.push(AudioTrack {
-                source: "default_output".to_owned(),
-                role: "system",
-                label: "System audio".to_owned(),
-            });
-        } else {
-            tracks.push(AudioTrack {
-                source: inverse(&excluded),
-                role: "system",
-                label: format!("System audio except: {}", excluded.join(", ")),
-            });
-            all_but_excluded_recorded = true;
-        }
-    }
+
+    // Applications the user pinned to a track of their own.
+    let mut pinned: Vec<String> = Vec::new();
     if config.audio_mode != "system" {
         let mut wanted: Vec<String> = Vec::new();
         let mut push = |stem: &str| {
@@ -306,12 +286,11 @@ fn audio_tracks(
         if config.include_discord {
             push("discord");
         }
-        let mut names: Vec<String> = Vec::new();
         for stem in &wanted {
             // An app that is silent right now still gets its source: GSR keeps
             // the track (silent) and picks the stream up once it starts.
             let name = resolve_app(stem, apps).unwrap_or_else(|| {
-                warn(format!(
+                warnings.push(format!(
                     "\"{stem}\" is not playing audio right now; its track stays silent until it does"
                 ));
                 stem.clone()
@@ -323,48 +302,103 @@ fn audio_tracks(
             {
                 continue;
             }
-            if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
-                names.push(name);
+            if !pinned.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+                pinned.push(name);
             }
         }
-        if !names.is_empty() {
-            let role = if names.len() == 1 && names[0].eq_ignore_ascii_case("discord") {
+    }
+
+    // Every application has to end up on exactly one track. GSR leaves only
+    // one application out of an `app-inverse:` source, and an `app:` source
+    // records what a catch-all source already carries, so the catch-all and
+    // the pinned applications have to be planned together.
+    let system_track = config.audio_mode != "apps";
+    let mut covers_pinned = false;
+    if system_track || !excluded.is_empty() || pinned.is_empty() {
+        let left_out = excluded.len() + pinned.len();
+        let except_label = |except: &str| {
+            if system_track {
+                format!("System audio except: {except}")
+            } else {
+                format!("All applications except: {except}")
+            }
+        };
+        let (source, label) = if left_out == 0 {
+            if system_track {
+                ("default_output".to_owned(), "System audio".to_owned())
+            } else {
+                // Nothing pinned: the Windows engine measures which apps are
+                // sounding and gives each its own track. There is no per-app
+                // level meter here, so every application's audio is captured.
+                if !config.audio_auto_detect {
+                    warnings.push(
+                        "automatic app detection is not available on Linux; recording all application audio"
+                            .to_owned(),
+                    );
+                }
+                (
+                    format!("app-inverse:{ANY_APP}"),
+                    "All applications".to_owned(),
+                )
+            }
+        } else if left_out == 1 {
+            let only = excluded
+                .first()
+                .or(pinned.first())
+                .cloned()
+                .unwrap_or_default();
+            (format!("app-inverse:{only}"), except_label(&only))
+        } else if excluded.is_empty() {
+            // Only pinned applications to leave out, and they cannot all be:
+            // the whole mixer is recorded instead.
+            covers_pinned = true;
+            ("default_output".to_owned(), "System audio".to_owned())
+        } else {
+            // One exclusion is honoured; GSR has no way to leave out more.
+            covers_pinned = true;
+            let first = excluded[0].clone();
+            if excluded.len() > 1 {
+                warnings.push(format!(
+                    "only one application can be left out of a track on Linux, so {} is recorded as well",
+                    excluded[1..].join(", ")
+                ));
+            }
+            (format!("app-inverse:{first}"), except_label(&first))
+        };
+        tracks.push(AudioTrack {
+            source,
+            role: if system_track { "system" } else { "game" },
+            label,
+        });
+    }
+
+    if !pinned.is_empty() {
+        if covers_pinned {
+            let carrying = tracks
+                .first()
+                .map_or("system audio", |track| track.label.as_str());
+            warnings.push(format!(
+                "{carrying} already records {}; a track of its own would record it twice, so it was skipped",
+                pinned.join(", ")
+            ));
+        } else {
+            let role = if pinned.len() == 1 && pinned[0].eq_ignore_ascii_case("discord") {
                 "discord"
             } else {
                 "game"
             };
             tracks.push(AudioTrack {
-                source: names
+                source: pinned
                     .iter()
                     .map(|name| format!("app:{name}"))
                     .collect::<Vec<_>>()
                     .join("|"),
                 role,
-                label: format!("Applications: {}", names.join(", ")),
+                label: format!("Applications: {}", pinned.join(", ")),
             });
-        }
-        if !excluded.is_empty() {
-            if !all_but_excluded_recorded {
-                tracks.push(AudioTrack {
-                    source: inverse(&excluded),
-                    role: "game",
-                    label: format!("All applications except: {}", excluded.join(", ")),
-                });
-            }
-        } else if wanted.is_empty() {
-            // Nothing pinned: the Windows engine measures which apps are
-            // sounding and gives each its own track. There is no per-app level
-            // meter here, so every application's audio is captured instead.
-            tracks.push(AudioTrack {
-                source: format!("app-inverse:{ANY_APP}"),
-                role: "game",
-                label: "All applications".to_owned(),
-            });
-            if !config.audio_auto_detect {
-                warn("automatic app detection is not available on Linux; recording all application audio");
-            }
         }
     }
+
     if config.include_mic {
         let wanted = config.microphone_id.trim();
         let source = if wanted.is_empty() || wanted == "default_input" {
@@ -372,7 +406,8 @@ fn audio_tracks(
         } else if devices.iter().any(|device| device.id == wanted) {
             format!("device:{wanted}")
         } else {
-            warn("the chosen microphone is unavailable; using the default input");
+            warnings
+                .push("the chosen microphone is unavailable; using the default input".to_owned());
             "default_input".to_owned()
         };
         tracks.push(AudioTrack {
@@ -381,7 +416,7 @@ fn audio_tracks(
             label: "Microphone".to_owned(),
         });
     }
-    tracks
+    (tracks, warnings)
 }
 
 fn resolve_app(stem: &str, apps: &[String]) -> Option<String> {
@@ -640,7 +675,10 @@ fn start_session(shared: &Shared, portal: bool) -> Result<(Child, SessionInfo), 
     let (source, monitor_idx) = resolve_monitor(&shared.config, portal);
     let apps = gsr_lines(&["--list-application-audio"]);
     let devices = list_capture_devices();
-    let audio = audio_tracks(&shared.config, &apps, &devices);
+    let (audio, warnings) = audio_tracks(&shared.config, &apps, &devices);
+    for warning in warnings {
+        warn(warning);
+    }
     let args = gsr_args(
         &shared.config,
         &source,
@@ -1218,4 +1256,98 @@ pub fn run(config_path: &Path) -> i32 {
     clear_dir(&shared.staging);
     let _ = std::fs::remove_file(&shared.socket);
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(overrides: Value) -> RecorderConfig {
+        let mut value = json!({
+            "clip_seconds": 30,
+            "fps": 60,
+            "monitor_idx": 0,
+            "encoder": "auto",
+            "bitrate_mbps": 0,
+            "audio_mode": "both",
+            "include_mic": false,
+            "include_discord": false,
+            "clips_dir": "/tmp/clips",
+            "ring_dir": "/tmp/ring",
+            "ffmpeg_path": "ffmpeg",
+            "hotkey": "f8",
+            "game_pid": 0,
+            "discord_pid": 0,
+        });
+        let object = value.as_object_mut().expect("object");
+        for (key, item) in overrides.as_object().expect("overrides").clone() {
+            object.insert(key, item);
+        }
+        serde_json::from_value(value).expect("config")
+    }
+
+    fn sources(tracks: &[AudioTrack]) -> Vec<&str> {
+        tracks.iter().map(|track| track.source.as_str()).collect()
+    }
+
+    #[test]
+    fn an_exclusion_and_a_pinned_app_never_land_on_two_tracks() {
+        let config = config(json!({
+            "audio_exclude_apps": ["spotify"],
+            "include_discord": true,
+        }));
+        let apps = vec!["Spotify".to_owned(), "Discord".to_owned()];
+        let (tracks, warnings) = audio_tracks(&config, &apps, &[]);
+        assert_eq!(sources(&tracks), ["app-inverse:Spotify"]);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("Discord"));
+    }
+
+    #[test]
+    fn a_lone_pinned_app_is_left_out_of_the_system_track() {
+        let config = config(json!({ "include_discord": true }));
+        let apps = vec!["Discord".to_owned()];
+        let (tracks, warnings) = audio_tracks(&config, &apps, &[]);
+        assert_eq!(sources(&tracks), ["app-inverse:Discord", "app:Discord"]);
+        assert_eq!(tracks[1].role, "discord");
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn an_unconfigured_recorder_records_the_mixer_once() {
+        let (tracks, warnings) = audio_tracks(&config(json!({})), &[], &[]);
+        assert_eq!(sources(&tracks), ["default_output"]);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn apps_mode_without_pins_captures_every_application() {
+        let config = config(json!({ "audio_mode": "apps" }));
+        let (tracks, _) = audio_tracks(&config, &[], &[]);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].source, format!("app-inverse:{ANY_APP}"));
+        assert_eq!(tracks[0].role, "game");
+    }
+
+    #[test]
+    fn only_one_application_can_be_left_out() {
+        let config = config(json!({ "audio_exclude_apps": ["spotify", "steam"] }));
+        let apps = vec!["Spotify".to_owned(), "Steam".to_owned()];
+        let (tracks, warnings) = audio_tracks(&config, &apps, &[]);
+        assert_eq!(sources(&tracks), ["app-inverse:Spotify"]);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("Steam"));
+    }
+
+    #[test]
+    fn the_microphone_stays_a_track_of_its_own() {
+        let config = config(json!({
+            "include_mic": true,
+            "audio_exclude_apps": ["spotify"],
+        }));
+        let apps = vec!["Spotify".to_owned()];
+        let (tracks, _) = audio_tracks(&config, &apps, &[]);
+        assert_eq!(sources(&tracks), ["app-inverse:Spotify", "default_input"]);
+        assert_eq!(tracks[1].role, "microphone");
+    }
 }

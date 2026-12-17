@@ -2447,15 +2447,15 @@ fn folder_picker(title: &str, path: Option<&str>) -> rfd::FileDialog {
     }
 }
 
-/// Opens a settings folder in Explorer; a missing folder becomes a toast
-/// instead of a silent no-op.
+/// Opens a settings folder in the file manager; a missing folder becomes a
+/// toast instead of a silent no-op.
 fn open_settings_folder(path: &str, lang: Lang) -> Option<String> {
     let folder = Path::new(path);
     if !folder.is_dir() {
         return Some(t(lang, "folder_missing").to_owned());
     }
-    match std::process::Command::new("explorer").arg(folder).spawn() {
-        Ok(_) => None,
+    match crate::shell::open_folder(folder) {
+        Ok(()) => None,
         Err(error) => Some(format!("{} · {error}", t(lang, "open_failed"))),
     }
 }
