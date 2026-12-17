@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["cutgut-rs", "cutgut-gui"]
+
+# One release profile for the whole workspace (member profiles are
+# ignored in a workspace). Matches the former cutgut-gui settings;
+# the CLI keeps the same optimization level and stripping.
+[profile.release]
+opt-level = 2
+lto = "thin"
+strip = true

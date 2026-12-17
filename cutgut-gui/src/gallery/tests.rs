@@ -139,13 +139,11 @@ fn clip_navigation_follows_the_filtered_gallery_order() {
     };
     gallery.groups.push((
         "Game".into(),
-        vec![
-            clip("one.mp4", 1),
-            clip("two.mp4", 2),
-            clip("three.mp4", 3),
-        ],
+        vec![clip("one.mp4", 1), clip("two.mp4", 2), clip("three.mp4", 3)],
     ));
-    gallery.groups.push(("Other".into(), vec![clip("four.mp4", 4)]));
+    gallery
+        .groups
+        .push(("Other".into(), vec![clip("four.mp4", 4)]));
     // Oldest first, so the pushed order is also the displayed order.
     gallery.set_sort(0, false);
     let selected = Path::new("three.mp4");

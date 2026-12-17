@@ -34,12 +34,23 @@ pub enum RecorderState {
 
 #[derive(Clone, Debug)]
 pub enum RecorderEvent {
-    Ready { encoder: String },
-    Buffering { seconds: u32 },
-    ClipReady { path: PathBuf },
+    Ready {
+        encoder: String,
+    },
+    Buffering {
+        seconds: u32,
+    },
+    // The path rides along for listeners that want it; the app currently
+    // rescans the gallery on any clip instead of trusting it.
+    ClipReady {
+        #[allow(dead_code)]
+        path: PathBuf,
+    },
     /// Trigger the desktop really bound for the clip hotkey; empty when no
     /// global shortcut could be registered.
-    Hotkey { trigger: String },
+    Hotkey {
+        trigger: String,
+    },
     Warning(String),
     Error(String),
     Exited,
@@ -52,7 +63,6 @@ pub struct RecorderService {
     events: Receiver<RecorderEvent>,
     desired: bool,
     stop_requested_at: Option<Instant>,
-    last_error: Option<String>,
 }
 
 impl Default for RecorderService {
@@ -71,7 +81,6 @@ impl RecorderService {
             events: rx,
             desired: false,
             stop_requested_at: None,
-            last_error: None,
         }
     }
 
@@ -100,6 +109,8 @@ impl RecorderService {
                 recorder.monitor as u32
             },
             monitor_follow_focus: recorder.monitor_follow_focus,
+            only_in_games: recorder.only_in_games,
+            pause_on_idle: recorder.pause_on_idle,
             encoder: recorder.encoder_name().to_string(),
             video_format: recorder.format_name().to_string(),
             bitrate_mbps: recorder.bitrate_mbps,
@@ -114,8 +125,6 @@ impl RecorderService {
             include_discord: recorder.include_discord,
             clips_dir: recorder.clips_dir.clone(),
             organize_by_app: recorder.organize_by_app,
-            only_in_games: recorder.only_in_games,
-            pause_on_idle: recorder.pause_on_idle,
             ring_dir: crate::settings::config_dir()
                 .join("recorder-ring")
                 .to_string_lossy()
@@ -226,7 +235,6 @@ impl RecorderService {
         self.child = Some(child);
         self.stdin = stdin;
         self.state = RecorderState::Starting;
-        self.last_error = None;
         self.stop_requested_at = None;
         ctx.request_repaint_after(Duration::from_millis(200));
         Ok(())
@@ -283,11 +291,8 @@ impl RecorderService {
     /// events for the app to surface (toasts, gallery reload).
     pub fn poll(&mut self, ctx: &egui::Context) -> Vec<RecorderEvent> {
         let mut events = Vec::new();
-        loop {
-            match self.events.try_recv() {
-                Ok(event) => events.push(event),
-                Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => break,
-            }
+        while let Ok(event) = self.events.try_recv() {
+            events.push(event);
         }
         for event in &events {
             match event {
@@ -296,7 +301,6 @@ impl RecorderService {
                         encoder: encoder.clone(),
                         buffered_s: 0,
                     };
-                    self.last_error = None;
                 }
                 RecorderEvent::Buffering { seconds } => {
                     if let RecorderState::Running { buffered_s, .. } = &mut self.state {
@@ -304,7 +308,6 @@ impl RecorderService {
                     }
                 }
                 RecorderEvent::Error(message) => {
-                    self.last_error = Some(message.clone());
                     if !matches!(self.state, RecorderState::Stopping) {
                         self.state = RecorderState::Failed(message.clone());
                     }
@@ -344,9 +347,5 @@ impl RecorderService {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
         events
-    }
-
-    pub fn last_error(&self) -> Option<&str> {
-        self.last_error.as_deref()
     }
 }

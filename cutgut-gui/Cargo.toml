@@ -1,6 +1,6 @@
 [package]
 name = "cutgut-gui"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Native Linux editor for cutting gameplay clips to a size limit"
 license = "MIT"
@@ -26,7 +26,38 @@ ashpd = { version = "0.14.3", default-features = false, features = ["async-io", 
 async-io = "2"
 futures-util = "0.3"
 
-[profile.release]
-opt-level = 2
-lto = "thin"
-strip = true
+[target.'cfg(windows)'.dependencies]
+windows-core = "=0.62.2"
+windows-implement = "=0.60.2"
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Media_Multimedia",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_Security",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Variant",
+    "Win32_System_Threading",
+    "Win32_System_SystemServices",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+embed-resource = "3.0.12"
+

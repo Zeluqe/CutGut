@@ -743,10 +743,13 @@ impl CutGutApp {
                 // what is in effect may differ from the combination above.
                 #[cfg(target_os = "linux")]
                 if let Some(bound) = self.recorder_bound_hotkey.as_deref() {
-                    let asked = crate::recorder_hotkey::portal_trigger(&self.settings.recorder.hotkey)
-                        .unwrap_or_default();
+                    let asked =
+                        crate::recorder_hotkey::portal_trigger(&self.settings.recorder.hotkey)
+                            .unwrap_or_default();
                     let same = !asked.is_empty()
-                        && bound.replace(' ', "").eq_ignore_ascii_case(&asked.replace(' ', ""));
+                        && bound
+                            .replace(' ', "")
+                            .eq_ignore_ascii_case(&asked.replace(' ', ""));
                     if !same {
                         let text = if bound.trim().is_empty() {
                             t(lang, "recorder_hotkey_unavailable").to_string()
@@ -1485,20 +1488,6 @@ impl CutGutApp {
                         .color(palette.muted),
                 );
                 ui.add_space(4.0);
-                let mut only_in_games = self.settings.recorder.only_in_games;
-                if widgets::switch_row(ui, &mut only_in_games, t(lang, "recorder_only_in_games"))
-                    .changed()
-                    && only_in_games != self.settings.recorder.only_in_games
-                {
-                    self.settings.recorder.only_in_games = only_in_games;
-                    changed = true;
-                    restart = true;
-                }
-                ui.label(
-                    RichText::new(t(lang, "recorder_only_in_games_hint"))
-                        .size(11.0)
-                        .color(palette.muted),
-                );
                 // Storage budget for this very folder and what happens
                 // when a clip pushes it over (GUI-side enforcement, so
                 // no recorder restart on change).

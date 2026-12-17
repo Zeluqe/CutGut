@@ -125,9 +125,6 @@ impl CutGutApp {
                 // the buttons of a native title bar.
                 let mut right_width =
                     widgets::WINDOW_CONTROL_WIDTH * 3.0 + widgets::BAR_ICON_ACTION_WIDTH;
-                if self.tray.is_some() {
-                    right_width += widgets::BAR_ICON_ACTION_WIDTH;
-                }
                 if self.show_gallery {
                     right_width += widgets::bar_action_width(ui, t(lang, "import_clips"));
                 } else if self.video.is_some() {
@@ -148,17 +145,6 @@ impl CutGutApp {
                         // corner edge to edge.
                         ui.spacing_mut().item_spacing.x = 0.0;
                         widgets::window_controls(ui, ctx, lang, TOP_BAR_HEIGHT);
-                        if self.tray.is_some()
-                            && widgets::bar_icon_action(
-                                ui,
-                                Icon::Tray,
-                                t(lang, "hide_to_tray"),
-                                TOP_BAR_HEIGHT,
-                            )
-                            .clicked()
-                        {
-                            self.hide_to_tray(ctx);
-                        }
                         if widgets::bar_icon_action(
                             ui,
                             Icon::Settings,
@@ -2507,7 +2493,7 @@ pub(super) fn preset_thumb(
         return Some(texture.clone());
     }
     let bytes = preset.thumbnail()?;
-    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
     let image = image.into_rgba8();
     let pixels = egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],

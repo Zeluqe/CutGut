@@ -57,7 +57,6 @@ pub struct CaptureDevice {
 /// One application holding an active audio stream.
 #[derive(Clone, Debug)]
 pub struct AudioSessionApp {
-    pub pid: u32,
     pub stem: String,
     pub label: String,
     pub peak: f32,
@@ -88,7 +87,6 @@ pub fn list_audio_session_apps() -> Vec<AudioSessionApp> {
     gsr_lines(&["--list-application-audio"])
         .into_iter()
         .map(|name| AudioSessionApp {
-            pid: 0,
             stem: name.to_lowercase(),
             label: clipcap::sanitize_label(&name),
             peak: 0.0,
@@ -189,7 +187,10 @@ fn session_idle() -> bool {
     if !gsr_lines(&["--list-application-audio"]).is_empty() {
         return false;
     }
-    if let Some(session) = std::env::var("XDG_SESSION_ID").ok().filter(|id| !id.is_empty()) {
+    if let Some(session) = std::env::var("XDG_SESSION_ID")
+        .ok()
+        .filter(|id| !id.is_empty())
+    {
         for property in ["LockedHint", "IdleHint"] {
             if command_text(
                 "loginctl",
@@ -257,7 +258,10 @@ fn audio_tracks(
             continue;
         }
         let name = resolve_app(stem, apps).unwrap_or_else(|| stem.to_owned());
-        if !excluded.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+        if !excluded
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(&name))
+        {
             excluded.push(name);
         }
     }
@@ -313,7 +317,10 @@ fn audio_tracks(
                 stem.clone()
             });
             // Never-capture wins over a pinned app.
-            if excluded.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
+            if excluded
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(&name))
+            {
                 continue;
             }
             if !names.iter().any(|known| known.eq_ignore_ascii_case(&name)) {
@@ -461,7 +468,9 @@ fn gsr_args(
     args
 }
 
-fn spawn_gsr(args: &[String], log_path: &Path) -> Result<(Child, Arc<Mutex<Vec<String>>>), String> {
+type LogTail = Arc<Mutex<Vec<String>>>;
+
+fn spawn_gsr(args: &[String], log_path: &Path) -> Result<(Child, LogTail), String> {
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -493,7 +502,7 @@ fn spawn_gsr(args: &[String], log_path: &Path) -> Result<(Child, Arc<Mutex<Vec<S
     Ok((child, tail))
 }
 
-fn tail_text(tail: &Arc<Mutex<Vec<String>>>) -> String {
+fn tail_text(tail: &LogTail) -> String {
     let tail = tail.lock().unwrap_or_else(|e| e.into_inner());
     if tail.is_empty() {
         "no output".to_owned()
@@ -532,8 +541,7 @@ fn ipc_request(socket: &Path, mut request: Value) -> Result<Value, String> {
     if let Some(object) = request.as_object_mut() {
         object.insert("id".to_owned(), json!(id));
     }
-    let mut stream =
-        UnixStream::connect(socket).map_err(|e| format!("recorder socket: {e}"))?;
+    let mut stream = UnixStream::connect(socket).map_err(|e| format!("recorder socket: {e}"))?;
     stream
         .write_all(format!("{request}\n").as_bytes())
         .map_err(|e| format!("recorder socket: {e}"))?;
@@ -729,10 +737,7 @@ fn supervise(shared: Arc<Shared>, actions: Sender<Action>) {
                         gated = true;
                         break;
                     }
-                    if shared.config.pause_on_idle
-                        && !shared.game_in_front()
-                        && idle_watch.idle()
-                    {
+                    if shared.config.pause_on_idle && !shared.game_in_front() && idle_watch.idle() {
                         idled = true;
                         break;
                     }
@@ -1052,7 +1057,9 @@ pub fn run(config_path: &Path) -> i32 {
         return 0;
     }
     if config.monitor_follow_focus && config.monitor_idx == u32::MAX {
-        warn("following the focused monitor is not available on Linux; recording the first monitor");
+        warn(
+            "following the focused monitor is not available on Linux; recording the first monitor",
+        );
     }
     if config.encoder == "cpu" && config.video_format == "av1" {
         warn("software encoding only supports H.264; recording H.264 instead of AV1");
@@ -1151,13 +1158,17 @@ pub fn run(config_path: &Path) -> i32 {
 
     let clip_actions = actions.clone();
     let hotkey_control = {
-        let binding = shared.hotkey.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let binding = shared
+            .hotkey
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         hotkey::spawn(
             binding,
             move || {
                 let _ = clip_actions.send(Action::Clip);
             },
-            |message| warn(message),
+            warn,
             // The desktop may have bound something else than what was asked
             // for (the shortcut editor is the user's to change), so the
             // settings page is told what is really in effect.

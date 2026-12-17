@@ -1,12 +1,12 @@
 //! Built-in background media lives **on disk**, not in the binary:
 //! the preset JPEGs/posters (~19 MB), motion-loop WebMs (~12 MB) and
 //! picker thumbnails ship in `assets/backgrounds/` next to the exe
-//! (the installer and the portable zip lay the folder down). Keeping
-//! them out of `include_bytes!` keeps the executable itself lean and
-//! avoids paging tens of megabytes of media into memory at startup.
-//! When the folder is missing (a bare exe copied somewhere on its
-//! own) every lookup simply returns `None` and the UI falls back to a
-//! flat canvas — never a crash.
+//! (the installer and the portable zip lay the folder down; see
+//! `installer/CutGut.iss`). Keeping them out of `include_bytes!`
+//! keeps `CutGut.exe` itself lean and avoids paging tens of megabytes
+//! of media into memory at startup. When the folder is missing (a
+//! bare exe copied somewhere on its own) every lookup simply returns
+//! `None` and the UI falls back to a flat canvas — never a crash.
 
 use std::path::PathBuf;
 

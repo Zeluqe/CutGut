@@ -743,12 +743,12 @@ pub fn generate_filmstrip(
     let (frame_w, frame_h) = info.display_size();
     let aspect = frame_w as f64 / frame_h.max(1) as f64;
     let thumb_h = ((thumb_w as f64 / aspect.max(0.1)).max(1.0)) as u32;
-    let thumb_w = if thumb_w % 2 == 0 {
+    let thumb_w = if thumb_w.is_multiple_of(2) {
         thumb_w
     } else {
         thumb_w - 1
     };
-    let thumb_h = if thumb_h % 2 == 0 {
+    let thumb_h = if thumb_h.is_multiple_of(2) {
         thumb_h
     } else {
         thumb_h - 1
@@ -981,7 +981,7 @@ fn scan_gallery_entries(root: &Path, include_media: bool) -> Vec<(String, Vec<Cl
     }
 
     if !root_clips.is_empty() {
-        root_clips.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        root_clips.sort_by_key(|a| std::cmp::Reverse(a.mtime));
         groups.insert(0, (root_name, root_clips));
     }
 
@@ -1038,7 +1038,7 @@ fn collect_grouped(folder: &Path, include_media: bool, groups: &mut Vec<(String,
         if clips.is_empty() {
             continue;
         }
-        clips.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        clips.sort_by_key(|a| std::cmp::Reverse(a.mtime));
         match groups.iter_mut().find(|(known, _)| *known == group) {
             Some((_, existing)) => existing.extend(clips),
             None => groups.push((group, clips)),
@@ -1114,8 +1114,11 @@ mod tests {
         std::fs::create_dir_all(base.join("library/Counter-Strike 2")).unwrap();
         std::fs::create_dir_all(base.join("library/Vice/Grand Theft Auto - Vice City")).unwrap();
         std::fs::write(base.join("library/Counter-Strike 2/clip.mkv"), b"").unwrap();
-        std::fs::write(base.join("library/Vice/Grand Theft Auto - Vice City/vice.mp4"), b"")
-            .unwrap();
+        std::fs::write(
+            base.join("library/Vice/Grand Theft Auto - Vice City/vice.mp4"),
+            b"",
+        )
+        .unwrap();
         std::fs::write(base.join("library/loose.mp4"), b"").unwrap();
 
         let groups = scan_gallery(&base.join("library"));
