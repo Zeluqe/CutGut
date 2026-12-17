@@ -167,14 +167,16 @@ behind the 4% safety margin, is in
 - The interface and documentation are available in English and Polish; English is the default.
 - The first scan of a large gallery takes a while because every thumbnail is generated. Later
   runs use the thumbnail cache in `temp\gallery_cache` next to the executable.
-- The executable is about 57 MB because the still backgrounds and 26 animated loops are
-  embedded. They work offline; the loops are 960x540 and are drawn behind a veil.
+- The executable itself is lean (~11 MB); the five dark background themes (still +
+  animated loop each) ship as plain files in an `assets/backgrounds` folder beside it.
+  Without that folder the app simply falls back to the flat Default look. The loops are
+  960x540 and are drawn behind a veil.
 - AV1 on CPU is slow. It is the best option for a tight size limit, but a two-minute clip can
   take a few minutes to encode.
 
 ## Credits
 
-Fonts are Geist, Manrope, Instrument Serif and Redaction, all under the SIL Open Font License.
+Fonts are Geist and Geist Mono, both under the SIL Open Font License.
 Game icons are display-sized copies of official artwork; sources and owners are listed in
 [cutgut-gui/assets/games/SOURCES.md](cutgut-gui/assets/games/SOURCES.md). Encoding is done by
 [FFmpeg](https://ffmpeg.org/).

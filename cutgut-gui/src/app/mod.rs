@@ -42,6 +42,7 @@ use keyboard::KeyboardEditor;
 use playback::frame_step_position;
 use playback::{DragMode, Playback};
 use settings_ui::SettingsPage;
+use system::TrayHide;
 #[allow(unused_imports)] // used by the inline tests via super::
 use system::{ribbon_paper_texture, ribbon_path, size_delta, update_is_silenced, version_line};
 #[allow(unused_imports)] // used by settings_ui (super::{...}) and tests via super::
@@ -243,6 +244,8 @@ pub struct CutGutApp {
     /// clips stayed enabled: the app keeps running (and recording) in the
     /// background until the user reopens it or exits from the tray menu.
     window_hidden_to_tray: bool,
+    /// How the window is off screen while `window_hidden_to_tray` holds.
+    tray_hide: TrayHide,
     /// Previous frame's minimized state, for detecting the transition
     /// into minimized (`handle_minimize_pause`).
     window_minimized: bool,
@@ -432,6 +435,7 @@ impl CutGutApp {
             tray_rx,
             tray_menu_labels: None,
             window_hidden_to_tray: false,
+            tray_hide: TrayHide::Shown,
             window_minimized: false,
             exit_requested: false,
             tray_failed: false,
@@ -599,10 +603,9 @@ impl CutGutApp {
         }
         if args.iter().any(|arg| arg == "--autostart") {
             app.window_hidden_to_tray = true;
-            // eframe force-shows the window after the first painted
-            // frame; schedule one more frame shortly after so the
-            // per-frame `Visible(false)` in `update` lands and the
-            // autostart launch really stays in the tray.
+            // The window is mapped whatever the builder asked for, so the
+            // first frame has to hide it; keep frames coming until that
+            // one has run.
             app.ctx
                 .request_repaint_after(std::time::Duration::from_millis(50));
             crate::log::write("app", "started hidden in tray (--autostart)");
@@ -922,22 +925,12 @@ impl eframe::App for CutGutApp {
         self.poll_snapshot();
         self.poll_recorder();
         self.sync_tray();
-        self.poll_tray_events();
-        self.poll_clip_storage_limit(ctx);
-        // eframe force-shows the window after the first painted frame
-        // (`post_rendering`), whatever the builder asked for, so a
-        // tray-hidden window (close-to-tray, `--autostart`) re-asserts
-        // its invisibility every frame until it is opened from the tray.
-        // During the first second of uptime also keep frames coming:
-        // the event loop would otherwise go to sleep right after the
-        // forced show, before a later frame could hide the window.
-        if self.window_hidden_to_tray {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            if ctx.input(|input| input.time) < 1.0 {
-                ctx.request_repaint_after(std::time::Duration::from_millis(50));
-            }
-        }
+        // Before the tray events: a close that queued while the window was
+        // minimized is consumed here, so a tray Open on the same frame wins.
         self.handle_close_request(ctx);
+        self.poll_tray_events();
+        self.poll_tray_hide(ctx);
+        self.poll_clip_storage_limit(ctx);
         self.handle_minimize_pause(ctx);
         if let Some(image) = self.still.poll() {
             self.preview_cached = None;

@@ -49,7 +49,6 @@ static CONTEXT: OnceLock<egui::Context> = OnceLock::new();
 
 struct Tray {
     tx: Sender<TrayEvent>,
-    ctx: egui::Context,
     labels: [String; 4],
     tip: String,
     icons: Vec<ksni::Icon>,
@@ -58,7 +57,7 @@ struct Tray {
 impl Tray {
     fn send(&self, action: Action) {
         if self.tx.send(action.event()).is_ok() {
-            self.ctx.request_repaint();
+            wake_main_window();
         }
     }
 }
@@ -134,7 +133,7 @@ fn icon_pixmaps() -> Vec<ksni::Icon> {
                 .into_rgba8();
             let (width, height) = image.dimensions();
             let mut data = image.into_vec();
-            for pixel in data.chunks_exact_mut(4) {
+            for pixel in data.as_chunks_mut::<4>().0 {
                 let alpha = pixel[0].max(pixel[1]).max(pixel[2]);
                 pixel.copy_from_slice(&[255, 255, 255, alpha]);
                 // The spec wants ARGB32, the buffer is RGBA.
@@ -155,10 +154,9 @@ pub struct TrayIcon {
 
 impl TrayIcon {
     pub fn new(tx: Sender<TrayEvent>, ctx: egui::Context) -> Result<Self, String> {
-        let _ = CONTEXT.set(ctx.clone());
+        let _ = CONTEXT.set(ctx);
         let tray = Tray {
             tx,
-            ctx,
             labels: std::array::from_fn(|_| String::new()),
             tip: "CutGut".to_owned(),
             icons: icon_pixmaps(),
@@ -194,10 +192,15 @@ impl TrayIcon {
 }
 
 /// Asks egui for a frame; used while the window is hidden to the tray.
+/// A minimized Wayland surface gets no frame callbacks, so the repaint alone
+/// cannot run the frame that would handle a queued tray event: the compositor
+/// has to raise the window first, and only when it really is minimized, so a
+/// tray action on a visible window does not steal focus.
 pub fn wake_main_window() {
     if let Some(ctx) = CONTEXT.get() {
         ctx.request_repaint();
     }
+    crate::kwin::show_if_minimized();
 }
 
 #[cfg(test)]
@@ -215,10 +218,7 @@ mod tests {
             // ARGB: the corner is the tile, which must not paint anything.
             assert_eq!(icon.data[0], 0);
             // The mark itself stays opaque white.
-            assert!(icon
-                .data
-                .chunks_exact(4)
-                .any(|pixel| pixel == [255, 255, 255, 255]));
+            assert!(icon.data.as_chunks::<4>().0.contains(&[255, 255, 255, 255]));
         }
     }
 }

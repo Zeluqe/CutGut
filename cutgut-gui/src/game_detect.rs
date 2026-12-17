@@ -50,7 +50,10 @@ const KNOWN: &[(&str, &str)] = &[
     ("fortniteclient-win64-shipping.exe", "Fortnite"),
     ("fortnitelauncher", "Fortnite"),
     ("fortnitelauncher.exe", "Fortnite"),
-    ("gta3_de.exe", "Grand Theft Auto III - The Definitive Edition"),
+    (
+        "gta3_de.exe",
+        "Grand Theft Auto III - The Definitive Edition",
+    ),
     (
         "gtavc_de.exe",
         "Grand Theft Auto Vice City - The Definitive Edition",
@@ -212,7 +215,9 @@ fn parse_steam_app_id(environ: &[u8]) -> Option<String> {
         if name != "SteamAppId" && name != "SteamGameId" {
             continue;
         }
-        let value = String::from_utf8_lossy(&entry[split + 1..]).trim().to_owned();
+        let value = String::from_utf8_lossy(&entry[split + 1..])
+            .trim()
+            .to_owned();
         if value.is_empty() || value == "0" || !value.bytes().all(|byte| byte.is_ascii_digit()) {
             continue;
         }
@@ -353,7 +358,10 @@ mod tests {
 
     #[test]
     fn steam_windows_carry_their_app_id_in_the_class() {
-        assert_eq!(steam_app_id_from_class("steam_app_730").as_deref(), Some("730"));
+        assert_eq!(
+            steam_app_id_from_class("steam_app_730").as_deref(),
+            Some("730")
+        );
         assert_eq!(
             steam_app_id_from_class("steam_app_292030.steam_app_292030").as_deref(),
             Some("292030")
@@ -365,7 +373,10 @@ mod tests {
     #[test]
     fn an_app_manifest_names_its_game() {
         let manifest = "\"AppState\"\n{\n\t\"appid\"\t\t\"292030\"\n\t\"name\"\t\t\"The Witcher 3: Wild Hunt\"\n\t\"installdir\"\t\t\"The Witcher 3\"\n}\n";
-        assert_eq!(acf_name(manifest).as_deref(), Some("The Witcher 3: Wild Hunt"));
+        assert_eq!(
+            acf_name(manifest).as_deref(),
+            Some("The Witcher 3: Wild Hunt")
+        );
         assert_eq!(acf_name("\"AppState\"\n{\n\t\"appid\"\t\t\"1\"\n}\n"), None);
     }
 
@@ -381,19 +392,28 @@ mod tests {
 
     #[test]
     fn x11_classes_take_their_second_name() {
-        assert_eq!(wm_class("WM_CLASS(STRING) = \"firefox\", \"Firefox\""), "Firefox");
+        assert_eq!(
+            wm_class("WM_CLASS(STRING) = \"firefox\", \"Firefox\""),
+            "Firefox"
+        );
         assert_eq!(wm_class("WM_CLASS(STRING) = \"cs2\", \"cs2\""), "cs2");
         assert_eq!(wm_class(""), "");
     }
 
     #[test]
     fn only_known_binaries_are_games() {
-        assert_eq!(known_game("cs2", "cs2").as_deref(), Some("Counter-Strike 2"));
+        assert_eq!(
+            known_game("cs2", "cs2").as_deref(),
+            Some("Counter-Strike 2")
+        );
         assert_eq!(
             known_game("wine.witcher3.exe", "witcher3.exe").as_deref(),
             Some("The Witcher 3")
         );
-        assert_eq!(known_game("steam_app_730", "cs2").as_deref(), Some("Counter-Strike 2"));
+        assert_eq!(
+            known_game("steam_app_730", "cs2").as_deref(),
+            Some("Counter-Strike 2")
+        );
         assert_eq!(known_game("qoder", "qoder"), None);
         assert_eq!(known_game("", ""), None);
     }
@@ -404,7 +424,10 @@ mod tests {
             known_game("FortniteClient-Win64-Shipping.exe", "").as_deref(),
             Some("Fortnite")
         );
-        assert_eq!(known_game("", "FortniteLauncher.exe").as_deref(), Some("Fortnite"));
+        assert_eq!(
+            known_game("", "FortniteLauncher.exe").as_deref(),
+            Some("Fortnite")
+        );
         assert_eq!(known_title("Fortnite").as_deref(), Some("Fortnite"));
         assert_eq!(known_title("Fortnite — Epic Games"), None);
         assert_eq!(known_title("Qoder"), None);
@@ -426,4 +449,3 @@ mod tests {
         assert_eq!(label_for(None, window), "Desktop");
     }
 }
-

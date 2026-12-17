@@ -31,6 +31,7 @@ const SUPPORT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const REMUX_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub fn command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -43,6 +44,7 @@ pub fn command(program: &str) -> Command {
 /// [`command`] at below-normal priority (see
 /// [`below_normal_creation_flags`]).
 pub fn below_normal_command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = command(program);
     #[cfg(windows)]
     {

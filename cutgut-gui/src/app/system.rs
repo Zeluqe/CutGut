@@ -8,13 +8,36 @@
 
 use super::*;
 
+/// How the window is currently off screen while the app keeps running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayHide {
+    /// On screen; nothing has hidden it.
+    Shown,
+    /// KWin minimized it and dropped it from the taskbar and the switcher.
+    /// `retries` more requests follow, because a window that starts hidden
+    /// (`--autostart`) may not be mapped yet when the first one lands.
+    Compositor { retries: u8, next_at: Instant },
+    /// Unmapped by winit (X11), which eframe undoes after the first painted
+    /// frame, so invisibility is re-asserted every frame.
+    Unmapped,
+}
+
+impl TrayHide {
+    fn compositor() -> Self {
+        TrayHide::Compositor {
+            retries: 6,
+            next_at: Instant::now() + Duration::from_millis(250),
+        }
+    }
+}
+
 /// Keeps the autostart entry in sync with `enabled`.
 pub(super) fn sync_autostart(enabled: bool) {
     match std::env::current_exe() {
         Ok(exe) => sync_autostart_at(enabled, &exe),
         Err(error) => crate::log::write(
             "app",
-            &format!("autostart: cannot locate the running exe: {error}"),
+            format!("autostart: cannot locate the running exe: {error}"),
         ),
     }
 }
@@ -24,14 +47,17 @@ pub(super) fn sync_autostart(enabled: bool) {
 /// not be the path this process is running from.
 pub(crate) fn sync_autostart_at(enabled: bool, exe: &std::path::Path) {
     if let Err(error) = sync_autostart_desktop_entry(enabled, exe) {
-        crate::log::write("app", &format!("autostart: {error}"));
+        crate::log::write("app", format!("autostart: {error}"));
     }
 }
 
 /// `$XDG_CONFIG_HOME/autostart/cutgut.desktop` (XDG Autostart spec): on
 /// while the option is on, gone while it is off. The entry launches with
 /// `--autostart`, so a login starts the app hidden in the tray.
-fn sync_autostart_desktop_entry(enabled: bool, exe: &std::path::Path) -> Result<(), std::io::Error> {
+fn sync_autostart_desktop_entry(
+    enabled: bool,
+    exe: &std::path::Path,
+) -> Result<(), std::io::Error> {
     let directory = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(std::path::PathBuf::from)
@@ -64,11 +90,13 @@ fn sync_autostart_desktop_entry(enabled: bool, exe: &std::path::Path) -> Result<
 
 /// Ink for the painted ribbon: warm dark brown rather than black, so it stays
 /// in the same family as the paper.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 const RIBBON_INK: Color32 = Color32::from_rgb(27, 39, 68);
 
 /// Stable, frame-to-frame wobble. Sin sums instead of `rand` on purpose: the
 /// download spinner repaints this dialog constantly, and a random edge would
 /// make the ribbon shiver.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn hand_wobble(seed: u32, step: f32) -> f32 {
     let phase = seed as f32 * 1.618;
     (step * 1.9 + phase).sin() * 0.62
@@ -78,6 +106,7 @@ fn hand_wobble(seed: u32, step: f32) -> f32 {
 
 /// Integer hash in `0..=1`, the basis of the paper noise. Deterministic, so the
 /// texture is generated once and never shimmers.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn hash01(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x27d4_eb2d)
         ^ (y as u32).wrapping_mul(0x85eb_ca6b)
@@ -91,6 +120,7 @@ fn hash01(x: i32, y: i32, seed: u32) -> f32 {
 }
 
 /// Smooth value noise on a unit grid.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
     let (xi, yi) = (x.floor(), y.floor());
     let (xf, yf) = (x - xi, y - yi);
@@ -105,6 +135,7 @@ fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
 /// The paper the ribbon is painted on: warm cream, watercolour mottling, pulp
 /// fibres and grain. Built once and multiplied by the per-vertex colours, so
 /// the same texels can read as bright band or darker tail.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn ribbon_paper_texture() -> egui::ColorImage {
     const WIDTH: usize = 512;
     const HEIGHT: usize = 96;
@@ -131,6 +162,7 @@ pub(super) fn ribbon_paper_texture() -> egui::ColorImage {
 }
 
 /// A rounded rectangle whose outline wanders like it was cut by hand.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn ribbon_path(rect: Rect, radius: f32, amplitude: f32, seed: u32) -> Vec<egui::Pos2> {
     let radius = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
     let corners = [
@@ -187,6 +219,7 @@ pub(super) fn ribbon_path(rect: Rect, radius: f32, amplitude: f32, seed: u32) ->
 
 /// Fills a convex shape with the paper texture: bright in the middle, pooled
 /// darker along the painted edges.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn paint_paper_fill(
     painter: &egui::Painter,
     points: &[egui::Pos2],
@@ -241,6 +274,7 @@ fn paint_paper_fill(
     painter.add(egui::Shape::mesh(mesh));
 }
 
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn paint_paper_shape(
     painter: &egui::Painter,
     points: &[egui::Pos2],
@@ -258,6 +292,7 @@ fn paint_paper_shape(
 /// The painted ribbon over the top edge of the update dialog: paper band with
 /// folded tails and hand-inked edges. Painted after the modal so it can overlap
 /// the frame instead of being clipped by it.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn paint_update_ribbon(
     painter: &egui::Painter,
     center: egui::Pos2,
@@ -380,6 +415,7 @@ fn paint_update_ribbon(
 
 /// "0.3.0 (2026-11-22)" — the same shape as `current_label`, so both rows
 /// read as one comparison instead of two different formats.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn version_line(version: &str, date: &str) -> String {
     if date.trim().is_empty() {
         version.to_owned()
@@ -390,11 +426,13 @@ pub(super) fn version_line(version: &str, date: &str) -> String {
 
 /// "Don't show again" keeps this one version quiet for automatic checks; asking
 /// from Settings always shows what was found.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn update_is_silenced(manual: bool, skip_version: &str, release_version: &str) -> bool {
     !manual && !skip_version.is_empty() && skip_version == release_version
 }
 
 /// How much the installed app grows or shrinks, e.g. "+2.1 MB".
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 pub(super) fn size_delta(new: u64, installed: u64) -> String {
     let megabytes = (new as f64 - installed as f64) / 1_000_000.0;
     let sign = if megabytes >= 0.0 { "+" } else { "-" };
@@ -403,6 +441,7 @@ pub(super) fn size_delta(new: u64, installed: u64) -> String {
 
 /// Draws a white-on-alpha texture in one colour. The GitHub mark ships as a
 /// mask so the same asset works on the dark and the light dialog.
+#[allow(dead_code)] // dormant update-dialog UI; see module docs
 fn paint_tinted_icon(painter: &egui::Painter, rect: Rect, texture: &TextureHandle, tint: Color32) {
     let mut mesh = egui::Mesh::with_texture(texture.id());
     for (pos, uv) in [
@@ -549,6 +588,10 @@ impl CutGutApp {
                 RecorderEvent::ClipReady { .. } => {
                     self.gallery.reload();
                     crate::notify_sound::clip_saved();
+                    // A fresh clip also moves the storage-limit needle:
+                    // retake the folder snapshot (and, in auto-delete
+                    // mode, trim) on the next storage poll.
+                    self.gallery.invalidate_storage_snapshot();
                     self.show_toast_kind(
                         ToastKind::Success,
                         t(self.lang, "recorder_clip_saved").to_string(),
@@ -642,9 +685,7 @@ impl CutGutApp {
                     // to without an icon; show it instead of leaving the app
                     // running unseen.
                     if self.window_hidden_to_tray {
-                        self.window_hidden_to_tray = false;
-                        self.ctx
-                            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        self.show_from_tray();
                     }
                 }
             }
@@ -688,16 +729,9 @@ impl CutGutApp {
 
     pub(super) fn poll_tray_events(&mut self) {
         while let Ok(event) = self.tray_rx.try_recv() {
-            crate::log::write("app", &format!("tray event: {event:?}"));
+            crate::log::write("app", format!("tray event: {event:?}"));
             match event {
-                TrayEvent::Open => {
-                    self.window_hidden_to_tray = false;
-                    self.ctx
-                        .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    self.ctx
-                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                }
+                TrayEvent::Open => self.show_from_tray(),
                 TrayEvent::SaveClip => self.recorder.clip_now(),
                 TrayEvent::ToggleRecorder => {
                     self.set_recorder_enabled(!self.settings.recorder.enabled)
@@ -738,7 +772,11 @@ impl CutGutApp {
         }
         if self.tray.is_some() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.hide_to_tray(ctx);
+            // Already hidden: a close that queued while the window was
+            // minimized must not undo the tray's Open on the same frame.
+            if !self.window_hidden_to_tray {
+                self.hide_to_tray(ctx);
+            }
         }
     }
 
@@ -752,10 +790,85 @@ impl CutGutApp {
         // clip and the gallery preview (positions are kept).
         self.pause_playback();
         self.gallery.stop_preview();
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if crate::kwin::wayland_session() {
+            match crate::kwin::hide() {
+                crate::kwin::Outcome::Applied => self.tray_hide = TrayHide::compositor(),
+                crate::kwin::Outcome::Unavailable => {
+                    // Minimizing would take the window off screen with no way
+                    // back from the tray, so it stays where it is.
+                    crate::log::write(
+                        "app",
+                        "hide to tray unavailable: this Wayland session has no KWin scripting",
+                    );
+                    self.window_hidden_to_tray = false;
+                    self.show_toast(t(self.lang, "hide_to_tray_unsupported").to_string());
+                    return;
+                }
+            }
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.tray_hide = TrayHide::Unmapped;
+        }
         self.window_hidden_to_tray = true;
         crate::log::write("app", "window hidden to tray (clips keep recording)");
         ctx.request_repaint_after(Duration::from_millis(50));
+    }
+
+    /// Brings the window back from the tray (or from a plain minimize: the
+    /// tray's Open always raises it, whatever put it away).
+    pub(super) fn show_from_tray(&mut self) {
+        self.window_hidden_to_tray = false;
+        self.tray_hide = TrayHide::Shown;
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        if crate::kwin::wayland_session() {
+            crate::kwin::show();
+        }
+        crate::log::write("app", "window shown from tray");
+    }
+
+    /// Keeps a hidden window hidden: re-asserts the X11 unmap eframe undoes,
+    /// repeats the compositor request until the window is mapped, and notices
+    /// when the user brings a hidden window back by another route.
+    pub(super) fn poll_tray_hide(&mut self, ctx: &egui::Context) {
+        if !self.window_hidden_to_tray || self.tray.is_none() {
+            return;
+        }
+        match self.tray_hide {
+            TrayHide::Shown => self.hide_to_tray(ctx),
+            TrayHide::Unmapped => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                if ctx.input(|input| input.time) < 1.0 {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            }
+            TrayHide::Compositor { retries, next_at } => {
+                if retries == 0 {
+                    if ctx.input(|input| input.viewport().focused == Some(true)) {
+                        self.show_from_tray();
+                    }
+                    return;
+                }
+                let now = Instant::now();
+                if now < next_at {
+                    ctx.request_repaint_after(next_at - now);
+                    return;
+                }
+                self.tray_hide = match crate::kwin::hide() {
+                    crate::kwin::Outcome::Applied => TrayHide::Compositor {
+                        retries: retries - 1,
+                        next_at: now + Duration::from_millis(250),
+                    },
+                    crate::kwin::Outcome::Unavailable => TrayHide::Compositor {
+                        retries: 0,
+                        next_at,
+                    },
+                };
+            }
+        }
     }
 
     /// Pausing on minimize (Settings → Playback, on by default): the

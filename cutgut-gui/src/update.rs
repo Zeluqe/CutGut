@@ -5,6 +5,10 @@
 //! started in silent mode, while a portable `CutGut.exe` replaces the running
 //! file in place, so the Start-menu shortcut keeps opening the newest build.
 
+// Releases ship Windows executables only, so the check path below is kept
+// for a future Linux updater but never called.
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};

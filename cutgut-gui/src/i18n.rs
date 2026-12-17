@@ -211,11 +211,11 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Settings"
             }
         }
-        "hide_to_tray" => {
+        "hide_to_tray_unsupported" => {
             if pl {
-                "Schowaj do zasobnika"
+                "Ukrywanie do zasobnika wymaga KDE Plasma albo sesji X11"
             } else {
-                "Hide to tray"
+                "Hiding to the tray needs KDE Plasma or an X11 session"
             }
         }
         "play" => {
@@ -3039,20 +3039,6 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Auto podąża za monitorem z aktywnym oknem: przełącz aplikację, a nagrywanie przenosi się razem z Tobą — klip zawsze kończy się na monitorze aktywnym przy wciśnięciu skrótu."
             } else {
                 "Auto follows the monitor with the focused window: switch apps and capture moves with you — a clip always ends on the monitor active when you press the hotkey."
-            }
-        }
-        "recorder_only_in_games" => {
-            if pl {
-                "Nagrywaj tylko w grach"
-            } else {
-                "Record only in games"
-            }
-        }
-        "recorder_only_in_games_hint" => {
-            if pl {
-                "Bufor nagrywania uruchamia się dopiero, gdy gra lub aplikacja jest na pierwszym planie — na samym pulpicie przechwytywanie (ddagrab/NVENC) nie działa w ogóle i nie zużywa zasobów."
-            } else {
-                "The replay buffer starts only once a game or app is in the foreground — on the bare desktop no capture (ddagrab/NVENC) runs at all and nothing is spent on it."
             }
         }
         "recorder_pause_on_idle" => {

@@ -200,8 +200,8 @@ fn listen(
             .create_session(CreateSessionOptions::default())
             .await
             .map_err(|e| e.to_string())?;
-        let shortcut =
-            NewShortcut::new(SHORTCUT_ID, "Save an instant-replay clip").preferred_trigger(Some(trigger));
+        let shortcut = NewShortcut::new(SHORTCUT_ID, "Save an instant-replay clip")
+            .preferred_trigger(Some(trigger));
         let request = portal
             .bind_shortcuts(&session, &[shortcut], None, BindShortcutsOptions::default())
             .await

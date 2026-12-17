@@ -23,11 +23,7 @@ mod imp {
     /// Enough for both notes to ring out.
     const DURATION: f32 = 0.34;
     /// Players tried in order; the first one that starts wins.
-    const PLAYERS: [(&str, &[&str]); 3] = [
-        ("pw-play", &[]),
-        ("paplay", &[]),
-        ("aplay", &["-q"]),
-    ];
+    const PLAYERS: [(&str, &[&str]); 3] = [("pw-play", &[]), ("paplay", &[]), ("aplay", &["-q"])];
 
     pub fn clip_saved() {
         std::thread::spawn(|| {
@@ -117,13 +113,18 @@ mod imp {
             assert_eq!(&data[0..4], b"RIFF");
             assert_eq!(&data[8..12], b"WAVE");
             assert_eq!(u16::from_le_bytes([data[20], data[21]]), 1, "PCM");
-            assert_eq!(u32::from_le_bytes([data[24], data[25], data[26], data[27]]), RATE);
+            assert_eq!(
+                u32::from_le_bytes([data[24], data[25], data[26], data[27]]),
+                RATE
+            );
             let frames = u32::from_le_bytes([data[40], data[41], data[42], data[43]]) as usize / 2;
             assert_eq!(frames, (RATE as f32 * DURATION) as usize);
             assert_eq!(data.len(), 44 + frames * 2);
             let samples: Vec<i16> = data[44..]
-                .chunks_exact(2)
-                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| i16::from_le_bytes(*pair))
                 .collect();
             let peak = samples.iter().map(|s| (*s as i32).abs()).max().unwrap();
             assert!(peak > 8_000, "too quiet to hear: {peak}");

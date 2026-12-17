@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    # Tags are what create a release below. Without the tag trigger the
+    # release job would never run.
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    # The app is Windows-only (winmm, OLE drag-out, %APPDATA%), so the tests
+    # run where the product runs.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      # The export tests shell out to ffmpeg for real: a cut that drifts or a
+      # file that overshoots its size limit fails here, not in a user's export.
+      - name: FFmpeg
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Release build
+        run: cargo build --release --workspace
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: CutGut-windows
+          path: |
+            target/release/cutgut-gui.exe
+            target/release/cutgut.exe
+            cutgut-gui/assets/backgrounds/**
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: |
+          cargo build --release --workspace
+          copy target\release\cutgut-gui.exe CutGut.exe
+          # Package the CLI instead of dropping cutgut.exe next to CutGut.exe:
+          # Windows filenames are case-insensitive, so the two would collide.
+          Compress-Archive -Path target\release\cutgut.exe -DestinationPath cutgut-cli.zip -Force
+          # The portable build trusts an ffmpeg.exe sitting next to CutGut.exe
+          # only when a portable.txt marker is beside it (see
+          # cutgut::ffmpeg::find_binary). Ship the empty marker in the zip so
+          # portable users can drop a local ffmpeg.exe next to CutGut.exe.
+          New-Item -ItemType File -Path portable.txt -Force | Out-Null
+          # Background media ships on disk beside the exe now (not
+          # embedded), so the portable zip carries the assets folder
+          # too; without it the app falls back to a flat canvas.
+          Copy-Item -Recurse cutgut-gui\assets\backgrounds .\assets\backgrounds -Force
+          Compress-Archive -Path CutGut.exe, portable.txt, assets -DestinationPath CutGut-portable.zip -Force
+
+      - name: Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Installer
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 -SkipBuild
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            CutGut.exe
+            CutGut-portable.zip
+            cutgut-cli.zip
+            dist/CutGut-Setup-*.exe
+          generate_release_notes: true
