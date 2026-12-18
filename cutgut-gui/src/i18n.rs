@@ -409,28 +409,10 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Landscape 16:9"
             }
         }
-        "gpu_hq" => {
-            if pl {
-                "GPU · wysoka jakość"
-            } else {
-                "GPU · high quality"
-            }
-        }
-        "gpu_fast" => {
-            if pl {
-                "GPU · szybki"
-            } else {
-                "GPU · fast"
-            }
-        }
-        "cpu_hq" => "CPU · 2-pass",
-        "cpu_fast" => {
-            if pl {
-                "CPU · szybki"
-            } else {
-                "CPU · fast"
-            }
-        }
+        "gpu_hq" => "NVENC/AMF · HQ",
+        "gpu_fast" => "NVENC/AMF · Fast",
+        "cpu_hq" => "CPU · HQ (2-pass)",
+        "cpu_fast" => "CPU · Fast",
         "settings_title" => {
             if pl {
                 "Ustawienia"

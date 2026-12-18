@@ -392,6 +392,30 @@ pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// Full-width variant for the editor transport. The callback receives the
+/// capsule's content row so it can pin the trim group to the exact centre and
+/// the frame controls to the right edge while the playback group starts left.
+pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+    egui::Frame::new()
+        .fill(capsule_fill())
+        .stroke(Stroke::NONE)
+        .corner_radius(18)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.set_min_width(ui.available_width());
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+            let mut row = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(Layout::left_to_right(egui::Align::Center)),
+            );
+            add(&mut row, rect)
+        })
+        .inner
+}
+
 pub fn capsule_separator(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
     ui.painter().line_segment(
@@ -463,6 +487,15 @@ pub fn capsule_icon_button(
     capsule_finish(ui, response, rect).on_hover_text(label)
 }
 
+/// Width [`capsule_label_button`] will occupy, so a transport can centre a
+/// group before placing it.
+pub fn capsule_label_button_width(ui: &Ui, label: &str) -> f32 {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), Color32::WHITE);
+    10.0 + 15.0 + 5.0 + galley.size().x + 10.0
+}
+
 /// Icon plus text, still transparent at rest: the editor's trim-playback
 /// control inside the same capsule.
 pub fn capsule_label_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
@@ -470,7 +503,7 @@ pub fn capsule_label_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) 
     let galley =
         ui.painter()
             .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), palette.text);
-    let width = 10.0 + 15.0 + 5.0 + galley.size().x + 10.0;
+    let width = capsule_label_button_width(ui, label);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
     let fill = if active {
@@ -497,7 +530,23 @@ pub fn capsule_label_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) 
     capsule_finish(ui, response, rect).on_hover_text(label)
 }
 
-/// IN/OUT marker in the capsule language: a coloured glyph and time, no tile.
+/// Width [`capsule_trim_point`] will occupy.
+pub fn capsule_trim_point_width(ui: &Ui, label: &str, time: &str) -> f32 {
+    let time_width = ui
+        .painter()
+        .layout_no_wrap(time.to_owned(), FontId::monospace(11.0), Color32::WHITE)
+        .size()
+        .x;
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(9.5), Color32::WHITE)
+        .size()
+        .x;
+    8.0 + 14.0 + 4.0 + label_width + 5.0 + time_width + 8.0
+}
+
+/// IN/OUT marker in the capsule language: a coloured glyph and time, tinted
+/// with the marker's own green/red so the two ends read at a glance.
 pub fn capsule_trim_point(
     ui: &mut Ui,
     icon: Icon,
@@ -513,17 +562,12 @@ pub fn capsule_trim_point(
     };
     let time_font = FontId::monospace(11.0);
     let label_font = FontId::proportional(9.5);
-    let time_width = ui
-        .painter()
-        .layout_no_wrap(time.to_owned(), time_font.clone(), palette.text)
-        .size()
-        .x;
     let label_width = ui
         .painter()
         .layout_no_wrap(label.to_owned(), label_font.clone(), color)
         .size()
         .x;
-    let width = 8.0 + 14.0 + 4.0 + label_width + 5.0 + time_width + 8.0;
+    let width = capsule_trim_point_width(ui, label, time);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
     response.widget_info(|| {
         WidgetInfo::labeled(
@@ -532,6 +576,11 @@ pub fn capsule_trim_point(
             format!("{hint} · {time}"),
         )
     });
+    ui.painter().rect_filled(
+        rect,
+        9,
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34),
+    );
     let fill = capsule_wash(ui, &response);
     if fill.a() > 0 {
         ui.painter().rect_filled(rect, 9, fill);
@@ -637,7 +686,13 @@ pub fn capsule_speed(ui: &mut Ui, rate: &mut PlaybackRate, lang: Lang) -> bool {
 
 /// Mute button, slider and percentage in the capsule's own transparent
 /// language. Returns `true` when the volume changed.
-pub fn capsule_volume(ui: &mut Ui, volume: &mut Volume, lang: Lang, slider_width: f32) -> bool {
+pub fn capsule_volume(
+    ui: &mut Ui,
+    volume: &mut Volume,
+    lang: Lang,
+    slider_width: f32,
+    show_percent: bool,
+) -> bool {
     let palette = Palette::get(ui);
     let before = volume.percent();
     let mut percent = before;
@@ -683,14 +738,16 @@ pub fn capsule_volume(ui: &mut Ui, volume: &mut Volume, lang: Lang, slider_width
         slider
             .widget_info(|| WidgetInfo::slider(slider.enabled(), f64::from(percent), volume_label));
         slider.on_hover_text(volume_label);
-        ui.add_sized(
-            [32.0, 22.0],
-            egui::Label::new(
-                theme::mono(format!("{:>3.0}%", percent))
-                    .size(11.0)
-                    .color(palette.muted),
-            ),
-        );
+        if show_percent {
+            ui.add_sized(
+                [32.0, 22.0],
+                egui::Label::new(
+                    theme::mono(format!("{:>3.0}%", percent))
+                        .size(11.0)
+                        .color(palette.muted),
+                ),
+            );
+        }
     });
     volume.set_percent(percent);
     volume.percent() != before
@@ -2611,7 +2668,7 @@ pub fn paint_colored_check(
 pub fn segmented(
     ui: &mut Ui,
     options: &[&str],
-    selected: usize,
+    selected: Option<usize>,
 ) -> (Option<usize>, egui::Response) {
     let palette = Palette::get(ui);
     let width = ui.available_width();
@@ -2622,12 +2679,10 @@ pub fn segmented(
     }
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(
-            WidgetType::ComboBox,
-            response.enabled(),
-            options[selected.min(options.len() - 1)],
-        );
-        info.current_text_value = Some(options[selected.min(options.len() - 1)].to_owned());
+        let current = selected.unwrap_or(0).min(options.len() - 1);
+        let mut info =
+            WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), options[current]);
+        info.current_text_value = Some(options[current].to_owned());
         info
     });
     let painter = ui.painter();
@@ -2638,7 +2693,7 @@ pub fn segmented(
             pos2(rect.left() + index as f32 * seg_w, rect.top()),
             vec2(seg_w, height),
         );
-        let is_selected = index == selected;
+        let is_selected = selected == Some(index);
         if is_selected {
             painter.rect_filled(seg.expand(-2.0), 5, palette.control_accent);
         }

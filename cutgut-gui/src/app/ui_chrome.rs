@@ -314,6 +314,10 @@ impl CutGutApp {
                 let gap = 5.0;
                 let width = ui.available_width();
                 ui.spacing_mut().item_spacing.x = gap;
+                // The player and the bottom sheet are one continuous surface:
+                // zero outer spacing, while the player keeps its own rhythm.
+                let row_gap = ui.spacing().item_spacing.y;
+                ui.spacing_mut().item_spacing.y = 0.0;
                 // Player + timeline take the full window width. Borderless:
                 // the fill alone separates the panel from the backdrop.
                 theme::surface(ui)
@@ -321,6 +325,7 @@ impl CutGutApp {
                     .stroke(egui::Stroke::NONE)
                     .inner_margin(5)
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = row_gap;
                         if let Some(video) = &self.video {
                             let file =
                                 egui::Label::new(RichText::new(&video.name).size(16.0).strong())
@@ -348,7 +353,7 @@ impl CutGutApp {
                                     t(lang, "open"),
                                     t(lang, "open_hint"),
                                     ui.available_width(),
-                                    (view_height * 0.55).clamp(215.0, 540.0),
+                                    ui.available_height(),
                                 )
                                 .clicked()
                                 {
@@ -358,45 +363,57 @@ impl CutGutApp {
                         }
                     });
 
-                // Export (carrying its quality summary) and audio tracks
-                // sit below the player as the two peer cards of the
-                // bottom row, so the editor needs a short scroll to
-                // reach them; narrower windows stack them full-width.
-                ui.add_space(gap);
-                if width >= 860.0 {
-                    let column = ((width - gap) / 2.0).max(300.0);
-                    ui.horizontal_top(|ui| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(column, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                self.export_card(ui);
-                            },
-                        );
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(column, 0.0),
-                            Layout::top_down(Align::Min),
-                            |ui| {
-                                self.audio_tracks_card(ui);
-                            },
-                        );
-                    });
-                } else {
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(width, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            self.export_card(ui);
-                        },
-                    );
-                    ui.add_space(gap);
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(width, 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            self.audio_tracks_card(ui);
-                        },
-                    );
+                // No clip, no export controls: the empty editor is the drop
+                // zone alone, stretched over the whole available height.
+                if self.video.is_some() {
+                    // Export (carrying its quality summary) and audio tracks
+                    // share one continuous sheet below the player: no black
+                    // seam, no two floating cards. Narrower windows stack
+                    // the two sections inside the same sheet.
+                    theme::surface(ui)
+                        .fill(egui::Color32::from_rgba_unmultiplied(14, 16, 22, 230))
+                        .corner_radius(10)
+                        .stroke(egui::Stroke::NONE)
+                        .inner_margin(egui::Margin::same(3))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                            let inner = ui.available_width();
+                            if width >= 860.0 {
+                                let column = inner / 2.0;
+                                ui.horizontal_top(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(column, 0.0),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            self.export_card(ui);
+                                        },
+                                    );
+                                    ui.allocate_ui_with_layout(
+                                        Vec2::new(inner - column, 0.0),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            self.audio_tracks_card(ui);
+                                        },
+                                    );
+                                });
+                            } else {
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(inner, 0.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        self.export_card(ui);
+                                    },
+                                );
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(inner, 0.0),
+                                    Layout::top_down(Align::Min),
+                                    |ui| {
+                                        self.audio_tracks_card(ui);
+                                    },
+                                );
+                            }
+                        });
                 }
                 ui.add_space(gap);
             });
@@ -1118,16 +1135,30 @@ impl CutGutApp {
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
         let compact = row.width() < 1120.0;
+        let narrow = row.width() < 1000.0;
+        let in_time = format_time(self.in_s);
+        let out_time = format_time(self.out_s);
+        // The trim group is measured first so it can sit at the exact centre
+        // of the capsule, not merely somewhere in the middle of the row.
+        let preview_width = if narrow {
+            30.0
+        } else {
+            widgets::capsule_label_button_width(ui, preview)
+        };
+        let center_width = widgets::capsule_trim_point_width(ui, "IN", &in_time)
+            + widgets::capsule_trim_point_width(ui, "OUT", &out_time)
+            + preview_width
+            + 22.0;
         ui.scope_builder(
             egui::UiBuilder::new()
                 .max_rect(row)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
                 ui.set_clip_rect(row);
-                // One capsule, exactly like the gallery preview: play, time,
-                // speed and volume first, then only the editor's own IN,
-                // preview-trim, OUT and loop controls.
-                widgets::transport_capsule(ui, |ui| {
+                // One continuous capsule across the whole editor width: the
+                // playback group starts left, the trim group is pinned to the
+                // centre and the frame controls end right.
+                widgets::transport_capsule_full(ui, |ui, rect| {
                     if widgets::capsule_icon_button(
                         ui,
                         if full { Icon::Pause } else { Icon::Play },
@@ -1153,17 +1184,22 @@ impl CutGutApp {
                     }
                     widgets::capsule_separator(ui);
                     let slider = if compact { 44.0 } else { 78.0 };
-                    if widgets::capsule_volume(ui, &mut self.volume, lang, slider) {
+                    if widgets::capsule_volume(ui, &mut self.volume, lang, slider, !narrow) {
                         let volume = self.volume.percent();
                         self.player.set_volume(volume);
                         self.save_volume(volume);
                     }
-                    widgets::capsule_separator(ui);
+
+                    let target = rect.center().x - center_width * 0.5;
+                    let gap = target - ui.cursor().left();
+                    if gap > 0.0 {
+                        ui.add_space(gap);
+                    }
                     if widgets::capsule_trim_point(
                         ui,
                         Icon::MarkIn,
                         "IN",
-                        &format_time(self.in_s),
+                        &in_time,
                         t(lang, "mark_in"),
                     )
                     .clicked()
@@ -1171,14 +1207,25 @@ impl CutGutApp {
                         self.set_in_point();
                     }
                     widgets::capsule_separator(ui);
-                    if widgets::capsule_label_button(
-                        ui,
-                        if trim { Icon::Pause } else { Icon::Scissors },
-                        preview,
-                        trim,
-                    )
-                    .clicked()
-                    {
+                    let preview_clicked = if narrow {
+                        widgets::capsule_icon_button(
+                            ui,
+                            if trim { Icon::Pause } else { Icon::Scissors },
+                            preview,
+                            30.0,
+                            trim,
+                        )
+                        .clicked()
+                    } else {
+                        widgets::capsule_label_button(
+                            ui,
+                            if trim { Icon::Pause } else { Icon::Scissors },
+                            preview,
+                            trim,
+                        )
+                        .clicked()
+                    };
+                    if preview_clicked {
                         self.toggle_play(Playback::Trim);
                     }
                     widgets::capsule_separator(ui);
@@ -1186,30 +1233,40 @@ impl CutGutApp {
                         ui,
                         Icon::MarkOut,
                         "OUT",
-                        &format_time(self.out_s),
+                        &out_time,
                         t(lang, "mark_out"),
                     )
                     .clicked()
                     {
                         self.set_out_point();
                     }
-                    widgets::capsule_separator(ui);
-                    if widgets::capsule_icon_button(
-                        ui,
-                        Icon::Loop,
-                        t(lang, "loop"),
-                        30.0,
-                        self.loop_play,
-                    )
-                    .clicked()
-                    {
-                        self.loop_play = !self.loop_play;
-                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::capsule_icon_button(
+                            ui,
+                            Icon::Loop,
+                            t(lang, "loop"),
+                            30.0,
+                            self.loop_play,
+                        )
+                        .clicked()
+                        {
+                            self.loop_play = !self.loop_play;
+                        }
+                        widgets::capsule_separator(ui);
+                        let snapshot = t(lang, "snapshot");
+                        let clicked = if narrow {
+                            widgets::capsule_icon_button(ui, Icon::Camera, snapshot, 30.0, false)
+                                .clicked()
+                        } else {
+                            widgets::capsule_label_button(ui, Icon::Camera, "PNG", false)
+                                .on_hover_text(snapshot)
+                                .clicked()
+                        };
+                        if clicked {
+                            self.save_png();
+                        }
+                    });
                 });
-                ui.add_space(6.0);
-                if widgets::icon_square(ui, Icon::Camera, t(lang, "snapshot"), 34.0).clicked() {
-                    self.save_png();
-                }
             },
         );
     }
@@ -1217,8 +1274,8 @@ impl CutGutApp {
     fn export_card(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
         theme::surface(ui)
-            .fill(egui::Color32::from_rgba_unmultiplied(14, 16, 22, 173))
-            .corner_radius(10)
+            .fill(egui::Color32::TRANSPARENT)
+            .corner_radius(0)
             .stroke(egui::Stroke::NONE)
             .show(ui, |ui| {
                 widgets::borderless_controls(ui);
@@ -1246,20 +1303,19 @@ impl CutGutApp {
                     .num_columns(2)
                     .spacing(Vec2::new(5.0, 5.0))
                     .show(ui, |ui| {
-                        changed |= self.profile_field(ui, field_width);
                         changed |= self.crop_field(ui, field_width);
-                        ui.end_row();
                         changed |= self.limit_field(ui, field_width);
-                        changed |= self.codec_field(ui, field_width);
                         ui.end_row();
+                        changed |= self.codec_field(ui, field_width);
                         changed |= self.engine_field(ui, field_width);
+                        ui.end_row();
                         changed |= self.format_field(ui, field_width);
                         ui.end_row();
                     });
 
-                ui.add_space(6.0);
+                ui.add_space(3.0);
                 self.quality_summary(ui);
-                ui.add_space(6.0);
+                ui.add_space(3.0);
                 ui.vertical(|ui| {
                     let enabled = self.video.is_some()
                         && self.encoding.is_none()
@@ -1268,31 +1324,34 @@ impl CutGutApp {
                     let mut export_clicked = false;
                     let mut export_copy_clicked = false;
                     ui.add_enabled_ui(enabled, |ui| {
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Scissors,
-                            t(self.lang, "export_btn"),
-                            BtnKind::Primary,
-                            ui.available_width(),
-                        )
-                        .clicked()
-                        {
-                            export_clicked = true;
-                        }
-                        ui.add_space(4.0);
-                        // One click export + clipboard: Discord pastes the
-                        // file from Ctrl+V straight off the CF_HDROP.
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Copy,
-                            t(self.lang, "export_copy"),
-                            BtnKind::Secondary,
-                            ui.available_width(),
-                        )
-                        .clicked()
-                        {
-                            export_copy_clicked = true;
-                        }
+                        let button_width = ((ui.available_width() - 4.0) / 2.0).max(80.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if widgets::icon_button(
+                                ui,
+                                Icon::Scissors,
+                                t(self.lang, "export_btn"),
+                                BtnKind::Primary,
+                                button_width,
+                            )
+                            .clicked()
+                            {
+                                export_clicked = true;
+                            }
+                            // One click export + clipboard: Discord pastes the
+                            // file from Ctrl+V straight off the CF_HDROP.
+                            if widgets::icon_button(
+                                ui,
+                                Icon::Copy,
+                                t(self.lang, "export_copy"),
+                                BtnKind::Secondary,
+                                button_width,
+                            )
+                            .clicked()
+                            {
+                                export_copy_clicked = true;
+                            }
+                        });
                     });
                     if export_clicked {
                         self.start_export();
@@ -1372,67 +1431,6 @@ impl CutGutApp {
             });
     }
 
-    fn profile_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
-        let labels_pl = [
-            "Discord Free (20 MB)",
-            "Discord Nitro (50 MB)",
-            "Shorts HQ (50 MB)",
-            "Shorts Small (20 MB)",
-            "Square Meme (20 MB)",
-            "Własny",
-        ];
-        let labels_en = [
-            "Discord Free (20 MB)",
-            "Discord Nitro (50 MB)",
-            "Shorts HQ (50 MB)",
-            "Shorts Small (20 MB)",
-            "Square Meme (20 MB)",
-            "Custom",
-        ];
-        let labels = if self.lang == Lang::Pl {
-            labels_pl
-        } else {
-            labels_en
-        };
-        let mut changed = false;
-        ui.vertical(|ui| {
-            field_label(ui, t(self.lang, "profile"));
-            let current = labels[self.settings.export.profile.min(labels.len() - 1)];
-            widgets::combo(ui, "profile_combo", current, width, 30.0, |ui| {
-                for (index, label) in labels.iter().enumerate() {
-                    changed |= select_value(ui, &mut self.settings.export.profile, index, label);
-                }
-            })
-            .on_hover_text(current);
-        });
-        if changed {
-            match self.settings.export.profile {
-                0 => {
-                    self.settings.export.crop = 0;
-                    self.settings.export.limit = 1;
-                }
-                1 => {
-                    self.settings.export.crop = 0;
-                    self.settings.export.limit = 2;
-                }
-                2 => {
-                    self.settings.export.crop = 1;
-                    self.settings.export.limit = 2;
-                }
-                3 => {
-                    self.settings.export.crop = 1;
-                    self.settings.export.limit = 1;
-                }
-                4 => {
-                    self.settings.export.crop = 2;
-                    self.settings.export.limit = 1;
-                }
-                _ => {}
-            }
-        }
-        changed
-    }
-
     fn crop_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
         let options = [
             t(self.lang, "original"),
@@ -1442,6 +1440,7 @@ impl CutGutApp {
         ];
         let mut changed = false;
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             field_label(ui, t(self.lang, "framing"));
             widgets::combo(
                 ui,
@@ -1461,19 +1460,21 @@ impl CutGutApp {
     }
 
     fn limit_field(&mut self, ui: &mut egui::Ui, _width: f32) -> bool {
+        let palette = Palette::get(ui);
         let mut changed = false;
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             field_label(ui, t(self.lang, "limit"));
             // Quick-pick bar in the segmented style: the three everyday
             // caps plus no limit at all (settings index 5, resolved to
-            // an infinite target by `target_mb`). The legacy 500 MB
-            // preset (index 3) and a custom value (index 4) ride on the
-            // `No limit` segment; a custom value keeps its drag editor.
+            // an infinite target by `target_mb`). A typed custom value
+            // (index 4) deselects every preset and lights its own field.
             let selected = match self.settings.export.limit {
-                0 => 0,
-                1 => 1,
-                2 => 2,
-                _ => 3,
+                0 => Some(0),
+                1 => Some(1),
+                2 => Some(2),
+                5 => Some(3),
+                _ => None,
             };
             let (picked, _response) = widgets::segmented(
                 ui,
@@ -1487,18 +1488,42 @@ impl CutGutApp {
                     changed = true;
                 }
             }
-            if self.settings.export.limit == 4
-                && ui
-                    .add(
-                        egui::DragValue::new(&mut self.settings.export.custom_mb)
-                            .range(1.0..=2000.0)
-                            .speed(0.5)
-                            .suffix(" MB"),
-                    )
-                    .changed()
-            {
-                changed = true;
-            }
+            let active = self.settings.export.limit == 4;
+            ui.add_space(3.0);
+            egui::Frame::new()
+                .fill(if active {
+                    palette.accent_tint
+                } else {
+                    palette.raised.gamma_multiply(0.45)
+                })
+                .corner_radius(7)
+                .inner_margin(egui::Margin::symmetric(8, 3))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new("MB").size(10.5).color(if active {
+                            palette.accent
+                        } else {
+                            palette.muted
+                        }));
+                        let ink = if active { palette.accent } else { palette.text };
+                        ui.scope(|ui| {
+                            ui.visuals_mut().override_text_color = Some(ink);
+                            let response = ui.add_sized(
+                                [ui.available_width(), 22.0],
+                                egui::DragValue::new(&mut self.settings.export.custom_mb)
+                                    .range(1.0..=2000.0)
+                                    .speed(1.0)
+                                    .max_decimals(0),
+                            );
+                            if response.changed() {
+                                self.settings.export.limit = 4;
+                                changed = true;
+                            }
+                        });
+                    });
+                });
         });
         changed
     }
@@ -1507,6 +1532,7 @@ impl CutGutApp {
         let options = ["H.264", "HEVC", "AV1"];
         let mut changed = false;
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             field_label(ui, t(self.lang, "codec"));
             let selected = match self.settings.export.codec {
                 VideoCodec::H264 => 0,
@@ -1541,6 +1567,7 @@ impl CutGutApp {
         ];
         let mut changed = false;
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             field_label(ui, t(self.lang, "engine"));
             widgets::combo(
                 ui,
@@ -1569,6 +1596,7 @@ impl CutGutApp {
         ];
         let mut changed = false;
         ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             field_label(ui, t(self.lang, "format"));
             widgets::combo(
                 ui,
@@ -1674,8 +1702,8 @@ impl CutGutApp {
         let palette = Palette::get(ui);
         let lang = self.lang;
         theme::surface(ui)
-            .fill(egui::Color32::from_rgba_unmultiplied(14, 16, 22, 173))
-            .corner_radius(10)
+            .fill(egui::Color32::TRANSPARENT)
+            .corner_radius(0)
             .stroke(egui::Stroke::NONE)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1994,7 +2022,7 @@ impl CutGutApp {
                             let (picked, mode_response) = widgets::segmented(
                                 ui,
                                 &[t(lang, "audio_mix_one"), t(lang, "audio_keep_separate")],
-                                selected,
+                                Some(selected),
                             );
                             // The mode description rides in the tooltip now,
                             // keeping the card a line shorter.
@@ -2043,6 +2071,7 @@ impl CutGutApp {
     /// it (fallback reason first, then HDR, codec hint, tip, cap).
     fn quality_summary(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
+        ui.spacing_mut().item_spacing.y = 3.0;
         if self.video.is_none() {
             ui.label(
                 RichText::new(t(self.lang, "select_video"))
@@ -2462,7 +2491,15 @@ pub(super) fn preview_track_mix(
 
 fn field_label(ui: &mut egui::Ui, text: &str) {
     let palette = Palette::get(ui);
-    ui.label(RichText::new(text).size(11.5).strong().color(palette.muted));
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let (tick, _) = ui.allocate_exact_size(Vec2::new(2.0, 9.0), Sense::hover());
+        ui.painter()
+            .rect_filled(tick, 1, palette.accent.gamma_multiply(0.7));
+        ui.label(RichText::new(text).size(10.5).strong().color(palette.text));
+    });
+    // The control sits directly under its label: no seam of empty space.
+    ui.spacing_mut().item_spacing.y = 0.0;
 }
 
 /// Puts text on the system clipboard (egui keeps no state for this).

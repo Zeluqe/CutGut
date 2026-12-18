@@ -284,6 +284,11 @@ impl CutGutApp {
         // Leave the blurred gallery visible around the sheet: the dialog is
         // inset ~55px from the window edges, so it floats instead of filling.
         let height = (ctx.content_rect().height() - 200.0).clamp(240.0, 760.0);
+        // The sheet fills the window width (keeping the ~55 px inset on each
+        // side), so every page gets the whole content column instead of a
+        // narrow centred strip.
+        let modal_width =
+            (ctx.content_rect().width() - 110.0).max(PANEL_WIDTH + SIDEBAR_WIDTH + 46.0);
         let mut tuned = theme::settings_style(&ctx.style(), self.settings.accent);
         // A thin bar in its own gutter: it fades in on hover and never
         // covers the cards.
@@ -318,10 +323,7 @@ impl CutGutApp {
         let query = self.settings_search.trim().to_lowercase();
         let modal = egui::Modal::new(modal_id)
             .backdrop_color(egui::Color32::from_black_alpha(if dark { 124 } else { 80 }))
-            .area(
-                egui::Modal::default_area(modal_id)
-                    .default_size([PANEL_WIDTH + SIDEBAR_WIDTH + 46.0, height + 72.0]),
-            )
+            .area(egui::Modal::default_area(modal_id).default_size([modal_width, height + 72.0]))
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_style(style);
@@ -367,7 +369,6 @@ impl CutGutApp {
                             egui::Frame::new()
                                 .inner_margin(egui::Margin::symmetric(22, 16))
                                 .show(ui, |ui| {
-                                    ui.set_width(PANEL_WIDTH);
                                     ui.spacing_mut().item_spacing = Vec2::new(9.0, 6.0);
                                     ui.horizontal(|ui| {
                                         if searching {
@@ -441,8 +442,7 @@ impl CutGutApp {
                                             // Fill whatever the viewport
                                             // leaves after the scrollbar
                                             // gutter, so no card is clipped.
-                                            let width = ui.available_width().min(PANEL_WIDTH);
-                                            ui.set_width(width);
+                                            ui.set_width(ui.available_width());
                                             ui.add_space(9.0);
                                             let entered = self.settings_page_time;
                                             let mut page_changed = false;
