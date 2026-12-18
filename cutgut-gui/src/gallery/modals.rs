@@ -38,118 +38,222 @@ impl Gallery {
         let existing_icon = self.library.game_icons.get(assign.name.trim()).cloned();
         let mut confirm = false;
         let mut cancel = false;
+        let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
+        let panel = Color32::from_rgba_unmultiplied(
+            palette.panel.r(),
+            palette.panel.g(),
+            palette.panel.b(),
+            230,
+        );
         let modal = egui::Modal::new(egui::Id::new("assign_game"))
-            .frame(theme::dialog(&ctx.style()))
+            .frame(
+                egui::Frame::new()
+                    .fill(panel)
+                    .inner_margin(egui::Margin::ZERO)
+                    .corner_radius(egui::CornerRadius::same(OUTER_PX))
+                    .stroke(egui::Stroke::NONE),
+            )
             .show(ctx, |ui| {
                 ui.set_width(430.0);
-                widgets::heading(ui, Icon::Gamepad, t(lang, "assign_game"));
-                ui.add_space(3.0);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                let width = ui.available_width();
                 let count = assign.paths.len();
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}",
-                        count,
-                        t(
-                            lang,
-                            if count == 1 {
-                                "clip_one"
-                            } else {
-                                "clips_short"
-                            }
-                        )
-                    ))
-                    .size(12.0)
-                    .color(Palette::get(ui).muted),
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new(t(lang, "game_name")).color(Palette::get(ui).muted));
-                ui.add(
-                    egui::TextEdit::singleline(&mut assign.name)
-                        .margin(egui::Margin::symmetric(9, 7))
-                        .desired_width(ui.available_width())
-                        .hint_text(t(lang, "game_name_hint")),
-                );
-                ui.add_space(7.0);
-                let icon_name = if let Some(path) = assign.icon.as_ref() {
-                    file_name(path)
-                } else if assign.clear_icon {
-                    t(lang, "icon_automatic").to_owned()
-                } else {
-                    existing_icon
-                        .as_ref()
-                        .map(|path| file_name(path))
-                        .unwrap_or_else(|| t(lang, "icon_automatic").to_owned())
-                };
-                ui.horizontal(|ui| {
-                    ui.label(t(lang, "game_icon"));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(icon_name).size(11.5)).truncate());
-                    });
-                });
-                ui.horizontal(|ui| {
-                    if widgets::icon_button(
-                        ui,
-                        Icon::Image,
-                        t(lang, "choose_image"),
-                        BtnKind::Secondary,
-                        150.0,
-                    )
-                    .clicked()
-                    {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .add_filter("Images", &["png", "jpg", "jpeg"])
-                            .pick_file()
-                        {
-                            assign.icon = Some(path);
-                            assign.clear_icon = false;
+                let count_text = format!(
+                    "{} {}",
+                    count,
+                    t(
+                        lang,
+                        if count == 1 {
+                            "clip_one"
+                        } else {
+                            "clips_short"
                         }
-                    }
-                    if widgets::icon_button(
-                        ui,
-                        Icon::Refresh,
-                        t(lang, "use_automatic"),
-                        BtnKind::Secondary,
-                        150.0,
                     )
-                    .clicked()
-                    {
-                        assign.icon = None;
-                        assign.clear_icon = true;
-                    }
-                });
-                ui.add_space(5.0);
-                ui.label(
-                    RichText::new(t(lang, "auto_icon_note"))
-                        .size(11.5)
-                        .color(Palette::get(ui).muted),
                 );
-                ui.add_space(10.0);
-                let gap = ui.spacing().item_spacing.x;
-                let button = (ui.available_width() - gap) * 0.5;
-                ui.horizontal(|ui| {
-                    let empty = assign.name.trim().is_empty();
-                    ui.add_enabled_ui(!empty, |ui| {
-                        confirm = widgets::icon_button(
-                            ui,
-                            Icon::Check,
-                            t(lang, "save"),
-                            BtnKind::Primary,
-                            button,
-                        )
-                        .clicked();
+
+                // Header strip: darker than the sheet, square bottom corners.
+                let (header, _) = ui.allocate_exact_size(egui::vec2(width, 40.0), Sense::hover());
+                ui.painter().rect_filled(
+                    header,
+                    egui::CornerRadius {
+                        nw: OUTER_PX,
+                        ne: OUTER_PX,
+                        sw: INNER_PX,
+                        se: INNER_PX,
+                    },
+                    Color32::from_rgba_unmultiplied(18, 18, 22, 230),
+                );
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(header)
+                        .layout(Layout::left_to_right(Align::Center)),
+                    |ui| {
+                        ui.add_space(14.0);
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                        icons::paint(ui.painter(), Icon::Gamepad, icon_rect, palette.accent, 1.55);
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(t(lang, "assign_game"))
+                                .size(15.0)
+                                .strong()
+                                .color(palette.text),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(14.0);
+                            ui.label(RichText::new(count_text).size(11.5).color(palette.muted));
+                        });
+                    },
+                );
+
+                // Sheet body: no border, flush controls.
+                egui::Frame::new()
+                    .inner_margin(egui::Margin {
+                        left: 14,
+                        right: 14,
+                        top: 10,
+                        bottom: 12,
+                    })
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                        ui.label(
+                            RichText::new(t(lang, "game_name"))
+                                .size(12.0)
+                                .color(palette.muted),
+                        );
+                        ui.add_space(4.0);
+                        ui.scope(|ui| {
+                            let visuals = ui.visuals_mut();
+                            visuals.extreme_bg_color = palette.well;
+                            visuals.text_edit_bg_color = Some(palette.well);
+                            visuals.selection.stroke = egui::Stroke::NONE;
+                            visuals.override_text_color = Some(palette.text);
+                            for widget in [
+                                &mut visuals.widgets.inactive,
+                                &mut visuals.widgets.hovered,
+                                &mut visuals.widgets.active,
+                                &mut visuals.widgets.open,
+                            ] {
+                                widget.bg_stroke = egui::Stroke::NONE;
+                                widget.corner_radius = egui::CornerRadius::ZERO;
+                            }
+                            ui.add(
+                                egui::TextEdit::singleline(&mut assign.name)
+                                    .margin(egui::Margin::symmetric(9, 7))
+                                    .desired_width(ui.available_width())
+                                    .hint_text(t(lang, "game_name_hint")),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        let icon_name = if let Some(path) = assign.icon.as_ref() {
+                            file_name(path)
+                        } else if assign.clear_icon {
+                            t(lang, "icon_automatic").to_owned()
+                        } else {
+                            existing_icon
+                                .as_ref()
+                                .map(|path| file_name(path))
+                                .unwrap_or_else(|| t(lang, "icon_automatic").to_owned())
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(t(lang, "game_icon"))
+                                    .size(12.0)
+                                    .color(palette.muted),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(icon_name).size(11.5).color(palette.muted),
+                                    )
+                                    .truncate(),
+                                );
+                            });
+                        });
+                        ui.add_space(6.0);
+                        let gap = 4.0;
+                        let button = (ui.available_width() - gap) * 0.5;
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap;
+                            if modal_flat_button(
+                                ui,
+                                Icon::Image,
+                                t(lang, "choose_image"),
+                                egui::vec2(button, 30.0),
+                            ) {
+                                if let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Images", &["png", "jpg", "jpeg"])
+                                    .pick_file()
+                                {
+                                    assign.icon = Some(path);
+                                    assign.clear_icon = false;
+                                }
+                            }
+                            if modal_flat_button(
+                                ui,
+                                Icon::Refresh,
+                                t(lang, "use_automatic"),
+                                egui::vec2(button, 30.0),
+                            ) {
+                                assign.icon = None;
+                                assign.clear_icon = true;
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(t(lang, "auto_icon_note"))
+                                .size(11.0)
+                                .color(palette.muted),
+                        );
                     });
-                    if widgets::icon_button(
-                        ui,
-                        Icon::Close,
-                        t(lang, "cancel"),
-                        BtnKind::Secondary,
-                        button,
-                    )
-                    .clicked()
-                    {
-                        cancel = true;
-                    }
-                });
+
+                // Edge-to-edge action bar, sharing the sheet's bottom corners.
+                let (bar, _) = ui.allocate_exact_size(egui::vec2(width, 40.0), Sense::hover());
+                let half = bar.width() * 0.5;
+                let save_rect =
+                    Rect::from_min_max(bar.min, egui::pos2(bar.left() + half, bar.bottom()));
+                let cancel_rect =
+                    Rect::from_min_max(egui::pos2(bar.left() + half, bar.top()), bar.max);
+                let empty = assign.name.trim().is_empty();
+                confirm = modal_action_button(
+                    ui,
+                    save_rect,
+                    Icon::Check,
+                    t(lang, "save"),
+                    palette.control_accent,
+                    icons::lerp_color(palette.control_accent, Color32::WHITE, 0.08),
+                    egui::CornerRadius {
+                        nw: INNER_PX,
+                        ne: INNER_PX,
+                        sw: OUTER_PX,
+                        se: INNER_PX,
+                    },
+                    Color32::WHITE,
+                    !empty,
+                    "assign_save",
+                );
+                cancel = modal_action_button(
+                    ui,
+                    cancel_rect,
+                    Icon::Close,
+                    t(lang, "cancel"),
+                    Color32::from_rgba_unmultiplied(
+                        palette.well.r(),
+                        palette.well.g(),
+                        palette.well.b(),
+                        230,
+                    ),
+                    icons::lerp_color(palette.well, palette.text, 0.07),
+                    egui::CornerRadius {
+                        nw: INNER_PX,
+                        ne: INNER_PX,
+                        sw: INNER_PX,
+                        se: OUTER_PX,
+                    },
+                    palette.text,
+                    true,
+                    "assign_cancel",
+                );
             });
         if confirm && !assign.name.trim().is_empty() {
             self.assign = None;
@@ -660,4 +764,98 @@ impl Gallery {
         }
         Vec::new()
     }
+}
+
+fn modal_flat_button(ui: &mut egui::Ui, icon: Icon, label: &str, size: Vec2) -> bool {
+    let palette = Palette::get(ui);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hover = ui
+        .ctx()
+        .animate_bool_responsive(response.id.with("hover"), response.hovered());
+    let fill = icons::lerp_color(palette.well, palette.text, 0.06 * hover);
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+    let color = icons::lerp_color(palette.muted, palette.text, 0.4 + 0.6 * hover);
+    paint_modal_button(ui, rect, icon, label, color, 1.45, 12.5);
+    response.clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn modal_action_button(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    icon: Icon,
+    label: &str,
+    fill: Color32,
+    hover_fill: Color32,
+    radius: egui::CornerRadius,
+    text_color: Color32,
+    enabled: bool,
+    id_salt: &str,
+) -> bool {
+    let palette = Palette::get(ui);
+    let id = ui.make_persistent_id(id_salt);
+    let response = ui.interact(
+        rect,
+        id,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hover = if enabled {
+        ui.ctx()
+            .animate_bool_responsive(id.with("hover"), response.hovered())
+    } else {
+        0.0
+    };
+    let fill = icons::lerp_color(fill, hover_fill, hover);
+    if enabled {
+        ui.painter().rect_filled(rect, radius, fill);
+    } else {
+        ui.painter()
+            .rect_filled(rect, radius, icons::lerp_color(fill, palette.well, 0.55));
+    }
+    let color = if enabled {
+        text_color
+    } else {
+        icons::lerp_color(text_color, palette.muted, 0.8)
+    };
+    paint_modal_button(ui, rect, icon, label, color, 1.5, 13.0);
+    let clicked = enabled && response.clicked();
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    clicked
+}
+
+fn paint_modal_button(
+    ui: &egui::Ui,
+    rect: Rect,
+    icon: Icon,
+    label: &str,
+    color: Color32,
+    icon_width: f32,
+    font_size: f32,
+) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(font_size), color);
+    let icon_size = 15.0;
+    let gap = 6.0;
+    let total = icon_size + gap + galley.size().x;
+    let left = rect.center().x - total * 0.5;
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(left + icon_size * 0.5, rect.center().y),
+        Vec2::splat(icon_size),
+    );
+    icons::paint(ui.painter(), icon, icon_rect, color, icon_width);
+    ui.painter().galley(
+        egui::pos2(
+            left + icon_size + gap,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
 }
