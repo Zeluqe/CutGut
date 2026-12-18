@@ -20,34 +20,28 @@ impl CutGutApp {
             return;
         };
         let palette = Palette::get(ui);
-        let frame = egui::Frame::new()
-            .fill(theme::opaque_window_fill(ui.style()))
-            .stroke(Stroke::new(1.0_f32, palette.line))
-            .corner_radius(egui::CornerRadius::same(10))
-            .shadow(egui::Shadow::default())
-            .inner_margin(18.0);
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("recorder_audio_list_info"))
-            .frame(frame)
+            .frame(widgets::modal_frame(palette))
             .show(ui.ctx(), |ui| {
                 ui.set_width(380.0);
-                ui.label(
-                    RichText::new(t(lang, title_key))
-                        .strong()
-                        .size(16.0)
-                        .color(palette.text),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(t(lang, hint_key))
-                        .size(13.0)
-                        .color(palette.muted),
-                );
-                ui.add_space(4.0);
-                ui.separator();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = ui.button(t(lang, "close")).clicked();
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                widgets::modal_header(ui, Icon::Audio, t(lang, title_key), None);
+                widgets::modal_body(ui, |ui| {
+                    ui.label(
+                        RichText::new(t(lang, hint_key))
+                            .size(13.0)
+                            .color(palette.muted),
+                    );
                 });
+                close = widgets::modal_actions(
+                    ui,
+                    &[widgets::ModalAction::new(
+                        Icon::Close,
+                        t(lang, "close"),
+                        BtnKind::Secondary,
+                    )],
+                ) == Some(0);
             });
         if close || modal.should_close() {
             self.audio_list_info = None;

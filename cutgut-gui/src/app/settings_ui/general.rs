@@ -1543,43 +1543,38 @@ impl CutGutApp {
     /// never overlaps the settings rows behind it.
     fn encoder_info_window(&mut self, ui: &mut egui::Ui, lang: Lang) {
         let palette = Palette::get(ui);
-        let frame = egui::Frame::new()
-            .fill(theme::opaque_window_fill(ui.style()))
-            .stroke(Stroke::new(1.0_f32, palette.line))
-            .corner_radius(egui::CornerRadius::same(10))
-            .shadow(egui::Shadow::default())
-            .inner_margin(18.0);
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("recorder_encoder_info"))
-            .frame(frame)
+            .frame(widgets::modal_frame(palette))
             .show(ui.ctx(), |ui| {
                 ui.set_width(380.0);
-                ui.label(
-                    RichText::new(t(lang, "recorder_encoder"))
-                        .strong()
-                        .size(16.0)
-                        .color(palette.text),
-                );
-                ui.add_space(8.0);
-                for (lead, body) in [
-                    (
-                        t(lang, "recorder_encoder_auto"),
-                        t(lang, "recorder_encoder_info_auto"),
-                    ),
-                    (
-                        "NVENC \u{b7} AMF \u{b7} QSV",
-                        t(lang, "recorder_encoder_info_hw"),
-                    ),
-                    ("CPU", t(lang, "recorder_encoder_info_cpu")),
-                ] {
-                    ui.label(RichText::new(lead).strong().size(13.0).color(palette.text));
-                    ui.label(RichText::new(body).size(12.5).color(palette.muted));
-                    ui.add_space(6.0);
-                }
-                ui.separator();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = ui.button(t(lang, "close")).clicked();
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                widgets::modal_header(ui, Icon::Clapper, t(lang, "recorder_encoder"), None);
+                widgets::modal_body(ui, |ui| {
+                    for (lead, body) in [
+                        (
+                            t(lang, "recorder_encoder_auto"),
+                            t(lang, "recorder_encoder_info_auto"),
+                        ),
+                        (
+                            "NVENC \u{b7} AMF \u{b7} QSV",
+                            t(lang, "recorder_encoder_info_hw"),
+                        ),
+                        ("CPU", t(lang, "recorder_encoder_info_cpu")),
+                    ] {
+                        ui.label(RichText::new(lead).strong().size(13.0).color(palette.text));
+                        ui.label(RichText::new(body).size(12.5).color(palette.muted));
+                        ui.add_space(6.0);
+                    }
                 });
+                close = widgets::modal_actions(
+                    ui,
+                    &[widgets::ModalAction::new(
+                        Icon::Close,
+                        t(lang, "close"),
+                        BtnKind::Secondary,
+                    )],
+                ) == Some(0);
             });
         if close || modal.should_close() {
             self.encoder_info_open = false;

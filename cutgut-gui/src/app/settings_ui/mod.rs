@@ -311,7 +311,7 @@ impl CutGutApp {
         // sidebar can be darker than the content area.
         let frame = theme::dialog(&style)
             .inner_margin(0)
-            .corner_radius(12)
+            .corner_radius(theme::modal::RADIUS)
             .fill(egui::Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
             .shadow(shadow);
@@ -496,7 +496,11 @@ impl CutGutApp {
 
                 ui.painter().set(
                     panel_bg,
-                    egui::Shape::rect_filled(full, 12, theme::glass_panel(palette)),
+                    egui::Shape::rect_filled(
+                        full,
+                        theme::modal::RADIUS,
+                        theme::glass_panel(palette),
+                    ),
                 );
                 // Both washes are queued behind the content: the sheet reads as a
                 // material, while the text on it stays exactly as crisp.
@@ -509,8 +513,8 @@ impl CutGutApp {
                     egui::Shape::rect_filled(
                         band,
                         egui::CornerRadius {
-                            nw: 12,
-                            sw: 12,
+                            nw: theme::modal::RADIUS,
+                            sw: theme::modal::RADIUS,
                             ne: 0,
                             se: 0,
                         },

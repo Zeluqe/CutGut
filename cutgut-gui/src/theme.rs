@@ -371,8 +371,15 @@ fn configure_visuals(style: &mut egui::Style, palette: Palette, control_radius: 
     visuals.hyperlink_color = palette.accent;
     visuals.warn_fg_color = palette.accent;
     visuals.error_fg_color = palette.danger;
-    visuals.selection.bg_fill = palette.accent_tint;
-    visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+        palette.control_accent.r(),
+        palette.control_accent.g(),
+        palette.control_accent.b(),
+        140,
+    );
+    // Selected text keeps a readable colour; width 0 removes the 1 px focus
+    // outline TextEdit would otherwise draw from this stroke.
+    visuals.selection.stroke = Stroke::new(0.0_f32, palette.text);
     visuals.window_corner_radius = CornerRadius::same(8);
     visuals.menu_corner_radius = CornerRadius::same(8);
     visuals.window_stroke = Stroke::NONE;
@@ -430,6 +437,83 @@ pub fn opaque_window_fill(style: &egui::Style) -> Color32 {
 
 pub fn dialog(style: &egui::Style) -> Frame {
     Frame::window(style).inner_margin(5).corner_radius(8)
+}
+
+/// The one sheet used by every modal: body, header, recessed fields and flat
+/// controls. Dark values are the product palette; light values are derived
+/// from the active theme so the light appearance keeps its contrast.
+pub mod modal {
+    use super::Palette;
+    use eframe::egui::Color32;
+
+    pub const RADIUS: u8 = 7;
+    pub const HEADER_HEIGHT: f32 = 40.0;
+    pub const FOOTER_HEIGHT: f32 = 40.0;
+    pub const PAD: i8 = 14;
+
+    fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+        Color32::from_rgb(r, g, b)
+    }
+
+    fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+
+    pub fn body(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgba(30, 30, 36, 232)
+        } else {
+            rgba(251, 251, 252, 246)
+        }
+    }
+
+    pub fn header(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgba(44, 44, 52, 235)
+        } else {
+            rgba(233, 235, 239, 248)
+        }
+    }
+
+    pub fn field(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(16, 16, 20)
+        } else {
+            rgb(245, 246, 248)
+        }
+    }
+
+    pub fn field_hover(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(22, 22, 28)
+        } else {
+            rgb(238, 240, 244)
+        }
+    }
+
+    pub fn control(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(52, 52, 62)
+        } else {
+            rgb(225, 227, 232)
+        }
+    }
+
+    pub fn control_hover(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(68, 68, 80)
+        } else {
+            rgb(213, 216, 222)
+        }
+    }
+
+    pub fn section(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(190, 194, 204)
+        } else {
+            palette.muted
+        }
+    }
 }
 
 /// Settings glass: the dialog is a translucent sheet over the blurred gallery,
@@ -501,39 +585,6 @@ pub fn glass_edge(palette: Palette, alpha: u8) -> Color32 {
     } else {
         Color32::from_black_alpha(alpha)
     }
-}
-
-/// Paints the rim of a glass surface: a faint outline, a bright reflection on
-/// the top edge and an almost invisible bottom edge.
-pub fn paint_glass_rim(painter: &egui::Painter, rect: Rect, radius: u8, palette: Palette) {
-    let inset = f32::from(radius) * 0.5;
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(
-            1.0_f32,
-            glass_edge(palette, if palette.dark { 34 } else { 26 }),
-        ),
-        egui::StrokeKind::Inside,
-    );
-    let top = Rect::from_min_max(
-        pos2(rect.left() + inset, rect.top() + 0.5),
-        pos2(rect.right() - inset, rect.top() + 1.5),
-    );
-    painter.rect_filled(
-        top,
-        0,
-        glass_edge(palette, if palette.dark { 58 } else { 40 }),
-    );
-    let bottom = Rect::from_min_max(
-        pos2(rect.left() + inset, rect.bottom() - 1.5),
-        pos2(rect.right() - inset, rect.bottom() - 0.5),
-    );
-    painter.rect_filled(
-        bottom,
-        0,
-        glass_edge(palette, if palette.dark { 8 } else { 6 }),
-    );
 }
 
 /// A single faint wash of the accent across the top edge of the sheet.

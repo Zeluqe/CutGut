@@ -42,88 +42,87 @@ impl Gallery {
         };
         let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
         let known = self.library.all_tags();
+        let count_text = clip_count(lang, paths.len());
         let mut close = false;
         let mut toggles: Vec<(String, bool)> = Vec::new();
         let mut add = false;
         let mut remove: Option<String> = None;
         let modal = egui::Modal::new(egui::Id::new("edit_tags"))
-            .frame(theme::dialog(&ctx.style()))
+            .frame(widgets::modal_frame(palette))
             .show(ctx, |ui| {
                 ui.set_width(420.0);
-                widgets::heading(ui, Icon::Star, t(lang, "edit_tags"));
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new(format!("{} {}", paths.len(), t(lang, "clips_short")))
-                        .size(12.0)
-                        .color(palette.muted),
-                );
-                ui.add_space(8.0);
-                if known.is_empty() {
-                    ui.label(
-                        RichText::new(t(lang, "no_tags_yet"))
-                            .size(12.0)
-                            .color(palette.muted),
-                    );
-                } else {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                        for tag in &known {
-                            let all_have = paths.iter().all(|path| self.library.has_tag(path, tag));
-                            let any_have = paths.iter().any(|path| self.library.has_tag(path, tag));
-                            let label = if all_have {
-                                format!("{tag}  ×")
-                            } else if any_have {
-                                format!("{tag}  –")
-                            } else {
-                                tag.clone()
-                            };
-                            if widgets::tag_pill(ui, &label, all_have).clicked() {
-                                toggles.push((tag.clone(), !all_have));
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                widgets::modal_header(ui, Icon::Tag, t(lang, "edit_tags"), Some(&count_text));
+                widgets::modal_body(ui, |ui| {
+                    if known.is_empty() {
+                        ui.label(
+                            RichText::new(t(lang, "no_tags_yet"))
+                                .size(12.0)
+                                .color(palette.muted),
+                        );
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                            for tag in &known {
+                                let all_have =
+                                    paths.iter().all(|path| self.library.has_tag(path, tag));
+                                let any_have =
+                                    paths.iter().any(|path| self.library.has_tag(path, tag));
+                                let label = if all_have {
+                                    format!("{tag}  ×")
+                                } else if any_have {
+                                    format!("{tag}  –")
+                                } else {
+                                    tag.clone()
+                                };
+                                if widgets::tag_pill(ui, &label, all_have).clicked() {
+                                    toggles.push((tag.clone(), !all_have));
+                                }
+                                if any_have
+                                    && widgets::modal_flat_button(
+                                        ui,
+                                        Icon::Close,
+                                        "",
+                                        egui::vec2(24.0, 24.0),
+                                        BtnKind::Ghost,
+                                    )
+                                {
+                                    remove = Some(tag.clone());
+                                }
                             }
-                            if any_have
-                                && ui
-                                    .small_button("×")
-                                    .on_hover_text(t(lang, "remove_tag"))
-                                    .clicked()
-                            {
-                                remove = Some(tag.clone());
-                            }
-                        }
+                        });
+                    }
+                    ui.add_space(9.0);
+                    ui.horizontal(|ui| {
+                        let field = (ui.available_width() - 94.0).max(80.0);
+                        let entry = widgets::modal_text_field_sized(
+                            ui,
+                            &mut buffer,
+                            t(lang, "tag_hint"),
+                            field,
+                        );
+                        add = entry.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        add |= widgets::modal_flat_button(
+                            ui,
+                            Icon::Plus,
+                            t(lang, "add_tag"),
+                            egui::vec2(86.0, 30.0),
+                            BtnKind::Primary,
+                        );
                     });
-                }
-                ui.add_space(9.0);
-                ui.horizontal(|ui| {
-                    let entry = ui.add(
-                        egui::TextEdit::singleline(&mut buffer)
-                            .margin(egui::Margin::symmetric(9, 7))
-                            .desired_width(ui.available_width() - 92.0)
-                            .hint_text(t(lang, "tag_hint")),
-                    );
-                    add =
-                        entry.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    add |= widgets::icon_button(
-                        ui,
-                        Icon::Plus,
-                        t(lang, "add_tag"),
-                        BtnKind::Primary,
-                        86.0,
-                    )
-                    .clicked();
                 });
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if widgets::icon_button(
-                        ui,
+                if widgets::modal_actions(
+                    ui,
+                    &[widgets::ModalAction::new(
                         Icon::Check,
                         t(lang, "done"),
                         BtnKind::Secondary,
-                        ui.available_width(),
-                    )
-                    .clicked()
-                    {
-                        close = true;
-                    }
-                });
+                    )],
+                ) == Some(0)
+                {
+                    close = true;
+                }
             });
         let mut library = self.library.clone();
         for (tag, on) in toggles {
@@ -186,84 +185,87 @@ impl Gallery {
         let mut close = false;
         let name_problem = !folder_name.trim().is_empty()
             && cutgut::media::check_file_name(folder_name.trim()).is_err();
+        let count_text = clip_count(lang, paths.len());
         let modal = egui::Modal::new(egui::Id::new("move_to"))
-            .frame(theme::dialog(&ctx.style()))
+            .frame(widgets::modal_frame(palette))
             .show(ctx, |ui| {
                 ui.set_width(460.0);
-                widgets::heading(ui, Icon::Folder, t(lang, "move_to"));
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new(format!("{} {}", paths.len(), t(lang, "clips_short")))
-                        .size(12.0)
-                        .color(palette.muted),
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new(t(lang, "choose_folder")).color(palette.muted));
-                egui::ScrollArea::vertical()
-                    .id_salt("move_to_folders")
-                    .max_height(190.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if folders.is_empty() {
-                            ui.label(
-                                RichText::new(t(lang, "no_folders_yet"))
-                                    .size(12.0)
-                                    .color(palette.muted),
-                            );
-                        }
-                        for folder in &folders {
-                            let label = folder
-                                .strip_prefix(
-                                    roots.first().map(PathBuf::as_path).unwrap_or(Path::new("")),
-                                )
-                                .map(|relative| relative.to_string_lossy().into_owned())
-                                .unwrap_or_else(|_| folder.to_string_lossy().into_owned());
-                            if widgets::menu_row(ui, Some(Icon::Folder), &label, false).clicked() {
-                                destination = Some(folder.clone());
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                widgets::modal_header(ui, Icon::MoveFolder, t(lang, "move_to"), Some(&count_text));
+                widgets::modal_body(ui, |ui| {
+                    widgets::modal_section(ui, t(lang, "choose_folder"));
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("move_to_folders")
+                        .max_height(190.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if folders.is_empty() {
+                                ui.label(
+                                    RichText::new(t(lang, "no_folders_yet"))
+                                        .size(12.0)
+                                        .color(palette.muted),
+                                );
                             }
-                        }
-                    });
-                ui.add_space(9.0);
-                ui.label(RichText::new(t(lang, "new_folder")).color(palette.muted));
-                ui.horizontal(|ui| {
-                    let entry = ui.add(
-                        egui::TextEdit::singleline(&mut folder_name)
-                            .margin(egui::Margin::symmetric(9, 7))
-                            .desired_width(ui.available_width() - 106.0)
-                            .hint_text(t(lang, "folder_name_hint")),
-                    );
-                    let valid = !folder_name.trim().is_empty() && !name_problem;
-                    create = entry.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                        && valid;
-                    ui.add_enabled_ui(valid, |ui| {
-                        create |= widgets::icon_button(
+                            for folder in &folders {
+                                let label = folder
+                                    .strip_prefix(
+                                        roots
+                                            .first()
+                                            .map(PathBuf::as_path)
+                                            .unwrap_or(Path::new("")),
+                                    )
+                                    .map(|relative| relative.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|_| folder.to_string_lossy().into_owned());
+                                if widgets::menu_row(ui, Some(Icon::Folder), &label, false)
+                                    .clicked()
+                                {
+                                    destination = Some(folder.clone());
+                                }
+                            }
+                        });
+                    ui.add_space(9.0);
+                    widgets::modal_section(ui, t(lang, "new_folder"));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let field = (ui.available_width() - 108.0).max(90.0);
+                        let entry = widgets::modal_text_field_sized(
+                            ui,
+                            &mut folder_name,
+                            t(lang, "folder_name_hint"),
+                            field,
+                        );
+                        let valid = !folder_name.trim().is_empty() && !name_problem;
+                        create = entry.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                            && valid;
+                        create |= widgets::modal_flat_button_enabled(
                             ui,
                             Icon::Plus,
                             t(lang, "create"),
+                            egui::vec2(100.0, 30.0),
                             BtnKind::Primary,
-                            100.0,
-                        )
-                        .clicked();
+                            valid,
+                        );
                     });
+                    if name_problem {
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(t(lang, "invalid_name"))
+                                .size(11.5)
+                                .color(palette.danger),
+                        );
+                    }
                 });
-                if name_problem {
-                    ui.label(
-                        RichText::new(t(lang, "invalid_name"))
-                            .size(11.5)
-                            .color(palette.danger),
-                    );
-                }
-                ui.add_space(10.0);
-                if widgets::icon_button(
+                if widgets::modal_actions(
                     ui,
-                    Icon::Close,
-                    t(lang, "cancel"),
-                    BtnKind::Secondary,
-                    ui.available_width(),
-                )
-                .clicked()
+                    &[widgets::ModalAction::new(
+                        Icon::Close,
+                        t(lang, "cancel"),
+                        BtnKind::Secondary,
+                    )],
+                ) == Some(0)
                 {
                     close = true;
                 }

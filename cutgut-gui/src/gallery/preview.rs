@@ -907,12 +907,10 @@ impl Gallery {
         );
         let pill = Rect::from_center_size(center, size);
         if Rect::intersect(pill, area).height() > 1.0 {
-            painter.rect_filled(pill, 6, Color32::from_black_alpha((165.0 * alpha) as u8));
-            painter.rect_stroke(
+            painter.rect_filled(
                 pill,
-                10,
-                Stroke::new(1.0_f32, Color32::from_white_alpha((34.0 * alpha) as u8)),
-                egui::StrokeKind::Inside,
+                theme::modal::RADIUS,
+                Color32::from_black_alpha((165.0 * alpha) as u8),
             );
             painter.galley(pill.center() - galley.size() * 0.5, galley, Color32::WHITE);
         }
