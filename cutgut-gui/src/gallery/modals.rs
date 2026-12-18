@@ -58,187 +58,178 @@ impl Gallery {
         let mut cancel = false;
         let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
         let count_text = clip_count(lang, assign.paths.len());
-        let modal = egui::Modal::new(egui::Id::new("assign_game"))
-            .frame(widgets::modal_frame(palette))
-            .show(ctx, |ui| {
-                ui.set_width(430.0);
+        let modal = widgets::modal("assign_game", palette).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            widgets::modal_header(ui, Icon::Gamepad, t(lang, "assign_game"), Some(&count_text));
+            widgets::modal_body(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                widgets::modal_header(ui, Icon::Gamepad, t(lang, "assign_game"), Some(&count_text));
-                widgets::modal_body(ui, |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    widgets::modal_section(ui, t(lang, "game_name"));
-                    ui.add_space(4.0);
+                widgets::modal_section(ui, t(lang, "game_name"));
+                ui.add_space(4.0);
 
-                    // Read these keys before the text field: while the list is
-                    // open, Enter and the arrows belong to the suggestions.
-                    if assign.suggestions_open {
-                        let rows = game_suggestions(&assign.name, &existing, &known);
-                        let mut close_list = false;
-                        let mut step = 0_i32;
-                        let mut accept = false;
-                        ui.input_mut(|input| {
-                            if input.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
-                                close_list = true;
-                            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
-                            {
-                                step = 1;
-                            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                                step = -1;
-                            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
-                                accept = true;
-                            }
-                        });
-                        if close_list {
+                // Read these keys before the text field: while the list is
+                // open, Enter and the arrows belong to the suggestions.
+                if assign.suggestions_open {
+                    let rows = game_suggestions(&assign.name, &existing, &known);
+                    let mut close_list = false;
+                    let mut step = 0_i32;
+                    let mut accept = false;
+                    ui.input_mut(|input| {
+                        if input.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                            close_list = true;
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                            step = 1;
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                            step = -1;
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
+                            accept = true;
+                        }
+                    });
+                    if close_list {
+                        assign.suggestions_open = false;
+                    }
+                    if step != 0 && !rows.is_empty() {
+                        let len = rows.len();
+                        assign.highlight = if step > 0 {
+                            (assign.highlight + 1) % len
+                        } else {
+                            (assign.highlight + len - 1) % len
+                        };
+                        assign.scroll_to_highlight = true;
+                    }
+                    if accept {
+                        if let Some(row) =
+                            rows.get(assign.highlight.min(rows.len().saturating_sub(1)))
+                        {
+                            assign.name = row.name.clone();
                             assign.suggestions_open = false;
-                        }
-                        if step != 0 && !rows.is_empty() {
-                            let len = rows.len();
-                            assign.highlight = if step > 0 {
-                                (assign.highlight + 1) % len
-                            } else {
-                                (assign.highlight + len - 1) % len
-                            };
-                            assign.scroll_to_highlight = true;
-                        }
-                        if accept {
-                            if let Some(row) =
-                                rows.get(assign.highlight.min(rows.len().saturating_sub(1)))
-                            {
-                                assign.name = row.name.clone();
-                                assign.suggestions_open = false;
-                                assign.highlight = 0;
-                            }
+                            assign.highlight = 0;
                         }
                     }
+                }
 
-                    let entry =
-                        widgets::modal_text_field(ui, &mut assign.name, t(lang, "game_name_hint"));
-                    if entry.clicked() || entry.gained_focus() {
-                        assign.suggestions_open = true;
-                    }
-                    if entry.changed() {
-                        assign.suggestions_open = true;
-                        assign.highlight = 0;
-                        assign.scroll_to_highlight = false;
-                    }
+                let entry =
+                    widgets::modal_text_field(ui, &mut assign.name, t(lang, "game_name_hint"));
+                if entry.clicked() || entry.gained_focus() {
+                    assign.suggestions_open = true;
+                }
+                if entry.changed() {
+                    assign.suggestions_open = true;
+                    assign.highlight = 0;
+                    assign.scroll_to_highlight = false;
+                }
 
-                    if assign.suggestions_open {
-                        let rows = game_suggestions(&assign.name, &existing, &known);
-                        if assign.highlight >= rows.len() {
-                            assign.highlight = rows.len().saturating_sub(1);
-                        }
-                        egui::Frame::new()
-                            .fill(theme::modal::field(palette))
-                            .corner_radius(CornerRadius::ZERO)
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                egui::ScrollArea::vertical()
-                                    .id_salt("assign_game_suggestions")
-                                    .max_height(180.0)
-                                    .auto_shrink([false, true])
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        for (index, row) in rows.iter().enumerate() {
-                                            let response = game_suggestion_row(
-                                                ui,
-                                                game_icons,
-                                                row,
-                                                index == assign.highlight,
-                                                lang,
-                                            );
-                                            if assign.scroll_to_highlight
-                                                && index == assign.highlight
-                                            {
-                                                response.scroll_to_me(Some(Align::Center));
-                                            }
-                                            if response.clicked() {
-                                                assign.name = row.name.clone();
-                                                assign.suggestions_open = false;
-                                                assign.highlight = 0;
-                                            }
+                if assign.suggestions_open {
+                    let rows = game_suggestions(&assign.name, &existing, &known);
+                    if assign.highlight >= rows.len() {
+                        assign.highlight = rows.len().saturating_sub(1);
+                    }
+                    egui::Frame::new()
+                        .fill(theme::modal::field(palette))
+                        .corner_radius(CornerRadius::ZERO)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::ScrollArea::vertical()
+                                .id_salt("assign_game_suggestions")
+                                .max_height(180.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    for (index, row) in rows.iter().enumerate() {
+                                        let response = game_suggestion_row(
+                                            ui,
+                                            game_icons,
+                                            row,
+                                            index == assign.highlight,
+                                            lang,
+                                        );
+                                        if assign.scroll_to_highlight && index == assign.highlight {
+                                            response.scroll_to_me(Some(Align::Center));
                                         }
-                                    });
-                            });
-                        assign.scroll_to_highlight = false;
-                    }
-
-                    ui.add_space(8.0);
-                    let icon_name = if let Some(path) = assign.icon.as_ref() {
-                        file_name(path)
-                    } else if assign.clear_icon {
-                        t(lang, "icon_automatic").to_owned()
-                    } else {
-                        existing_icon
-                            .as_ref()
-                            .map(|path| file_name(path))
-                            .unwrap_or_else(|| t(lang, "icon_automatic").to_owned())
-                    };
-                    // Label on the left, value on the right - one row, no gap.
-                    ui.horizontal(|ui| {
-                        widgets::modal_section(ui, t(lang, "game_icon"));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(icon_name).size(11.5).color(palette.muted),
-                                )
-                                .truncate(),
-                            );
+                                        if response.clicked() {
+                                            assign.name = row.name.clone();
+                                            assign.suggestions_open = false;
+                                            assign.highlight = 0;
+                                        }
+                                    }
+                                });
                         });
+                    assign.scroll_to_highlight = false;
+                }
+
+                ui.add_space(8.0);
+                let icon_name = if let Some(path) = assign.icon.as_ref() {
+                    file_name(path)
+                } else if assign.clear_icon {
+                    t(lang, "icon_automatic").to_owned()
+                } else {
+                    existing_icon
+                        .as_ref()
+                        .map(|path| file_name(path))
+                        .unwrap_or_else(|| t(lang, "icon_automatic").to_owned())
+                };
+                // Label on the left, value on the right - one row, no gap.
+                ui.horizontal(|ui| {
+                    widgets::modal_section(ui, t(lang, "game_icon"));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(icon_name).size(11.5).color(palette.muted),
+                            )
+                            .truncate(),
+                        );
                     });
-                    ui.add_space(6.0);
-                    let gap = 4.0;
-                    let button = (ui.available_width() - gap) * 0.5;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        if widgets::modal_flat_button(
-                            ui,
-                            Icon::Image,
-                            t(lang, "choose_image"),
-                            egui::vec2(button, 30.0),
-                            BtnKind::Secondary,
-                        ) {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Images", &["png", "jpg", "jpeg"])
-                                .pick_file()
-                            {
-                                assign.icon = Some(path);
-                                assign.clear_icon = false;
-                            }
-                        }
-                        if widgets::modal_flat_button(
-                            ui,
-                            Icon::Refresh,
-                            t(lang, "use_automatic"),
-                            egui::vec2(button, 30.0),
-                            BtnKind::Secondary,
-                        ) {
-                            assign.icon = None;
-                            assign.clear_icon = true;
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(t(lang, "auto_icon_note"))
-                            .size(11.0)
-                            .color(palette.muted),
-                    );
                 });
-                let empty = assign.name.trim().is_empty();
-                let clicked = widgets::modal_actions(
-                    ui,
-                    &[
-                        widgets::ModalAction::new(Icon::Check, t(lang, "save"), BtnKind::Primary)
-                            .enabled(!empty),
-                        widgets::ModalAction::new(
-                            Icon::Close,
-                            t(lang, "cancel"),
-                            BtnKind::Secondary,
-                        ),
-                    ],
+                ui.add_space(6.0);
+                let gap = 4.0;
+                let button = (ui.available_width() - gap) * 0.5;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    if widgets::modal_flat_button(
+                        ui,
+                        Icon::Image,
+                        t(lang, "choose_image"),
+                        egui::vec2(button, 30.0),
+                        BtnKind::Secondary,
+                    ) {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Images", &["png", "jpg", "jpeg"])
+                            .pick_file()
+                        {
+                            assign.icon = Some(path);
+                            assign.clear_icon = false;
+                        }
+                    }
+                    if widgets::modal_flat_button(
+                        ui,
+                        Icon::Refresh,
+                        t(lang, "use_automatic"),
+                        egui::vec2(button, 30.0),
+                        BtnKind::Secondary,
+                    ) {
+                        assign.icon = None;
+                        assign.clear_icon = true;
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(t(lang, "auto_icon_note"))
+                        .size(11.0)
+                        .color(palette.muted),
                 );
-                confirm = clicked == Some(0);
-                cancel = clicked == Some(1);
             });
+            let empty = assign.name.trim().is_empty();
+            let clicked = widgets::modal_actions(
+                ui,
+                &[
+                    widgets::ModalAction::new(Icon::Check, t(lang, "save"), BtnKind::Primary)
+                        .enabled(!empty),
+                    widgets::ModalAction::new(Icon::Close, t(lang, "cancel"), BtnKind::Secondary),
+                ],
+            );
+            confirm = clicked == Some(0);
+            cancel = clicked == Some(1);
+        });
         let should_close = modal.should_close();
         if confirm && !assign.name.trim().is_empty() {
             self.apply_assign(assign, lang);
@@ -330,37 +321,31 @@ impl Gallery {
             let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
             let mut confirm = false;
             let mut cancel = false;
-            let modal = egui::Modal::new(egui::Id::new("rename"))
-                .frame(widgets::modal_frame(palette))
-                .show(ctx, |ui| {
-                    ui.set_width(380.0);
-                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    widgets::modal_header(ui, Icon::Pencil, t(lang, "rename"), None);
-                    widgets::modal_body(ui, |ui| {
-                        widgets::modal_section(ui, t(lang, "new_name"));
-                        ui.add_space(4.0);
-                        let entry = widgets::modal_text_field(ui, buffer, "");
-                        confirm = entry.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    });
-                    let clicked = widgets::modal_actions(
-                        ui,
-                        &[
-                            widgets::ModalAction::new(
-                                Icon::Check,
-                                t(lang, "save"),
-                                BtnKind::Primary,
-                            ),
-                            widgets::ModalAction::new(
-                                Icon::Close,
-                                t(lang, "cancel"),
-                                BtnKind::Secondary,
-                            ),
-                        ],
-                    );
-                    confirm |= clicked == Some(0);
-                    cancel = clicked == Some(1);
+            let modal = widgets::modal("rename", palette).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                widgets::modal_header(ui, Icon::Pencil, t(lang, "rename"), None);
+                widgets::modal_body(ui, |ui| {
+                    widgets::modal_section(ui, t(lang, "new_name"));
+                    ui.add_space(4.0);
+                    let entry = widgets::modal_text_field(ui, buffer, "");
+                    confirm =
+                        entry.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 });
+                let clicked = widgets::modal_actions(
+                    ui,
+                    &[
+                        widgets::ModalAction::new(Icon::Check, t(lang, "save"), BtnKind::Primary),
+                        widgets::ModalAction::new(
+                            Icon::Close,
+                            t(lang, "cancel"),
+                            BtnKind::Secondary,
+                        ),
+                    ],
+                );
+                confirm |= clicked == Some(0);
+                cancel = clicked == Some(1);
+            });
             if confirm {
                 if let Some((path, name)) = self.rename.clone() {
                     match self.perform_rename(&path, &name, lang) {
@@ -377,93 +362,86 @@ impl Gallery {
             let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
             let mut confirm = false;
             let mut cancel = false;
-            let modal = egui::Modal::new(egui::Id::new("delete"))
-                .frame(widgets::modal_frame(palette))
-                .show(ctx, |ui| {
-                    ui.set_width(392.0);
-                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    let title = if paths.len() > 1 {
-                        t(lang, "confirm_delete_many")
-                    } else {
-                        t(lang, "confirm_delete")
-                    };
-                    widgets::modal_header(ui, Icon::Trash, title, None);
-                    widgets::modal_body(ui, |ui| {
-                        // The files themselves get their own card, so it is
-                        // obvious what the dialog is about even when several
-                        // clips are selected.
-                        let clips: Vec<Clip> = self
-                            .all_clips()
-                            .filter(|clip| paths.iter().any(|path| clip.path == Path::new(path)))
-                            .cloned()
-                            .collect();
-                        egui::Frame::new()
-                            .fill(theme::modal::field(palette))
-                            .corner_radius(egui::CornerRadius::same(theme::modal::RADIUS))
-                            .inner_margin(egui::Margin::symmetric(11, 9))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                for (index, path) in paths.iter().take(4).enumerate() {
-                                    if index > 0 {
-                                        ui.add_space(3.0);
-                                    }
-                                    let name = Path::new(path)
-                                        .file_name()
-                                        .unwrap_or_default()
-                                        .to_string_lossy()
-                                        .into_owned();
-                                    ui.add(
-                                        egui::Label::new(RichText::new(name).strong()).truncate(),
-                                    );
-                                }
-                                if paths.len() > 4 {
+            let modal = widgets::modal("delete", palette).show(ctx, |ui| {
+                ui.set_width(392.0);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                let title = if paths.len() > 1 {
+                    t(lang, "confirm_delete_many")
+                } else {
+                    t(lang, "confirm_delete")
+                };
+                widgets::modal_header(ui, Icon::Trash, title, None);
+                widgets::modal_body(ui, |ui| {
+                    // The files themselves get their own card, so it is
+                    // obvious what the dialog is about even when several
+                    // clips are selected.
+                    let clips: Vec<Clip> = self
+                        .all_clips()
+                        .filter(|clip| paths.iter().any(|path| clip.path == Path::new(path)))
+                        .cloned()
+                        .collect();
+                    egui::Frame::new()
+                        .fill(theme::modal::field(palette))
+                        .corner_radius(egui::CornerRadius::same(theme::modal::RADIUS))
+                        .inner_margin(egui::Margin::symmetric(11, 9))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            for (index, path) in paths.iter().take(4).enumerate() {
+                                if index > 0 {
                                     ui.add_space(3.0);
-                                    ui.label(
-                                        RichText::new(format!("+{}", paths.len() - 4))
-                                            .size(11.0)
-                                            .color(palette.muted),
-                                    );
                                 }
-                                let total: u64 = clips.iter().map(|clip| clip.size).sum();
+                                let name = Path::new(path)
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                ui.add(egui::Label::new(RichText::new(name).strong()).truncate());
+                            }
+                            if paths.len() > 4 {
                                 ui.add_space(3.0);
                                 ui.label(
-                                    theme::mono(format!(
-                                        "{}  ·  {:.1} MB",
-                                        if paths.len() > 1 {
-                                            clip_count(lang, paths.len())
-                                        } else {
-                                            clips
-                                                .first()
-                                                .and_then(recording_date)
-                                                .unwrap_or_default()
-                                        },
-                                        total as f64 / 1_000_000.0
-                                    ))
-                                    .size(11.0)
-                                    .color(palette.muted),
+                                    RichText::new(format!("+{}", paths.len() - 4))
+                                        .size(11.0)
+                                        .color(palette.muted),
                                 );
-                            });
-                        ui.add_space(9.0);
-                        ui.label(
-                            RichText::new(t(lang, "delete_warning"))
-                                .size(12.0)
+                            }
+                            let total: u64 = clips.iter().map(|clip| clip.size).sum();
+                            ui.add_space(3.0);
+                            ui.label(
+                                theme::mono(format!(
+                                    "{}  ·  {:.1} MB",
+                                    if paths.len() > 1 {
+                                        clip_count(lang, paths.len())
+                                    } else {
+                                        clips.first().and_then(recording_date).unwrap_or_default()
+                                    },
+                                    total as f64 / 1_000_000.0
+                                ))
+                                .size(11.0)
                                 .color(palette.muted),
-                        );
-                    });
-                    let clicked = widgets::modal_actions(
-                        ui,
-                        &[
-                            widgets::ModalAction::new(Icon::Trash, t(lang, "yes"), BtnKind::Danger),
-                            widgets::ModalAction::new(
-                                Icon::Check,
-                                t(lang, "keep_clip"),
-                                BtnKind::Secondary,
-                            ),
-                        ],
+                            );
+                        });
+                    ui.add_space(9.0);
+                    ui.label(
+                        RichText::new(t(lang, "delete_warning"))
+                            .size(12.0)
+                            .color(palette.muted),
                     );
-                    confirm = clicked == Some(0);
-                    cancel = clicked == Some(1);
                 });
+                let clicked = widgets::modal_actions(
+                    ui,
+                    &[
+                        widgets::ModalAction::new(Icon::Trash, t(lang, "yes"), BtnKind::Danger),
+                        widgets::ModalAction::new(
+                            Icon::Check,
+                            t(lang, "keep_clip"),
+                            BtnKind::Secondary,
+                        ),
+                    ],
+                );
+                confirm = clicked == Some(0);
+                cancel = clicked == Some(1);
+            });
             if confirm {
                 self.delete = None;
                 // If the open clip is among them, the preview should not vanish:
@@ -551,159 +529,156 @@ impl Gallery {
         let mut selected = self.storage_selected.clone();
         let mut delete_clicked = false;
         let mut ignore_clicked = false;
-        let frame = widgets::modal_frame(palette);
-        let modal = egui::Modal::new(egui::Id::new("clip_storage_limit_alert"))
-            .frame(frame)
-            .show(ctx, |ui| {
-                let width = (ctx.content_rect().width() - 24.0).clamp(340.0, 680.0);
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                widgets::modal_header(ui, Icon::Warning, t(lang, "storage_limit_title"), None);
-                widgets::modal_body(ui, |ui| {
-                    ui.label(
-                        RichText::new(
-                            t(lang, "storage_limit_usage")
-                                .replace("{used}", &format_bytes(used))
-                                .replace("{limit}", &limit_gb.to_string())
-                                .replace("{over}", &format_bytes(used.saturating_sub(limit_bytes))),
-                        )
-                        .size(12.5)
-                        .color(palette.danger),
-                    );
-                    // Usage vs limit bar: full-blooded red, because the
-                    // whole point of the dialog is that this bar overflowed.
-                    ui.add_space(6.0);
-                    let (bar, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
-                    let painter = ui.painter();
-                    painter.rect_filled(bar, 5, palette.well);
-                    let fill = (used as f32 / limit_bytes.max(1) as f32).clamp(0.0, 1.0);
-                    if fill > 0.0 {
-                        let filled = Rect::from_min_max(
-                            bar.min,
-                            Pos2::new(bar.min.x + bar.width() * fill, bar.max.y),
-                        );
-                        painter.rect_filled(filled, 5, palette.danger);
-                    }
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(t(lang, "storage_limit_hint"))
-                            .size(12.0)
-                            .color(palette.muted),
-                    );
-                    ui.add_space(8.0);
-                    // Two quick-pick lists side by side: the fastest way
-                    // back under the limit (largest) and the oldest clips,
-                    // which are usually the ones nobody misses any more.
-                    // Both read/write the same selection set.
-                    let col_w = (ui.available_width() - 8.0) / 2.0;
-                    let selected = &mut selected;
-                    ui.horizontal_top(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        for (index, (title_key, clips)) in [
-                            ("storage_limit_largest", &largest),
-                            ("storage_limit_oldest", &oldest),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            if index > 0 {
-                                ui.add_space(8.0);
-                            }
-                            ui.allocate_ui(Vec2::new(col_w, 0.0), |ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(t(lang, title_key))
-                                            .strong()
-                                            .size(13.0)
-                                            .color(palette.text),
-                                    );
-                                    ui.add_space(4.0);
-                                    egui::ScrollArea::vertical()
-                                        .id_salt(title_key)
-                                        .max_height(152.0)
-                                        .auto_shrink([false, true])
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            for clip in clips {
-                                                let mut on = selected.contains(&clip.path);
-                                                ui.horizontal(|ui| {
-                                                    if ui.checkbox(&mut on, "").changed() {
-                                                        if on {
-                                                            selected.insert(clip.path.clone());
-                                                        } else {
-                                                            selected.remove(&clip.path);
-                                                        }
-                                                    }
-                                                    ui.vertical(|ui| {
-                                                        ui.add(
-                                                            egui::Label::new(
-                                                                RichText::new(clip.name())
-                                                                    .size(12.0)
-                                                                    .color(palette.text),
-                                                            )
-                                                            .truncate(),
-                                                        );
-                                                        let date = recording_date(clip)
-                                                            .unwrap_or_else(|| {
-                                                                format_clip_date(clip.mtime)
-                                                            });
-                                                        ui.label(
-                                                            theme::mono(format!(
-                                                                "{}  ·  {}",
-                                                                format_bytes(clip.size),
-                                                                date
-                                                            ))
-                                                            .size(10.5)
-                                                            .color(palette.muted),
-                                                        );
-                                                    });
-                                                });
-                                                ui.add_space(3.0);
-                                            }
-                                        });
-                                });
-                            });
-                        }
-                    });
-                    ui.add_space(8.0);
-                    let free: u64 = selected
-                        .iter()
-                        .map(|path| sizes.get(path).copied().unwrap_or(0))
-                        .sum();
-                    let remaining = used.saturating_sub(free);
-                    let summary = t(lang, "storage_limit_will_free")
-                        .replace("{free}", &format_bytes(free))
-                        .replace("{left}", &format_bytes(remaining))
-                        .replace("{limit}", &limit_gb.to_string());
-                    ui.label(RichText::new(summary).size(12.0).strong().color(
-                        if remaining <= limit_bytes {
-                            palette.good
-                        } else {
-                            palette.danger
-                        },
-                    ));
-                    ui.add_space(10.0);
-                });
-                let clicked = widgets::modal_actions(
-                    ui,
-                    &[
-                        widgets::ModalAction::new(
-                            Icon::Close,
-                            t(lang, "storage_limit_ignore"),
-                            BtnKind::Secondary,
-                        ),
-                        widgets::ModalAction::new(
-                            Icon::Trash,
-                            t(lang, "storage_limit_delete_selected"),
-                            BtnKind::Danger,
-                        )
-                        .enabled(!selected.is_empty()),
-                    ],
+        let modal = widgets::modal("clip_storage_limit_alert", palette).show(ctx, |ui| {
+            let width = (ctx.content_rect().width() - 24.0).clamp(340.0, 680.0);
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            widgets::modal_header(ui, Icon::Warning, t(lang, "storage_limit_title"), None);
+            widgets::modal_body(ui, |ui| {
+                ui.label(
+                    RichText::new(
+                        t(lang, "storage_limit_usage")
+                            .replace("{used}", &format_bytes(used))
+                            .replace("{limit}", &limit_gb.to_string())
+                            .replace("{over}", &format_bytes(used.saturating_sub(limit_bytes))),
+                    )
+                    .size(12.5)
+                    .color(palette.danger),
                 );
-                ignore_clicked = clicked == Some(0);
-                delete_clicked = clicked == Some(1);
+                // Usage vs limit bar: full-blooded red, because the
+                // whole point of the dialog is that this bar overflowed.
+                ui.add_space(6.0);
+                let (bar, _) =
+                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), Sense::hover());
+                let painter = ui.painter();
+                painter.rect_filled(bar, 5, palette.well);
+                let fill = (used as f32 / limit_bytes.max(1) as f32).clamp(0.0, 1.0);
+                if fill > 0.0 {
+                    let filled = Rect::from_min_max(
+                        bar.min,
+                        Pos2::new(bar.min.x + bar.width() * fill, bar.max.y),
+                    );
+                    painter.rect_filled(filled, 5, palette.danger);
+                }
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(t(lang, "storage_limit_hint"))
+                        .size(12.0)
+                        .color(palette.muted),
+                );
+                ui.add_space(8.0);
+                // Two quick-pick lists side by side: the fastest way
+                // back under the limit (largest) and the oldest clips,
+                // which are usually the ones nobody misses any more.
+                // Both read/write the same selection set.
+                let col_w = (ui.available_width() - 8.0) / 2.0;
+                let selected = &mut selected;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    for (index, (title_key, clips)) in [
+                        ("storage_limit_largest", &largest),
+                        ("storage_limit_oldest", &oldest),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        if index > 0 {
+                            ui.add_space(8.0);
+                        }
+                        ui.allocate_ui(Vec2::new(col_w, 0.0), |ui| {
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new(t(lang, title_key))
+                                        .strong()
+                                        .size(13.0)
+                                        .color(palette.text),
+                                );
+                                ui.add_space(4.0);
+                                egui::ScrollArea::vertical()
+                                    .id_salt(title_key)
+                                    .max_height(152.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        for clip in clips {
+                                            let mut on = selected.contains(&clip.path);
+                                            ui.horizontal(|ui| {
+                                                if ui.checkbox(&mut on, "").changed() {
+                                                    if on {
+                                                        selected.insert(clip.path.clone());
+                                                    } else {
+                                                        selected.remove(&clip.path);
+                                                    }
+                                                }
+                                                ui.vertical(|ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            RichText::new(clip.name())
+                                                                .size(12.0)
+                                                                .color(palette.text),
+                                                        )
+                                                        .truncate(),
+                                                    );
+                                                    let date =
+                                                        recording_date(clip).unwrap_or_else(|| {
+                                                            format_clip_date(clip.mtime)
+                                                        });
+                                                    ui.label(
+                                                        theme::mono(format!(
+                                                            "{}  ·  {}",
+                                                            format_bytes(clip.size),
+                                                            date
+                                                        ))
+                                                        .size(10.5)
+                                                        .color(palette.muted),
+                                                    );
+                                                });
+                                            });
+                                            ui.add_space(3.0);
+                                        }
+                                    });
+                            });
+                        });
+                    }
+                });
+                ui.add_space(8.0);
+                let free: u64 = selected
+                    .iter()
+                    .map(|path| sizes.get(path).copied().unwrap_or(0))
+                    .sum();
+                let remaining = used.saturating_sub(free);
+                let summary = t(lang, "storage_limit_will_free")
+                    .replace("{free}", &format_bytes(free))
+                    .replace("{left}", &format_bytes(remaining))
+                    .replace("{limit}", &limit_gb.to_string());
+                ui.label(RichText::new(summary).size(12.0).strong().color(
+                    if remaining <= limit_bytes {
+                        palette.good
+                    } else {
+                        palette.danger
+                    },
+                ));
+                ui.add_space(10.0);
             });
+            let clicked = widgets::modal_actions(
+                ui,
+                &[
+                    widgets::ModalAction::new(
+                        Icon::Close,
+                        t(lang, "storage_limit_ignore"),
+                        BtnKind::Secondary,
+                    ),
+                    widgets::ModalAction::new(
+                        Icon::Trash,
+                        t(lang, "storage_limit_delete_selected"),
+                        BtnKind::Danger,
+                    )
+                    .enabled(!selected.is_empty()),
+                ],
+            );
+            ignore_clicked = clicked == Some(0);
+            delete_clicked = clicked == Some(1);
+        });
         self.storage_selected = selected;
         // Backdrop click / Escape counts as "Ignore": without silencing
         // there would be no way out of the modal at all.

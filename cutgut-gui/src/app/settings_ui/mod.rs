@@ -322,7 +322,7 @@ impl CutGutApp {
             .shadow(shadow);
         let query = self.settings_search.trim().to_lowercase();
         let modal = egui::Modal::new(modal_id)
-            .backdrop_color(egui::Color32::from_black_alpha(if dark { 124 } else { 80 }))
+            .backdrop_color(widgets::modal_backdrop(Palette::for_context(ctx, dark)))
             .area(egui::Modal::default_area(modal_id).default_size([modal_width, height + 72.0]))
             .frame(frame)
             .show(ctx, |ui| {

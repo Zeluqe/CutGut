@@ -16,6 +16,8 @@ const TOOLBAR_TINT: f32 = 0.065;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnKind {
     Primary,
+    /// The user's accent colour, reserved for a modal's affirmative action.
+    Accent,
     Secondary,
     Ghost,
     Danger,
@@ -160,8 +162,9 @@ pub fn menu_row_sized(
         .available_width()
         .max(8.0 + icon_room + galley.size().x + 28.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    // Square CutGut corners: dropdown rows are flat rectangles, not pills.
-    let radius = 2;
+    // Inner rows are square: only the menu panel itself carries the 7 px
+    // outer radius.
+    let radius = 0;
     response.widget_info(|| {
         WidgetInfo::selected(
             WidgetType::SelectableLabel,
@@ -437,11 +440,20 @@ fn capsule_wash(ui: &Ui, response: &Response) -> Color32 {
 }
 
 fn capsule_finish(ui: &Ui, response: Response, rect: Rect) -> Response {
+    capsule_finish_shaped(ui, response, rect, CornerRadius::same(9))
+}
+
+fn capsule_finish_shaped(
+    ui: &Ui,
+    response: Response,
+    rect: Rect,
+    radius: CornerRadius,
+) -> Response {
     if response.has_focus() {
         let palette = Palette::get(ui);
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(9),
+            radius,
             Stroke::new(1.5_f32, palette.accent),
             StrokeKind::Inside,
         );
@@ -498,7 +510,13 @@ pub fn capsule_label_button_width(ui: &Ui, label: &str) -> f32 {
 
 /// Icon plus text, still transparent at rest: the editor's trim-playback
 /// control inside the same capsule.
-pub fn capsule_label_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
+pub fn capsule_label_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    radius: CornerRadius,
+) -> Response {
     let palette = Palette::get(ui);
     let galley =
         ui.painter()
@@ -512,7 +530,7 @@ pub fn capsule_label_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) 
         capsule_wash(ui, &response)
     };
     if active || fill.a() > 0 {
-        ui.painter().rect_filled(rect, 9, fill);
+        ui.painter().rect_filled(rect, radius, fill);
     }
     let ink = if active { palette.accent } else { palette.text };
     icons::paint(
@@ -527,7 +545,7 @@ pub fn capsule_label_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) 
         galley,
         ink,
     );
-    capsule_finish(ui, response, rect).on_hover_text(label)
+    capsule_finish_shaped(ui, response, rect, radius).on_hover_text(label)
 }
 
 /// Width [`capsule_trim_point`] will occupy.
@@ -553,6 +571,7 @@ pub fn capsule_trim_point(
     label: &str,
     time: &str,
     hint: &str,
+    radius: CornerRadius,
 ) -> Response {
     let palette = Palette::get(ui);
     let color = if matches!(icon, Icon::MarkIn) {
@@ -578,12 +597,12 @@ pub fn capsule_trim_point(
     });
     ui.painter().rect_filled(
         rect,
-        9,
+        radius,
         Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34),
     );
     let fill = capsule_wash(ui, &response);
     if fill.a() > 0 {
-        ui.painter().rect_filled(rect, 9, fill);
+        ui.painter().rect_filled(rect, radius, fill);
     }
     icons::paint(
         ui.painter(),
@@ -607,7 +626,7 @@ pub fn capsule_trim_point(
         time_font,
         palette.text,
     );
-    capsule_finish(ui, response, rect).on_hover_text(hint)
+    capsule_finish_shaped(ui, response, rect, radius).on_hover_text(hint)
 }
 
 /// Playback-rate selector in capsule form, shared by both transports.
@@ -1055,6 +1074,15 @@ pub fn icon_button_sized(
             icons::lerp_color(palette.control_accent, Color32::WHITE, 0.08),
         ),
         BtnKind::Primary => (palette.raised, palette.muted, palette.raised),
+        BtnKind::Accent => (
+            palette.accent,
+            icons::lerp_color(palette.accent, Color32::WHITE, 0.10),
+            if palette.dark {
+                palette.canvas
+            } else {
+                Color32::WHITE
+            },
+        ),
         BtnKind::Danger => (
             icons::lerp_color(theme::modal::control(palette), palette.danger, 0.18),
             palette.danger,
@@ -1142,6 +1170,19 @@ pub fn modal_frame(palette: Palette) -> egui::Frame {
         .corner_radius(CornerRadius::same(theme::modal::RADIUS))
         .inner_margin(egui::Margin::ZERO)
         .shadow(egui::Shadow::default())
+}
+
+/// One dimming strength for every modal, so a dialog never reads as a
+/// lighter layer than its neighbour.
+pub fn modal_backdrop(palette: Palette) -> Color32 {
+    Color32::from_black_alpha(if palette.dark { 150 } else { 92 })
+}
+
+/// A modal with the shared sheet frame and backdrop.
+pub fn modal(id: impl std::hash::Hash, palette: Palette) -> egui::Modal {
+    egui::Modal::new(egui::Id::new(id))
+        .frame(modal_frame(palette))
+        .backdrop_color(modal_backdrop(palette))
 }
 
 /// Header data waiting for the sheet's final width. The body can widen the
@@ -1417,6 +1458,15 @@ fn modal_button_impl(
             palette.control_accent,
             icons::lerp_color(palette.control_accent, Color32::WHITE, 0.08),
             Color32::WHITE,
+        ),
+        BtnKind::Accent => (
+            palette.accent,
+            icons::lerp_color(palette.accent, Color32::WHITE, 0.10),
+            if palette.dark {
+                palette.canvas
+            } else {
+                Color32::WHITE
+            },
         ),
         BtnKind::Danger => (
             icons::lerp_color(theme::modal::control(palette), palette.danger, 0.18),
@@ -1911,15 +1961,15 @@ pub(crate) fn opaque_menu<R>(
         ui.set_opacity(1.0);
         let palette = Palette::get(ui);
         let fill = if palette.dark {
-            Color32::from_rgb(22, 22, 26)
+            Color32::from_rgb(19, 19, 23)
         } else {
             Color32::from_rgb(251, 251, 253)
         };
         egui::Frame::new()
             .fill(fill)
             .stroke(Stroke::NONE)
-            .corner_radius(2)
-            .inner_margin(4)
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(5)
             .shadow(egui::epaint::Shadow {
                 offset: [0, 4],
                 blur: 12,
@@ -2504,6 +2554,10 @@ fn paint_filter_tab_body(
         Color32::BLACK,
         if palette.dark { 0.24 } else { 0.035 },
     );
+    // Game chips are glass at rest: 75% transparent, then an opaque hover so
+    // the pointer always has a clear answer.
+    let [r, g, b, _] = base.to_srgba_unmultiplied();
+    let base = Color32::from_rgba_unmultiplied(r, g, b, 64);
     let lit = icons::lerp_color(palette.raised, palette.text, 0.08);
     let bg = icons::lerp_color(
         icons::lerp_color(base, lit, hover),
@@ -3439,8 +3493,8 @@ mod tests {
         let _ = frame(click(pos2(35.0, 20.0), false));
         let rendered = frame(vec![]);
         assert!(rendered.shapes.iter().any(|shape| match &shape.shape {
-            Shape::Rect(rect) => rect.fill == Color32::from_rgb(22, 22, 26),
-            Shape::Vec(shapes) => shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == Color32::from_rgb(22, 22, 26))),
+            Shape::Rect(rect) => rect.fill == Color32::from_rgb(19, 19, 23),
+            Shape::Vec(shapes) => shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == Color32::from_rgb(19, 19, 23))),
             _ => false,
         }));
         let option = rendered

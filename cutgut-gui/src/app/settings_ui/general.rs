@@ -19,21 +19,24 @@ impl CutGutApp {
         ctx: &egui::Context,
         lang: Lang,
     ) -> bool {
-        // Flatter panes: one radius for the group, no nested frames, and a
-        // narrower content column so labels and controls stay related.
+        // Two compact columns: appearance on the left, playback and file
+        // handling on the right. Storage keeps the full width because its
+        // chart and legend need the room.
         let card = settings_card(Palette::get(ui)).corner_radius(7);
         let flash = self.search_flash;
-        let mut changed = glass_card_key(
-            ui,
-            card.inner_margin(egui::Margin::symmetric(14, APPEARANCE_GAP)),
-            "appearance",
-            flash,
-            |ui| self.appearance_settings(ui, ctx, lang),
-        );
-        ui.add_space(CARD_GAP);
-        changed |= glass_card_key(ui, card, "playback", flash, |ui| {
-            section_heading(ui, t(lang, "settings_playback_export"));
-            self.playback_settings(ui, lang)
+        let mut changed = false;
+        ui.columns(2, |columns| {
+            changed |= glass_card_key(
+                &mut columns[0],
+                card.inner_margin(egui::Margin::symmetric(12, APPEARANCE_GAP)),
+                "appearance",
+                flash,
+                |ui| self.appearance_settings(ui, ctx, lang),
+            );
+            changed |= glass_card_key(&mut columns[1], card, "playback", flash, |ui| {
+                section_heading(ui, t(lang, "settings_playback_export"));
+                self.playback_settings(ui, lang)
+            });
         });
         ui.add_space(CARD_GAP);
         glass_card_key(ui, card, "storage", flash, |ui| {
@@ -102,45 +105,35 @@ impl CutGutApp {
                     let is_default = self.settings.background_theme.is_empty();
                     let selected = theme::background_preset(&self.settings.background_theme)
                         .map_or(default, |preset| preset.label(lang));
-                    widgets::settings_combo(
-                        ui,
-                        "background_theme",
-                        selected,
-                        BACKGROUND_CONTROL_WIDTH,
-                        |ui| {
-                            ui.set_max_width(316.0);
-                            if widgets::theme_row(ui, None, default, is_default).clicked()
-                                && !is_default
+                    let combo_width = ui.available_width().min(BACKGROUND_CONTROL_WIDTH);
+                    widgets::settings_combo(ui, "background_theme", selected, combo_width, |ui| {
+                        ui.set_max_width(316.0);
+                        if widgets::theme_row(ui, None, default, is_default).clicked()
+                            && !is_default
+                        {
+                            self.settings.background_theme.clear();
+                            changed = true;
+                        }
+                        for preset in theme::BACKGROUND_PRESETS {
+                            let thumb = if preset.id == "custom-media" {
+                                self.background
+                                    .recent_previews(preset, ctx)
+                                    .ok()
+                                    .and_then(|previews| previews.first())
+                                    .map(|preview| preview.texture.clone())
+                            } else {
+                                preset_thumb(ctx, &mut self.theme_thumbs, preset)
+                            };
+                            let selected = self.settings.background_theme == preset.id;
+                            if widgets::theme_row(ui, thumb.as_ref(), preset.label(lang), selected)
+                                .clicked()
+                                && !selected
                             {
-                                self.settings.background_theme.clear();
+                                self.settings.background_theme = preset.id.to_owned();
                                 changed = true;
                             }
-                            for preset in theme::BACKGROUND_PRESETS {
-                                let thumb = if preset.id == "custom-media" {
-                                    self.background
-                                        .recent_previews(preset, ctx)
-                                        .ok()
-                                        .and_then(|previews| previews.first())
-                                        .map(|preview| preview.texture.clone())
-                                } else {
-                                    preset_thumb(ctx, &mut self.theme_thumbs, preset)
-                                };
-                                let selected = self.settings.background_theme == preset.id;
-                                if widgets::theme_row(
-                                    ui,
-                                    thumb.as_ref(),
-                                    preset.label(lang),
-                                    selected,
-                                )
-                                .clicked()
-                                    && !selected
-                                {
-                                    self.settings.background_theme = preset.id.to_owned();
-                                    changed = true;
-                                }
-                            }
-                        },
-                    );
+                        }
+                    });
                     let preset = theme::background_preset(&self.settings.background_theme)
                         .filter(|preset| preset.id == "custom-media");
                     let picked = preset.and_then(|preset| {
@@ -286,7 +279,8 @@ impl CutGutApp {
             ui.label(t(lang, "original_cleanup"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let current = t(lang, self.settings.original_cleanup.label());
-                widgets::settings_combo(ui, "original_cleanup_mode", current, 172.0, |ui| {
+                let combo_width = ui.available_width().min(172.0);
+                widgets::settings_combo(ui, "original_cleanup_mode", current, combo_width, |ui| {
                     for (mode, label) in OriginalCleanup::OPTIONS {
                         let selected = self.settings.original_cleanup == mode;
                         if widgets::menu_row_sized(
@@ -1541,38 +1535,36 @@ impl CutGutApp {
     fn encoder_info_window(&mut self, ui: &mut egui::Ui, lang: Lang) {
         let palette = Palette::get(ui);
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("recorder_encoder_info"))
-            .frame(widgets::modal_frame(palette))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(380.0);
-                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                widgets::modal_header(ui, Icon::Clapper, t(lang, "recorder_encoder"), None);
-                widgets::modal_body(ui, |ui| {
-                    for (lead, body) in [
-                        (
-                            t(lang, "recorder_encoder_auto"),
-                            t(lang, "recorder_encoder_info_auto"),
-                        ),
-                        (
-                            "NVENC \u{b7} AMF \u{b7} QSV",
-                            t(lang, "recorder_encoder_info_hw"),
-                        ),
-                        ("CPU", t(lang, "recorder_encoder_info_cpu")),
-                    ] {
-                        ui.label(RichText::new(lead).strong().size(13.0).color(palette.text));
-                        ui.label(RichText::new(body).size(12.5).color(palette.muted));
-                        ui.add_space(6.0);
-                    }
-                });
-                close = widgets::modal_actions(
-                    ui,
-                    &[widgets::ModalAction::new(
-                        Icon::Close,
-                        t(lang, "close"),
-                        BtnKind::Secondary,
-                    )],
-                ) == Some(0);
+        let modal = widgets::modal("recorder_encoder_info", palette).show(ui.ctx(), |ui| {
+            ui.set_width(380.0);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            widgets::modal_header(ui, Icon::Clapper, t(lang, "recorder_encoder"), None);
+            widgets::modal_body(ui, |ui| {
+                for (lead, body) in [
+                    (
+                        t(lang, "recorder_encoder_auto"),
+                        t(lang, "recorder_encoder_info_auto"),
+                    ),
+                    (
+                        "NVENC \u{b7} AMF \u{b7} QSV",
+                        t(lang, "recorder_encoder_info_hw"),
+                    ),
+                    ("CPU", t(lang, "recorder_encoder_info_cpu")),
+                ] {
+                    ui.label(RichText::new(lead).strong().size(13.0).color(palette.text));
+                    ui.label(RichText::new(body).size(12.5).color(palette.muted));
+                    ui.add_space(6.0);
+                }
             });
+            close = widgets::modal_actions(
+                ui,
+                &[widgets::ModalAction::new(
+                    Icon::Close,
+                    t(lang, "close"),
+                    BtnKind::Secondary,
+                )],
+            ) == Some(0);
+        });
         if close || modal.should_close() {
             self.encoder_info_open = false;
         }
@@ -2145,9 +2137,11 @@ fn format_size_mb(bytes: u64) -> String {
 fn accent_picker(ui: &mut egui::Ui, lang: Lang, current: &mut theme::Accent) -> bool {
     use theme::Accent;
 
-    const SLOT: f32 = 28.0;
-    const GAP: f32 = 4.0;
-    const PIPETTE: f32 = 28.0;
+    // Compact enough that the swatch row still fits beside its label in the
+    // half-width Appearance card.
+    const SLOT: f32 = 22.0;
+    const GAP: f32 = 3.0;
+    const PIPETTE: f32 = 24.0;
     let palette = Palette::get(ui);
     let mut changed = false;
     let count = Accent::ALL.len() as f32;
