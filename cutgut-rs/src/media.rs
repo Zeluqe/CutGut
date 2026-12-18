@@ -971,6 +971,17 @@ fn scan_gallery_entries(root: &Path, include_media: bool) -> Vec<(String, Vec<Cl
             continue;
         }
         if path.is_dir() {
+            // Windows groups a whole top-level folder under its own name;
+            // elsewhere a clip is grouped by the folder that actually
+            // holds it (per-game folders and other recorders' libraries).
+            #[cfg(windows)]
+            {
+                let clips = collect_clips(&path, &name, include_media);
+                if !clips.is_empty() {
+                    groups.push((name, clips));
+                }
+            }
+            #[cfg(not(windows))]
             collect_grouped(&path, include_media, &mut groups);
         } else if path.is_file()
             && (is_video_file(&name)
@@ -992,10 +1003,55 @@ fn scan_gallery_entries(root: &Path, include_media: bool) -> Vec<(String, Vec<Cl
 /// Hard depth limit for the recursive gallery scan.
 const MAX_SCAN_DEPTH: usize = 16;
 
+/// Walks `folder` and everything under it, returning every clip it finds as
+/// one group named after `group`.
+#[cfg(windows)]
+fn collect_clips(folder: &Path, group: &str, include_media: bool) -> Vec<Clip> {
+    let mut clips = Vec::new();
+    // Canonical directories already scanned. A junction/symlink cycle (or two
+    // links to the same folder) must not re-enter a directory forever, and a
+    // link that no longer resolves is skipped instead of erroring the scan.
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut stack = vec![(folder.to_path_buf(), 0_usize)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(canonical) = std::fs::canonicalize(&dir) else {
+            continue;
+        };
+        if !visited.insert(canonical) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                if depth < MAX_SCAN_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            } else if path.is_file()
+                && (is_video_file(&name)
+                    || (include_media && (is_gallery_image(&path) || is_gallery_audio(&path))))
+            {
+                clips.push(make_clip(&path, group));
+            }
+        }
+    }
+
+    clips.sort_by_key(|a| std::cmp::Reverse(a.mtime));
+    clips
+}
+
 /// Walks `folder` and everything under it, grouping every clip by the folder
 /// that holds it: a clip in `<root>/<Game>/` is a `<Game>` clip however deep
 /// the root sits, which is what per-game clip folders and other recorders'
 /// libraries need.
+#[cfg(not(windows))]
 fn collect_grouped(folder: &Path, include_media: bool, groups: &mut Vec<(String, Vec<Clip>)>) {
     // Canonical directories already scanned. A junction/symlink cycle (or two
     // links to the same folder) must not re-enter a directory forever, and a
@@ -1089,10 +1145,15 @@ mod tests {
         #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(&group, group.join("loop"));
 
-        let mut groups: Vec<(String, Vec<Clip>)> = Vec::new();
-        collect_grouped(&group, false, &mut groups);
+        #[cfg(not(windows))]
+        let clips: Vec<Clip> = {
+            let mut groups: Vec<(String, Vec<Clip>)> = Vec::new();
+            collect_grouped(&group, false, &mut groups);
+            groups.into_iter().flat_map(|(_, clips)| clips).collect()
+        };
+        #[cfg(windows)]
+        let clips: Vec<Clip> = collect_clips(&group, "group", false);
         let _ = std::fs::remove_dir_all(&base);
-        let clips: Vec<&Clip> = groups.iter().flat_map(|(_, clips)| clips.iter()).collect();
 
         assert!(clips.iter().any(|clip| clip.path.ends_with("top.mp4")));
         assert!(clips.iter().any(|clip| clip.path.ends_with("deep16.mp4")));
@@ -1108,6 +1169,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(windows))]
     fn a_clip_is_grouped_by_the_folder_that_holds_it() {
         let base = std::env::temp_dir().join(format!("cutgut-group-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

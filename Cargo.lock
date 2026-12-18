@@ -620,6 +620,7 @@ dependencies = [
  "futures-util",
  "image",
  "ksni",
+ "libc",
  "rfd",
  "serde_json",
  "tempfile",

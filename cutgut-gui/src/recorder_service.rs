@@ -163,6 +163,11 @@ impl RecorderService {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::from(log));
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
         let mut child = command
             .spawn()
             .map_err(|e| format!("recorder start: {e}"))?;
