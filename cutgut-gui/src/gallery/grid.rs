@@ -809,9 +809,97 @@ impl Gallery {
                     lang,
                 );
             }
+            let group_count = self
+                .groups
+                .iter()
+                .filter(|(name, _)| name != OUTPUT_GROUP)
+                .count();
+            if group_count > 0 {
+                // The game chips are the bulk of this row; the pill folds
+                // them away and the chevron points where they will go.
+                let collapsed = self.groups_collapsed;
+                let chevron = |p: &egui::Painter, rect: Rect| {
+                    let tip = if collapsed { 2.0 } else { -2.0 };
+                    let center = rect.center();
+                    let stroke = egui::Stroke::new(1.5_f32, palette.muted);
+                    p.line_segment(
+                        [
+                            center + egui::vec2(-4.0, -tip),
+                            center + egui::vec2(0.0, tip),
+                        ],
+                        stroke,
+                    );
+                    p.line_segment(
+                        [
+                            center + egui::vec2(0.0, tip),
+                            center + egui::vec2(4.0, -tip),
+                        ],
+                        stroke,
+                    );
+                };
+                let response = widgets::filter_tab(
+                    ui,
+                    t(lang, "games"),
+                    group_count,
+                    group_count.to_string().len(),
+                    false,
+                    Some(&chevron),
+                );
+                if response.clicked() {
+                    self.groups_collapsed = !collapsed;
+                    self.groups_touched = true;
+                    self.chip_drag = None;
+                }
+                response.on_hover_text(t(
+                    lang,
+                    if collapsed {
+                        "show_games"
+                    } else {
+                        "hide_games"
+                    },
+                ));
+            }
+
             let mut frame_rects: Vec<(String, Rect)> = Vec::new();
             let mut drag_stopped = false;
-            for (name, clips) in &self.groups {
+            if self.groups_collapsed {
+                // Folded, the row still has to say which category is being
+                // shown, so the active one stays as a chip of its own.
+                if let Filter::Group(name) = &self.filter {
+                    if let Some((_, clips)) = self.groups.iter().find(|(known, _)| known == name) {
+                        let count = clips.len();
+                        let icon = |p: &egui::Painter, rect| self.game_icons.paint(p, name, rect);
+                        let response = widgets::filter_tab(
+                            ui,
+                            &truncate_middle(name, 24),
+                            count,
+                            count.to_string().len(),
+                            true,
+                            Some(&icon),
+                        );
+                        if response.clicked() {
+                            filter = Some(self.chip_filter(name, true));
+                        }
+                        usage_menu(
+                            &response,
+                            name,
+                            || {
+                                (
+                                    self.category_stats(&Filter::Group(name.clone())),
+                                    self.total_bytes(),
+                                )
+                            },
+                            lang,
+                        );
+                    }
+                }
+            }
+            let groups: &[(String, Vec<Clip>)] = if self.groups_collapsed {
+                &[]
+            } else {
+                &self.groups
+            };
+            for (name, clips) in groups {
                 if name == OUTPUT_GROUP {
                     continue;
                 }

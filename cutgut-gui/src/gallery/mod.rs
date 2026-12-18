@@ -407,6 +407,11 @@ pub struct Gallery {
     backdrop: Option<TextureHandle>,
     search: String,
     filters_open: bool,
+    /// The game chips are folded away: the row keeps the fixed filters and
+    /// the active category only.
+    groups_collapsed: bool,
+    /// The user chose the folded state, so a scan must not override it.
+    groups_touched: bool,
     scroll_anchor: f32,
     scroll_height: f32,
     scroll_pending: f32,
@@ -812,6 +817,8 @@ impl Gallery {
             backdrop: None,
             search: String::new(),
             filters_open: true,
+            groups_collapsed: false,
+            groups_touched: false,
             scroll_anchor: 0.0,
             scroll_height: 0.0,
             scroll_pending: 0.0,
@@ -1837,6 +1844,19 @@ impl Gallery {
         let (groups, output_paths) = update.result;
         self.groups = apply_game_overrides(groups, &self.library.game_overrides);
         apply_category_order(&mut self.groups, &self.library.category_order);
+        // A library with dozens of categories pushes the grid off the screen,
+        // so the chips start folded until the user asks for them.
+        if !self.groups_touched
+            && self
+                .groups
+                .iter()
+                .filter(|(name, _)| name != OUTPUT_GROUP)
+                .take(7)
+                .count()
+                > 6
+        {
+            self.groups_collapsed = true;
+        }
         self.sort_dirty = true;
         self.output_paths = output_paths;
         self.game_icons.request_steam(

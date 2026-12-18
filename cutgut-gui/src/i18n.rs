@@ -3427,6 +3427,27 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "In-app updates are Windows-only. Install newer versions from a package or by building from source."
             }
         }
+        "games" => {
+            if pl {
+                "Gry"
+            } else {
+                "Games"
+            }
+        }
+        "show_games" => {
+            if pl {
+                "Pokaż kategorie gier"
+            } else {
+                "Show game categories"
+            }
+        }
+        "hide_games" => {
+            if pl {
+                "Ukryj kategorie gier"
+            } else {
+                "Hide game categories"
+            }
+        }
         _ => key,
     }
 }
