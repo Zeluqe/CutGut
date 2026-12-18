@@ -66,6 +66,10 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Tags and full history are needed to build the release notes from
+          # the commits since the previous tag.
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -93,6 +97,39 @@ jobs:
       - name: Installer
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 -SkipBuild
 
+      - name: Release notes
+        shell: bash
+        run: |
+          # generate_release_notes only lists merged pull requests, so releases
+          # cut straight from main came out as a bare "Full Changelog" link.
+          # Prefer the hand-written CHANGELOG section for this version and fall
+          # back to the commit list between the previous tag and this one.
+          notes=RELEASE_NOTES.md
+          version="${GITHUB_REF_NAME#v}"
+          short="${version%%-*}"
+          prev=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          : > "$notes"
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="$short" '
+              $0 ~ "^## " ver "([^0-9]|$)" { on = 1; next }
+              on && /^## / { exit }
+              on { print }
+            ' CHANGELOG.md > "$notes"
+          fi
+          if ! grep -q '[^[:space:]]' "$notes"; then
+            if [ -n "$prev" ]; then
+              git log --no-merges --pretty=format:'- %s (%h)' "$prev..$GITHUB_REF_NAME" > "$notes"
+            else
+              git log --no-merges --pretty=format:'- %s (%h)' > "$notes"
+            fi
+            echo >> "$notes"
+          fi
+          if [ -n "$prev" ]; then
+            printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$prev" "$GITHUB_REF_NAME" >> "$notes"
+          fi
+          echo "----- release notes -----"
+          cat "$notes"
+
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
@@ -101,4 +138,5 @@ jobs:
             CutGut-portable.zip
             cutgut-cli.zip
             dist/CutGut-Setup-*.exe
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
+          generate_release_notes: false
