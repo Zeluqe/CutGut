@@ -1457,6 +1457,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Choose image…"
             }
         }
+        "use_game_name" => {
+            if pl {
+                "Użyj nazwy"
+            } else {
+                "Use"
+            }
+        }
         "use_automatic" => {
             if pl {
                 "Użyj automatycznej"

@@ -124,6 +124,17 @@ impl GameIcons {
         }
     }
 
+    /// Every game name the icon system already knows about: embedded art,
+    /// user-chosen icons and Steam icons loaded this session.
+    pub fn known_games(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.textures.keys().cloned().collect();
+        names.extend(self.custom_textures.keys().cloned());
+        names.extend(self.steam_textures.keys().cloned());
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        names
+    }
+
     pub fn request_steam<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
         for name in names {
             if name != "Desktop"

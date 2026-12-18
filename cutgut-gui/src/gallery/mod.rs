@@ -326,6 +326,12 @@ struct AssignGame {
     name: String,
     icon: Option<PathBuf>,
     clear_icon: bool,
+    /// Whether the autocomplete list is open under the name field.
+    suggestions_open: bool,
+    /// Keyboard-highlighted suggestion row.
+    highlight: usize,
+    /// Scroll the highlighted row into view after an arrow key.
+    scroll_to_highlight: bool,
 }
 
 struct ZoomAnim {

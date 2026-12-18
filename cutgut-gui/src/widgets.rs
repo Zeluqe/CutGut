@@ -960,6 +960,14 @@ pub fn modal_text_field_sized(ui: &mut Ui, text: &mut String, hint: &str, width:
         ui.data_mut(|data| data.insert_temp(focus_id, focused_now));
         ui.ctx().request_repaint();
     }
+    if focused_now {
+        let underline = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - 2.0),
+            rect.right_bottom(),
+        );
+        ui.painter()
+            .rect_filled(underline, CornerRadius::ZERO, palette.accent);
+    }
     response
 }
 

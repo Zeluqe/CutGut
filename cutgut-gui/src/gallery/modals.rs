@@ -28,14 +28,27 @@ impl Gallery {
             name,
             icon: None,
             clear_icon: false,
+            suggestions_open: false,
+            highlight: 0,
+            scroll_to_highlight: false,
         });
     }
 
     pub(super) fn assign_modal(&mut self, ctx: &egui::Context, lang: Lang) {
-        let Some(mut assign) = self.assign.clone() else {
+        let Some(mut assign) = self.assign.take() else {
             return;
         };
+        let existing: Vec<(String, usize)> = self
+            .groups
+            .iter()
+            .map(|(name, clips)| (name.clone(), clips.len()))
+            .collect();
+        let mut known = self.game_icons.known_games();
+        known.extend(self.library.game_icons.keys().cloned());
+        known.sort_by_key(|name| name.to_lowercase());
+        known.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         let existing_icon = self.library.game_icons.get(assign.name.trim()).cloned();
+        let game_icons = &self.game_icons;
         let mut confirm = false;
         let mut cancel = false;
         let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
@@ -50,7 +63,100 @@ impl Gallery {
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                     widgets::modal_section(ui, t(lang, "game_name"));
                     ui.add_space(4.0);
-                    widgets::modal_text_field(ui, &mut assign.name, t(lang, "game_name_hint"));
+
+                    // Read these keys before the text field: while the list is
+                    // open, Enter and the arrows belong to the suggestions.
+                    if assign.suggestions_open {
+                        let rows = game_suggestions(&assign.name, &existing, &known);
+                        let mut close_list = false;
+                        let mut step = 0_i32;
+                        let mut accept = false;
+                        ui.input_mut(|input| {
+                            if input.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                                close_list = true;
+                            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                            {
+                                step = 1;
+                            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                                step = -1;
+                            } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
+                                accept = true;
+                            }
+                        });
+                        if close_list {
+                            assign.suggestions_open = false;
+                        }
+                        if step != 0 && !rows.is_empty() {
+                            let len = rows.len();
+                            assign.highlight = if step > 0 {
+                                (assign.highlight + 1) % len
+                            } else {
+                                (assign.highlight + len - 1) % len
+                            };
+                            assign.scroll_to_highlight = true;
+                        }
+                        if accept {
+                            if let Some(row) =
+                                rows.get(assign.highlight.min(rows.len().saturating_sub(1)))
+                            {
+                                assign.name = row.name.clone();
+                                assign.suggestions_open = false;
+                                assign.highlight = 0;
+                            }
+                        }
+                    }
+
+                    let entry =
+                        widgets::modal_text_field(ui, &mut assign.name, t(lang, "game_name_hint"));
+                    if entry.clicked() || entry.gained_focus() {
+                        assign.suggestions_open = true;
+                    }
+                    if entry.changed() {
+                        assign.suggestions_open = true;
+                        assign.highlight = 0;
+                        assign.scroll_to_highlight = false;
+                    }
+
+                    if assign.suggestions_open {
+                        let rows = game_suggestions(&assign.name, &existing, &known);
+                        if assign.highlight >= rows.len() {
+                            assign.highlight = rows.len().saturating_sub(1);
+                        }
+                        egui::Frame::new()
+                            .fill(theme::modal::field(palette))
+                            .corner_radius(CornerRadius::ZERO)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::ScrollArea::vertical()
+                                    .id_salt("assign_game_suggestions")
+                                    .max_height(180.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        for (index, row) in rows.iter().enumerate() {
+                                            let response = game_suggestion_row(
+                                                ui,
+                                                game_icons,
+                                                row,
+                                                index == assign.highlight,
+                                                lang,
+                                            );
+                                            if assign.scroll_to_highlight
+                                                && index == assign.highlight
+                                            {
+                                                response.scroll_to_me(Some(Align::Center));
+                                            }
+                                            if response.clicked() {
+                                                assign.name = row.name.clone();
+                                                assign.suggestions_open = false;
+                                                assign.highlight = 0;
+                                            }
+                                        }
+                                    });
+                            });
+                        assign.scroll_to_highlight = false;
+                    }
+
                     ui.add_space(8.0);
                     let icon_name = if let Some(path) = assign.icon.as_ref() {
                         file_name(path)
@@ -128,11 +234,15 @@ impl Gallery {
                 confirm = clicked == Some(0);
                 cancel = clicked == Some(1);
             });
+        let should_close = modal.should_close();
         if confirm && !assign.name.trim().is_empty() {
-            self.assign = None;
             self.apply_assign(assign, lang);
-        } else if cancel || modal.should_close() {
-            self.assign = None;
+        } else if cancel || should_close {
+            // The dialog is gone; `assign` was already taken out of `self`.
+        } else {
+            // Keep every keystroke: the field edits the live buffer, not a
+            // per-frame clone that would be thrown away.
+            self.assign = Some(assign);
         }
     }
 
@@ -601,5 +711,204 @@ impl Gallery {
             return deleted;
         }
         Vec::new()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SuggestionKind {
+    Existing,
+    Known,
+    New,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GameSuggestion {
+    name: String,
+    count: Option<usize>,
+    kind: SuggestionKind,
+}
+
+/// Builds the autocomplete rows for the game name field.
+///
+/// Gallery categories always come first (prefix matches first, then by clip
+/// count). Known icon names fill in the rest only once the user types, and a
+/// final "use this name" row appears when the text matches nothing exactly.
+/// Matching is case-insensitive and keeps the original spelling of every name.
+fn game_suggestions(
+    query: &str,
+    existing: &[(String, usize)],
+    known: &[String],
+) -> Vec<GameSuggestion> {
+    let trimmed = query.trim();
+    let needle = trimmed.to_lowercase();
+    let matches = |name: &str| needle.is_empty() || name.to_lowercase().contains(&needle);
+    let rank = |name: &str| {
+        if !needle.is_empty() && name.to_lowercase().starts_with(&needle) {
+            0
+        } else {
+            1
+        }
+    };
+
+    let mut rows = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let mut gallery: Vec<(String, usize)> = existing
+        .iter()
+        .filter(|(name, _)| matches(name))
+        .cloned()
+        .collect();
+    gallery
+        .sort_by_key(|(name, count)| (rank(name), std::cmp::Reverse(*count), name.to_lowercase()));
+    for (name, count) in gallery {
+        if seen.insert(name.to_lowercase()) {
+            rows.push(GameSuggestion {
+                name,
+                count: Some(count),
+                kind: SuggestionKind::Existing,
+            });
+        }
+    }
+
+    if !needle.is_empty() {
+        let mut games: Vec<String> = known.iter().filter(|name| matches(name)).cloned().collect();
+        games.sort_by_key(|name| (rank(name), name.to_lowercase()));
+        for name in games {
+            if seen.insert(name.to_lowercase()) {
+                rows.push(GameSuggestion {
+                    name,
+                    count: None,
+                    kind: SuggestionKind::Known,
+                });
+            }
+        }
+
+        if !seen.contains(&needle) {
+            rows.push(GameSuggestion {
+                name: trimmed.to_owned(),
+                count: None,
+                kind: SuggestionKind::New,
+            });
+        }
+    }
+
+    rows
+}
+
+/// One flat row of the game autocomplete list: icon, name and clip count.
+fn game_suggestion_row(
+    ui: &mut egui::Ui,
+    game_icons: &GameIcons,
+    row: &GameSuggestion,
+    highlighted: bool,
+    lang: Lang,
+) -> egui::Response {
+    let palette = Palette::get(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    if highlighted || response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, widgets::menu_hover(palette));
+    }
+
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(rect.left() + 16.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    if row.kind == SuggestionKind::New {
+        icons::paint(ui.painter(), Icon::Plus, icon_rect, palette.accent, 1.5);
+    } else {
+        game_icons.paint(ui.painter(), &row.name, icon_rect);
+    }
+
+    let count_room = if row.count.is_some() { 72.0 } else { 10.0 };
+    let label_rect = Rect::from_min_max(
+        egui::pos2(rect.left() + 32.0, rect.top()),
+        egui::pos2(rect.right() - count_room, rect.bottom()),
+    );
+    let label = match row.kind {
+        SuggestionKind::New => format!("{} \"{}\"", t(lang, "use_game_name"), row.name),
+        _ => row.name.clone(),
+    };
+    let color = if row.kind == SuggestionKind::New {
+        palette.accent
+    } else {
+        palette.text
+    };
+    ui.painter().with_clip_rect(label_rect).text(
+        egui::pos2(label_rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        color,
+    );
+
+    if let Some(count) = row.count {
+        ui.painter().text(
+            egui::pos2(rect.right() - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            clip_count(lang, count),
+            FontId::proportional(10.5),
+            palette.muted,
+        );
+    }
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gallery() -> Vec<(String, usize)> {
+        vec![
+            ("Minecraft".to_owned(), 2),
+            ("chrome".to_owned(), 3),
+            ("Desktop".to_owned(), 8),
+        ]
+    }
+
+    #[test]
+    fn suggestions_match_case_insensitively_and_rank_prefixes() {
+        let known = vec!["Chromium".to_owned(), "Chrome".to_owned()];
+        let rows = game_suggestions("CHR", &gallery(), &known);
+        assert_eq!(rows[0].name, "chrome");
+        assert!(rows.iter().any(|row| row.name == "Chromium"));
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.name.eq_ignore_ascii_case("chrome"))
+                .count(),
+            1
+        );
+        assert_eq!(rows.last().map(|row| row.kind), Some(SuggestionKind::New));
+    }
+
+    #[test]
+    fn an_exact_existing_name_hides_the_new_name_row() {
+        let rows = game_suggestions("chrome", &gallery(), &[]);
+        assert_eq!(rows[0].name, "chrome");
+        assert!(!rows.iter().any(|row| row.kind == SuggestionKind::New));
+    }
+
+    #[test]
+    fn empty_query_lists_gallery_categories_by_clip_count() {
+        let rows = game_suggestions("", &gallery(), &["Valorant".to_owned()]);
+        assert_eq!(rows[0].name, "Desktop");
+        assert_eq!(rows[1].name, "chrome");
+        assert_eq!(rows[2].name, "Minecraft");
+        assert!(!rows.iter().any(|row| row.kind == SuggestionKind::Known));
+    }
+
+    #[test]
+    fn known_games_are_not_duplicated_and_a_new_name_keeps_its_case() {
+        let known = vec!["Minecraft".to_owned(), "Minesweeper".to_owned()];
+        let rows = game_suggestions("mine", &gallery(), &known);
+        assert_eq!(rows.iter().filter(|row| row.name == "Minecraft").count(), 1);
+        assert!(rows.iter().any(|row| row.name == "Minesweeper"));
+        let new_rows = game_suggestions("My New Game", &gallery(), &known);
+        assert_eq!(
+            new_rows.last().map(|row| row.name.as_str()),
+            Some("My New Game")
+        );
     }
 }
