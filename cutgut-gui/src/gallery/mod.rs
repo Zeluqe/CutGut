@@ -2813,12 +2813,24 @@ fn clip_menu_cell(
 
 /// Leading icon and label shared by the rows under the bar. The icon centre
 /// sits on the same axis as the first toolbar cell.
-fn clip_menu_lead(ui: &egui::Ui, rect: egui::Rect, icon: Icon, label: &str, palette: Palette) {
+fn clip_menu_lead(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    icon: Icon,
+    label: &str,
+    palette: Palette,
+    hovered: bool,
+    id: egui::Id,
+) {
     let icon_rect = egui::Rect::from_center_size(
         egui::pos2(rect.left() + ICON_AXIS, rect.center().y),
         egui::vec2(16.0, 16.0),
     );
-    icons::paint(ui.painter(), icon, icon_rect, palette.muted, 1.45);
+    let hover = ui
+        .ctx()
+        .animate_bool_responsive(id.with("lead_hover"), hovered);
+    let color = icons::lerp_color(palette.muted, palette.accent, hover * 0.45);
+    icons::paint_animated(ui.painter(), icon, icon_rect, color, 1.45, hover);
     ui.painter().galley(
         egui::pos2(rect.left() + 44.0, rect.center().y - 7.0),
         ui.painter().layout_no_wrap(
@@ -3010,7 +3022,15 @@ fn clip_menu_body(
             widgets::menu_hover(palette),
         );
     }
-    clip_menu_lead(ui, rect, Icon::Gallery, t(lang, "assign_game"), palette);
+    clip_menu_lead(
+        ui,
+        rect,
+        Icon::Gallery,
+        t(lang, "assign_game"),
+        palette,
+        response.hovered(),
+        response.id,
+    );
     let arrow_x = rect.right() - 16.0;
     let text_right = arrow_x - 8.0;
     let text_max = (text_right - (rect.left() + 44.0 + 4.0 + 14.0)).max(24.0);
@@ -3057,7 +3077,15 @@ fn clip_menu_body(
             widgets::menu_hover(palette),
         );
     }
-    clip_menu_lead(ui, rect, Icon::Tag, t(lang, "edit_tags"), palette);
+    clip_menu_lead(
+        ui,
+        rect,
+        Icon::Tag,
+        t(lang, "edit_tags"),
+        palette,
+        response.hovered(),
+        response.id,
+    );
     if tag_count > 0 {
         let count = ui.painter().layout_no_wrap(
             tag_count.to_string(),
@@ -3102,7 +3130,15 @@ fn clip_menu_body(
             widgets::menu_hover(palette),
         );
     }
-    clip_menu_lead(ui, rect, Icon::MoveFolder, t(lang, "move_to"), palette);
+    clip_menu_lead(
+        ui,
+        rect,
+        Icon::MoveFolder,
+        t(lang, "move_to"),
+        palette,
+        response.hovered(),
+        response.id,
+    );
     clip_menu_arrow(ui, rect, palette);
     if response.clicked() {
         chosen = Some(ClipCommand::MoveTo);
