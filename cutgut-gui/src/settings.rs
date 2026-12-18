@@ -544,6 +544,17 @@ impl Default for Settings {
 }
 
 pub fn config_dir() -> PathBuf {
+    // Windows keeps the ini in the roaming profile; everywhere else the
+    // freedesktop XDG config dir.
+    #[cfg(windows)]
+    let base = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("USERPROFILE")
+                .map(|h| PathBuf::from(h).join("AppData").join("Roaming"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(not(windows))]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)

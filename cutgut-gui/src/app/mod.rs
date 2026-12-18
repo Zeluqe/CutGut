@@ -42,6 +42,7 @@ use keyboard::KeyboardEditor;
 use playback::frame_step_position;
 use playback::{DragMode, Playback};
 use settings_ui::SettingsPage;
+#[cfg(not(windows))]
 use system::TrayHide;
 #[allow(unused_imports)] // used by the inline tests via super::
 use system::{ribbon_paper_texture, ribbon_path, size_delta, update_is_silenced, version_line};
@@ -245,6 +246,7 @@ pub struct CutGutApp {
     /// background until the user reopens it or exits from the tray menu.
     window_hidden_to_tray: bool,
     /// How the window is off screen while `window_hidden_to_tray` holds.
+    #[cfg(not(windows))]
     tray_hide: TrayHide,
     /// Previous frame's minimized state, for detecting the transition
     /// into minimized (`handle_minimize_pause`).
@@ -329,7 +331,14 @@ impl CutGutApp {
             std::time::Duration::from_secs(6 * 60 * 60),
         );
         let ctx = cc.egui_ctx.clone();
+        crate::shutdown::attach(&ctx);
         let (tray_tx, tray_rx) = mpsc::channel();
+        // Relaunching the exe while CutGut is already running signals
+        // this instance instead of opening a new one (see
+        // `single_instance`); the listener feeds the same channel the
+        // tray icon uses.
+        #[cfg(windows)]
+        crate::single_instance::spawn_listener(tray_tx.clone(), ctx.clone());
         let mut gallery = Gallery::new(settings.gallery_dirs.clone(), ctx.clone());
         gallery.set_keybinds(settings.keybinds.clone());
         gallery.set_output_dir(&settings.output_dir, settings.gallery_show_output);
@@ -435,6 +444,7 @@ impl CutGutApp {
             tray_rx,
             tray_menu_labels: None,
             window_hidden_to_tray: false,
+            #[cfg(not(windows))]
             tray_hide: TrayHide::Shown,
             window_minimized: false,
             exit_requested: false,
@@ -472,6 +482,15 @@ impl CutGutApp {
                 crate::log::write("recorder", &error);
             }
         }
+        // A restarted portable update prepends `--wait-for-pid <pid>` to
+        // this argv (see `update::install_in_place`). Strip the hand-off
+        // before the positional parsing below, or the flag is taken for a
+        // file path at index 1 and an "open with" video (or the
+        // `--screenshot` layout) passed after it is silently missed.
+        #[cfg(windows)]
+        let args =
+            crate::single_instance::strip_wait_for_pid(&std::env::args().collect::<Vec<_>>());
+        #[cfg(not(windows))]
         let args: Vec<String> = std::env::args().collect();
         let video_arg = match args.get(1).map(String::as_str) {
             Some("--screenshot") => args.get(3).is_some_and(|path| Path::new(path).is_file()),
@@ -925,6 +944,9 @@ impl eframe::App for CutGutApp {
         self.poll_snapshot();
         self.poll_recorder();
         self.sync_tray();
+        self.poll_shutdown(ctx);
+        #[cfg(not(windows))]
+        self.poll_instance_request();
         // Before the tray events: a close that queued while the window was
         // minimized is consumed here, so a tray Open on the same frame wins.
         self.handle_close_request(ctx);

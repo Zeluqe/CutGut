@@ -9,6 +9,7 @@
 use super::*;
 
 /// How the window is currently off screen while the app keeps running.
+#[cfg(not(windows))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrayHide {
     /// On screen; nothing has hidden it.
@@ -22,6 +23,7 @@ pub(crate) enum TrayHide {
     Unmapped,
 }
 
+#[cfg(not(windows))]
 impl TrayHide {
     fn compositor() -> Self {
         TrayHide::Compositor {
@@ -31,7 +33,16 @@ impl TrayHide {
     }
 }
 
-/// Keeps the autostart entry in sync with `enabled`.
+/// The registry command line the `Run` entry carries: the exe path,
+/// quoted, plus `--autostart` so the login launch lands in the tray
+/// instead of opening a window on the desktop.
+#[cfg(windows)]
+pub(super) fn autostart_command(exe: &std::path::Path) -> String {
+    format!("\"{}\" --autostart", exe.display())
+}
+
+/// Keeps the autostart entry in sync with `enabled`: the HKCU Run value
+/// on Windows, the XDG autostart entry on Linux.
 pub(super) fn sync_autostart(enabled: bool) {
     match std::env::current_exe() {
         Ok(exe) => sync_autostart_at(enabled, &exe),
@@ -46,14 +57,145 @@ pub(super) fn sync_autostart(enabled: bool) {
 /// installer writes the entry for the copy it just placed, which may
 /// not be the path this process is running from.
 pub(crate) fn sync_autostart_at(enabled: bool, exe: &std::path::Path) {
-    if let Err(error) = sync_autostart_desktop_entry(enabled, exe) {
-        crate::log::write("app", format!("autostart: {error}"));
+    #[cfg(windows)]
+    {
+        if enabled {
+            set_run_value(exe);
+        } else {
+            delete_run_value();
+        }
+        remove_startup_shortcuts();
+    }
+    #[cfg(not(windows))]
+    {
+        if let Err(error) = sync_autostart_desktop_entry(enabled, exe) {
+            crate::log::write("app", format!("autostart: {error}"));
+        }
+    }
+}
+
+#[cfg(windows)]
+const AUTOSTART_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+#[cfg(windows)]
+const AUTOSTART_VALUE: &str = "CutGut";
+
+#[cfg(windows)]
+fn wide_z(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn set_run_value(exe: &std::path::Path) {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+        REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+    use windows_core::PCWSTR;
+    let command = autostart_command(exe);
+    let key_wide = wide_z(AUTOSTART_KEY);
+    let mut handle: HKEY = HKEY::default();
+    let result = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_wide.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut handle,
+            None,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        crate::log::write(
+            "app",
+            format!("autostart: cannot open the Run key: {result:?}"),
+        );
+        return;
+    }
+    let name_wide = wide_z(AUTOSTART_VALUE);
+    let data_wide = wide_z(&command);
+    let data_bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(data_wide.as_ptr().cast::<u8>(), data_wide.len() * 2) };
+    let result = unsafe {
+        RegSetValueExW(
+            handle,
+            PCWSTR(name_wide.as_ptr()),
+            None,
+            REG_SZ,
+            Some(data_bytes),
+        )
+    };
+    let _ = unsafe { RegCloseKey(handle) };
+    if result == ERROR_SUCCESS {
+        crate::log::write("app", format!("autostart: {AUTOSTART_VALUE} = {command}"));
+    } else {
+        crate::log::write(
+            "app",
+            format!("autostart: writing the Run value failed: {result:?}"),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn delete_run_value() {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE,
+    };
+    use windows_core::PCWSTR;
+    let key_wide = wide_z(AUTOSTART_KEY);
+    let mut handle: HKEY = HKEY::default();
+    let result = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_wide.as_ptr()),
+            None,
+            KEY_SET_VALUE,
+            &mut handle,
+        )
+    };
+    if result != ERROR_SUCCESS {
+        return; // No Run key at all: nothing to delete.
+    }
+    let name_wide = wide_z(AUTOSTART_VALUE);
+    let result = unsafe { RegDeleteValueW(handle, PCWSTR(name_wide.as_ptr())) };
+    let _ = unsafe { RegCloseKey(handle) };
+    if result == ERROR_SUCCESS {
+        crate::log::write("app", format!("autostart: removed {AUTOSTART_VALUE}"));
+    }
+}
+
+/// Removes leftover `CutGut*.lnk` / `CutGut*.bat` shortcuts from the
+/// user's Startup folder (the pre-registry autostart mechanism).
+#[cfg(windows)]
+fn remove_startup_shortcuts() {
+    let Some(appdata) = std::env::var_os("APPDATA").filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let dir =
+        std::path::PathBuf::from(appdata).join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.starts_with("cutgut") && (name.ends_with(".lnk") || name.ends_with(".bat")) {
+            let _ = std::fs::remove_file(entry.path());
+            crate::log::write(
+                "app",
+                format!("autostart: removed legacy {}", entry.path().display()),
+            );
+        }
     }
 }
 
 /// `$XDG_CONFIG_HOME/autostart/cutgut.desktop` (XDG Autostart spec): on
 /// while the option is on, gone while it is off. The entry launches with
 /// `--autostart`, so a login starts the app hidden in the tray.
+#[cfg(not(windows))]
 fn sync_autostart_desktop_entry(
     enabled: bool,
     exe: &std::path::Path,
@@ -668,6 +810,17 @@ impl CutGutApp {
     /// lives for as long as the app does, so the window can always be hidden
     /// into it and reopened from it.
     pub(super) fn sync_tray(&mut self) {
+        // Windows: the notification-area icon lives while the recorder runs,
+        // and also while the main window is hidden to the tray (even if
+        // clips were then turned off from the tray menu, so the user can
+        // re-enable or exit). Linux keeps the icon for the whole session.
+        #[cfg(windows)]
+        if !(self.recorder.is_active() || self.window_hidden_to_tray) {
+            if let Some(mut tray) = self.tray.take() {
+                tray.hide();
+            }
+            return;
+        }
         if self.tray.is_none() && !self.tray_failed {
             match TrayIcon::new(self.tray_tx.clone(), self.ctx.clone()) {
                 Ok(mut tray) => {
@@ -758,6 +911,33 @@ impl CutGutApp {
         }
     }
 
+    /// The session is ending (shutdown, logout): quit for real, recorder
+    /// included, instead of answering the compositor with hide-to-tray — a
+    /// window left behind is what the desktop then offers to force.
+    pub(super) fn poll_shutdown(&mut self, ctx: &egui::Context) {
+        if !crate::shutdown::requested() || self.exit_requested {
+            return;
+        }
+        crate::log::write("app", "session is ending: quitting with the system");
+        self.exit_requested = true;
+        self.settings.save();
+        self.settings_dirty = false;
+        self.settings_changed_at = None;
+        self.recorder.stop(ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// A second launch asked this instance to come forward (see
+    /// `instance_guard`): the same thing the tray's Open does. Windows
+    /// gets the same request through the single-instance listener, which
+    /// feeds the tray channel instead.
+    #[cfg(not(windows))]
+    pub(super) fn poll_instance_request(&mut self) {
+        if crate::instance_guard::take_show_request() {
+            self.show_from_tray();
+        }
+    }
+
     /// Closing the window hides it to the tray instead of quitting, so the
     /// app (and clip recording) keeps running in the background. The tray
     /// menu reopens it, toggles clips and exits for real.
@@ -769,7 +949,13 @@ impl CutGutApp {
             self.recorder.stop(ctx);
             return;
         }
-        if self.tray.is_some() {
+        // Windows only hides while clips are enabled: the icon exists for
+        // the recorder run, so a close with clips off is a real quit.
+        #[cfg(windows)]
+        let can_hide = self.settings.recorder.enabled && self.tray.is_some();
+        #[cfg(not(windows))]
+        let can_hide = self.tray.is_some();
+        if can_hide {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             // Already hidden: a close that queued while the window was
             // minimized must not undo the tray's Open on the same frame.
@@ -789,6 +975,7 @@ impl CutGutApp {
         // clip and the gallery preview (positions are kept).
         self.pause_playback();
         self.gallery.stop_preview();
+        #[cfg(not(windows))]
         if crate::kwin::wayland_session() {
             match crate::kwin::hide() {
                 crate::kwin::Outcome::Applied => self.tray_hide = TrayHide::compositor(),
@@ -808,6 +995,10 @@ impl CutGutApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
             self.tray_hide = TrayHide::Unmapped;
         }
+        // Windows has no compositor to ask: the tray icon is the way back
+        // in, so unmapping the window is all it takes.
+        #[cfg(windows)]
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         self.window_hidden_to_tray = true;
         crate::log::write("app", "window hidden to tray (clips keep recording)");
         ctx.request_repaint_after(Duration::from_millis(50));
@@ -817,12 +1008,16 @@ impl CutGutApp {
     /// tray's Open always raises it, whatever put it away).
     pub(super) fn show_from_tray(&mut self) {
         self.window_hidden_to_tray = false;
-        self.tray_hide = TrayHide::Shown;
+        #[cfg(not(windows))]
+        {
+            self.tray_hide = TrayHide::Shown;
+        }
         self.ctx
             .send_viewport_cmd(egui::ViewportCommand::Visible(true));
         self.ctx
             .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        #[cfg(not(windows))]
         if crate::kwin::wayland_session() {
             crate::kwin::show();
         }
@@ -832,6 +1027,7 @@ impl CutGutApp {
     /// Keeps a hidden window hidden: re-asserts the X11 unmap eframe undoes,
     /// repeats the compositor request until the window is mapped, and notices
     /// when the user brings a hidden window back by another route.
+    #[cfg(not(windows))]
     pub(super) fn poll_tray_hide(&mut self, ctx: &egui::Context) {
         if !self.window_hidden_to_tray || self.tray.is_none() {
             return;
@@ -866,6 +1062,23 @@ impl CutGutApp {
                         next_at,
                     },
                 };
+            }
+        }
+    }
+
+    /// eframe force-shows the window after the first painted frame
+    /// (`post_rendering`), whatever the builder asked for, so a tray-hidden
+    /// window (close-to-tray, `--autostart`) re-asserts its invisibility
+    /// every frame until it is opened from the tray. During the first second
+    /// of uptime also keep frames coming: the event loop would otherwise go
+    /// to sleep right after the forced show, before a later frame could hide
+    /// the window.
+    #[cfg(windows)]
+    pub(super) fn poll_tray_hide(&mut self, ctx: &egui::Context) {
+        if self.window_hidden_to_tray {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if ctx.input(|input| input.time) < 1.0 {
+                ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
     }

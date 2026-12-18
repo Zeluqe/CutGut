@@ -283,3 +283,13 @@ fn trim_preview_always_starts_at_in_and_ends_at_out() {
         assert_eq!(Playback::Trim.start_at(position, trim), 3.0);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn autostart_command_quotes_the_exe_path() {
+    let exe = std::path::Path::new(r"C:\Program Files\CutGut\cutgut-gui.exe");
+    assert_eq!(
+        super::system::autostart_command(exe),
+        "\"C:\\Program Files\\CutGut\\cutgut-gui.exe\" --autostart"
+    );
+}

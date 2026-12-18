@@ -78,6 +78,17 @@ fn matching_icon(results: &Value, name: &str) -> Option<String> {
 }
 
 fn get(url: &str) -> Option<Vec<u8>> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let path = std::path::PathBuf::from(std::env::var_os("SystemRoot")?)
+            .join("System32")
+            .join("curl.exe");
+        let mut command = Command::new(path);
+        command.creation_flags(cutgut::ffmpeg::CREATE_NO_WINDOW);
+        command
+    };
+    #[cfg(not(windows))]
     let mut command = Command::new("curl");
 
     let output = command
