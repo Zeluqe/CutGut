@@ -762,6 +762,8 @@ impl Gallery {
             usage_menu(
                 &response,
                 t(lang, "all"),
+                None,
+                &self.game_icons,
                 || (self.category_stats(&Filter::All), self.total_bytes()),
                 lang,
             );
@@ -785,6 +787,8 @@ impl Gallery {
             usage_menu(
                 &response,
                 t(lang, "favorites"),
+                None,
+                &self.game_icons,
                 || (self.category_stats(&Filter::Favorites), self.total_bytes()),
                 lang,
             );
@@ -809,6 +813,8 @@ impl Gallery {
                 usage_menu(
                     &response,
                     t(lang, "cutgut_output"),
+                    None,
+                    &self.game_icons,
                     || (self.category_stats(&Filter::Output), self.total_bytes()),
                     lang,
                 );
@@ -833,6 +839,8 @@ impl Gallery {
                 usage_menu(
                     &response,
                     t(lang, "imported"),
+                    None,
+                    &self.game_icons,
                     || (self.category_stats(&Filter::Imported), self.total_bytes()),
                     lang,
                 );
@@ -875,6 +883,8 @@ impl Gallery {
                 usage_menu(
                     &response,
                     name,
+                    Some(name.as_str()),
+                    &self.game_icons,
                     || {
                         (
                             self.category_stats(&Filter::Group(name.clone())),

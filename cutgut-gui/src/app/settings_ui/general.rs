@@ -12,10 +12,6 @@ use super::recording::{app_list_editor, sounding_apps_picker};
 use super::*;
 use crate::app::ToastKind;
 
-/// The General page keeps its controls on one readable column instead of
-/// stretching every row across the whole dialog.
-const GENERAL_CONTENT_WIDTH: f32 = 430.0;
-
 impl CutGutApp {
     pub(super) fn general_settings(
         &mut self,
@@ -32,20 +28,15 @@ impl CutGutApp {
             card.inner_margin(egui::Margin::symmetric(14, APPEARANCE_GAP)),
             "appearance",
             flash,
-            |ui| {
-                ui.set_max_width(GENERAL_CONTENT_WIDTH);
-                self.appearance_settings(ui, ctx, lang)
-            },
+            |ui| self.appearance_settings(ui, ctx, lang),
         );
         ui.add_space(CARD_GAP);
         changed |= glass_card_key(ui, card, "playback", flash, |ui| {
-            ui.set_max_width(GENERAL_CONTENT_WIDTH);
             section_heading(ui, t(lang, "settings_playback_export"));
             self.playback_settings(ui, lang)
         });
         ui.add_space(CARD_GAP);
         glass_card_key(ui, card, "storage", flash, |ui| {
-            ui.set_max_width(GENERAL_CONTENT_WIDTH);
             storage_usage_ui(ui, &self.gallery, lang, &mut self.storage_pie, |ui| {
                 section_heading(ui, t(lang, "storage"));
             });

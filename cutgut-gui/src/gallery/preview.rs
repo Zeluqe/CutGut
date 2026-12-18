@@ -1513,7 +1513,7 @@ impl Gallery {
     /// glyph follows the muted / 1-25 / 26-65 / 66-100 stages), the
     /// slider and the percent readout.
     fn capsule_volume(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        if widgets::capsule_volume(ui, &mut self.volume, lang, 78.0) {
+        if widgets::capsule_volume(ui, &mut self.volume, lang, 78.0, true) {
             let volume = self.volume.percent();
             self.player.set_volume(volume);
             self.volume_change = Some(volume);
