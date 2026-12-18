@@ -1658,6 +1658,44 @@ pub fn tab(
 /// Optional icon painter callback for tab-like widgets.
 type PaintFn<'a> = &'a dyn Fn(&egui::Painter, Rect);
 
+/// A compact tag pill: no counter, no icon, just the label on the same
+/// rounded chip background as the gallery filter tabs. Used by the tag
+/// filter row and the tag editor.
+pub fn tag_pill(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let palette = Palette::get(ui);
+    let color = if selected {
+        palette.accent
+    } else {
+        palette.text
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), color);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(17.0 + galley.size().x, 24.0), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
+    let hover = hover(ui, &response);
+    let selected_amount =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("selected"), selected, 0.15);
+    let bg = icons::lerp_color(
+        icons::lerp_color(palette.canvas, palette.raised, hover),
+        palette.accent_tint,
+        selected_amount,
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 5, bg);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, color);
+    finish(ui, response, rect, 5)
+}
+
 pub fn filter_tab(
     ui: &mut Ui,
     label: &str,
