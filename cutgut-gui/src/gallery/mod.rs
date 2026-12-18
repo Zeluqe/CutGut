@@ -2764,7 +2764,12 @@ fn clip_menu(
     lang: Lang,
 ) -> Option<ClipCommand> {
     let mut chosen = None;
+    // 10% transparent (90% opaque): the sheet stays readable over a light
+    // wallpaper without turning into an opaque slab.
+    let popup = response.ctx.style().visuals.window_fill;
+    let fill = Color32::from_rgba_unmultiplied(popup.r(), popup.g(), popup.b(), 230);
     let frame = egui::Frame::popup(&response.ctx.style())
+        .fill(fill)
         .inner_margin(egui::Margin::same(0))
         .corner_radius(egui::CornerRadius::same(OUTER_PX))
         .stroke(egui::Stroke::new(0.0_f32, Color32::TRANSPARENT));
@@ -2794,7 +2799,13 @@ fn clip_menu_cell(
             .rect_filled(rect, radius, widgets::menu_hover(palette));
     }
     let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
-    icons::paint(ui.painter(), icon, icon_rect, tint, 1.5);
+    // Hover animation only while the pointer is over the cell: in rest the
+    // value is already settled, so nothing asks for another repaint.
+    let hover = ui
+        .ctx()
+        .animate_bool_responsive(response.id.with("icon_hover"), response.hovered());
+    let color = icons::lerp_color(tint, palette.accent, hover * 0.45);
+    icons::paint_animated(ui.painter(), icon, icon_rect, color, 1.5, hover);
     let clicked = response.clicked();
     response.on_hover_text(tip);
     clicked
@@ -2819,16 +2830,14 @@ fn clip_menu_lead(ui: &egui::Ui, rect: egui::Rect, icon: Icon, label: &str, pale
     );
 }
 
+/// Right-hand chevron, drawn as a thin vector stroke on one fixed vertical
+/// axis so every row lines up exactly.
 fn clip_menu_arrow(ui: &egui::Ui, rect: egui::Rect, palette: Palette) {
-    ui.painter().galley(
-        egui::pos2(rect.right() - 16.0, rect.center().y - 7.0),
-        ui.painter().layout_no_wrap(
-            ">".to_owned(),
-            egui::FontId::proportional(13.0),
-            palette.muted,
-        ),
-        palette.muted,
+    let slot = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 16.0, rect.center().y),
+        egui::vec2(14.0, 14.0),
     );
+    icons::paint(ui.painter(), Icon::ChevronRight, slot, palette.muted, 1.4);
 }
 
 /// Lays `text` out on one line, dropping characters until it fits `max_width`.
@@ -2883,6 +2892,9 @@ fn clip_menu_body(
         ui.allocate_exact_size(egui::vec2(CLIP_MENU_WIDTH, total_h), egui::Sense::hover());
     let bar =
         egui::Rect::from_min_size(menu_rect.min, egui::vec2(CLIP_MENU_WIDTH, CLIP_MENU_BAR_H));
+    // The action bar is a good deal darker than the rows below it, at the
+    // same 90% opacity, so it reads as a toolbar without any border.
+    let bar_bg = Color32::from_rgba_unmultiplied(18, 18, 22, 230);
     ui.painter().rect_filled(
         bar,
         egui::CornerRadius {
@@ -2891,7 +2903,7 @@ fn clip_menu_body(
             sw: INNER_PX,
             se: INNER_PX,
         },
-        palette.well,
+        bar_bg,
     );
 
     let heart = if favorite {
@@ -2933,7 +2945,7 @@ fn clip_menu_body(
             t(lang, "copy_file"),
         ),
         (
-            Icon::Text,
+            Icon::Link,
             palette.text,
             ClipCommand::CopyPath,
             t(lang, "copy_path"),
@@ -3045,7 +3057,7 @@ fn clip_menu_body(
             widgets::menu_hover(palette),
         );
     }
-    clip_menu_lead(ui, rect, Icon::Star, t(lang, "edit_tags"), palette);
+    clip_menu_lead(ui, rect, Icon::Tag, t(lang, "edit_tags"), palette);
     if tag_count > 0 {
         let count = ui.painter().layout_no_wrap(
             tag_count.to_string(),
@@ -3090,7 +3102,7 @@ fn clip_menu_body(
             widgets::menu_hover(palette),
         );
     }
-    clip_menu_lead(ui, rect, Icon::Folder, t(lang, "move_to"), palette);
+    clip_menu_lead(ui, rect, Icon::MoveFolder, t(lang, "move_to"), palette);
     clip_menu_arrow(ui, rect, palette);
     if response.clicked() {
         chosen = Some(ClipCommand::MoveTo);
