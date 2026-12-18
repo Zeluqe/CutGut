@@ -1669,6 +1669,7 @@ impl Gallery {
     /// re-encoded to 10 MB on a side thread first (fast/hardware,
     /// mixed-down audio so Discord plays it everywhere), and the
     /// result is copied when the encode lands (`poll_discord_export`).
+    #[allow(dead_code)]
     fn start_discord_export(&mut self, clip: &Clip, lang: Lang) {
         if self.discord_exporting {
             self.notice = Some(t(lang, "discord_exporting").to_owned());
@@ -2696,7 +2697,6 @@ enum ClipCommand {
     ShowInFolder,
     CopyPath,
     CopyFile,
-    ExportDiscordCopy,
     ToggleFavorite,
     Delete,
 }
@@ -2704,6 +2704,7 @@ enum ClipCommand {
 /// Discord's free upload cap (decimal MB, matching the export size
 /// limits): a clip at or under it is copied as-is, a bigger one is
 /// re-encoded to fit before it reaches the clipboard.
+#[allow(dead_code)]
 const DISCORD_LIMIT_BYTES: u64 = 10_000_000;
 
 fn file_name(path: &Path) -> String {
@@ -2741,6 +2742,20 @@ fn store_custom_icon(name: &str, source: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Width of the clip sheet. Wide enough for the longest game name beside
+/// "Assign to game" while every icon column keeps its centre at x = 22.
+const CLIP_MENU_WIDTH: f32 = 312.0;
+/// One icon cell of the top action bar.
+const CLIP_MENU_CELL: f32 = 44.0;
+const CLIP_MENU_BAR_H: f32 = 36.0;
+const CLIP_MENU_ROW_H: f32 = 32.0;
+/// Outer corner of the sheet and of the corners that touch it.
+const OUTER_PX: u8 = 7;
+/// Inner corner for every edge that meets another cell or row.
+const INNER_PX: u8 = 0;
+/// Left axis shared by every leading icon: the centre of the first cell.
+const ICON_AXIS: f32 = CLIP_MENU_CELL * 0.5;
+
 fn clip_menu(
     response: &egui::Response,
     clip: &Clip,
@@ -2749,13 +2764,99 @@ fn clip_menu(
     lang: Lang,
 ) -> Option<ClipCommand> {
     let mut chosen = None;
-    egui::Popup::context_menu(response).width(244.0).show(|ui| {
-        chosen = clip_menu_body(ui, clip, category, gallery, lang);
-    });
+    let frame = egui::Frame::popup(&response.ctx.style())
+        .inner_margin(egui::Margin::same(0))
+        .corner_radius(egui::CornerRadius::same(OUTER_PX))
+        .stroke(egui::Stroke::new(0.0_f32, Color32::TRANSPARENT));
+    egui::Popup::context_menu(response)
+        .width(CLIP_MENU_WIDTH)
+        .frame(frame)
+        .show(|ui| {
+            chosen = clip_menu_body(ui, clip, category, gallery, lang);
+        });
     chosen
 }
 
-/// Compact clip sheet: file name, date and size, then the action rows.
+/// One borderless icon cell of the top bar. Returns whether it was clicked.
+fn clip_menu_cell(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    icon: Icon,
+    tint: Color32,
+    radius: egui::CornerRadius,
+    tip: &str,
+) -> bool {
+    let palette = Palette::get(ui);
+    let id = ui.make_persistent_id(("clip_menu_cell", rect.min.x as i32));
+    let response = ui.interact(rect, id, egui::Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, radius, widgets::menu_hover(palette));
+    }
+    let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
+    icons::paint(ui.painter(), icon, icon_rect, tint, 1.5);
+    let clicked = response.clicked();
+    response.on_hover_text(tip);
+    clicked
+}
+
+/// Leading icon and label shared by the rows under the bar. The icon centre
+/// sits on the same axis as the first toolbar cell.
+fn clip_menu_lead(ui: &egui::Ui, rect: egui::Rect, icon: Icon, label: &str, palette: Palette) {
+    let icon_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + ICON_AXIS, rect.center().y),
+        egui::vec2(16.0, 16.0),
+    );
+    icons::paint(ui.painter(), icon, icon_rect, palette.muted, 1.45);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 44.0, rect.center().y - 7.0),
+        ui.painter().layout_no_wrap(
+            label.to_owned(),
+            egui::FontId::proportional(13.0),
+            palette.text,
+        ),
+        palette.text,
+    );
+}
+
+fn clip_menu_arrow(ui: &egui::Ui, rect: egui::Rect, palette: Palette) {
+    ui.painter().galley(
+        egui::pos2(rect.right() - 16.0, rect.center().y - 7.0),
+        ui.painter().layout_no_wrap(
+            ">".to_owned(),
+            egui::FontId::proportional(13.0),
+            palette.muted,
+        ),
+        palette.muted,
+    );
+}
+
+/// Lays `text` out on one line, dropping characters until it fits `max_width`.
+fn clip_menu_fit(
+    ui: &egui::Ui,
+    text: &str,
+    max_width: f32,
+    font: egui::FontId,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let painter = ui.painter();
+    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= max_width {
+        return full;
+    }
+    let mut cut = text.to_owned();
+    while !cut.is_empty() {
+        cut.pop();
+        let candidate = format!("{cut}…");
+        let galley = painter.layout_no_wrap(candidate, font.clone(), color);
+        if galley.size().x <= max_width {
+            return galley;
+        }
+    }
+    painter.layout_no_wrap("…".to_owned(), font, color)
+}
+
+/// Compact clip sheet: a toolbar of icon actions and three rows below.
 fn clip_menu_body(
     ui: &mut egui::Ui,
     clip: &Clip,
@@ -2765,169 +2866,238 @@ fn clip_menu_body(
 ) -> Option<ClipCommand> {
     let palette = Palette::get(ui);
     let mut chosen = None;
-    // Everything in the menu shares one left edge, and that edge sits close to
-    // the popup border so the sheet stays compact.
-    const INSET: f32 = 6.0;
-    ui.set_width(228.0);
-    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.style_mut().interaction.tooltip_delay = 0.4;
+    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
     widgets::animate_menu(ui);
-    let mono = |size: f32, color: Color32| egui::TextFormat {
-        font_id: egui::FontId::monospace(size),
-        color,
-        ..Default::default()
-    };
-    let caption = |size: f32| mono(size, palette.muted.gamma_multiply(0.9));
-    // A label/value pair painted in two tones, so the values pop while the
-    // captions stay quiet.
-    let field = |job: &mut egui::text::LayoutJob, name: &str, value: &str| {
-        job.append(&format!("{name}: "), 0.0, caption(9.5));
-        job.append(value, 0.0, mono(10.0, palette.text));
-    };
-    let pipe = |job: &mut egui::text::LayoutJob| {
-        job.append("   |   ", 0.0, mono(9.5, palette.muted.gamma_multiply(0.6)));
-    };
-    ui.horizontal(|ui| {
-        ui.add_space(INSET);
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            // The extension is gone: the format has its own row below.
-            let stem = clip
-                .path
-                .file_stem()
-                .map(|stem| stem.to_string_lossy().into_owned())
-                .unwrap_or_else(|| clip.name());
-            ui.add(egui::Label::new(RichText::new(stem).size(12.5).strong()).truncate());
-            let recorded = recording_date(clip).unwrap_or_else(|| format_clip_date(clip.mtime));
-            let mut job = egui::text::LayoutJob::default();
-            field(&mut job, t(lang, "date_label"), &recorded);
-            pipe(&mut job);
-            field(&mut job, t(lang, "size_label"), &format_bytes(clip.size));
-            ui.label(job);
-            let key = clip.path.to_string_lossy().into_owned();
-            let length = gallery
-                .durations
-                .get(key.as_str())
-                .map(|seconds| format_duration(*seconds))
-                .unwrap_or_else(|| "—".to_owned());
-            let mut job = egui::text::LayoutJob::default();
-            field(&mut job, t(lang, "duration_label"), &length);
-            pipe(&mut job);
-            field(&mut job, t(lang, "format_label"), &clip_kind(clip, lang));
-            ui.label(job);
-            let folder = clip
-                .path
-                .parent()
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            ui.add(
-                egui::Label::new(
-                    RichText::new(folder.as_str())
-                        .size(9.5)
-                        .color(palette.muted.gamma_multiply(0.8)),
-                )
-                .truncate(),
-            )
-            .on_hover_text(folder);
-            // The game sits closest to the actions, as the last piece of context.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                let (slot, _) = ui.allocate_exact_size(Vec2::splat(13.0), Sense::hover());
-                gallery.paint_game_icon(ui.painter(), category, slot);
-                ui.label(
-                    RichText::new(category)
-                        .size(10.0)
-                        .family(egui::FontFamily::Monospace)
-                        .color(palette.muted),
-                );
-            });
-        });
-    });
-    ui.add_space(2.0);
-    ui.separator();
-    ui.add_space(1.0);
+
     let favorite = gallery.library.favorites.contains(&clip.path);
-    let accent = palette.accent;
-    let never = None;
-    for (command, icon, label, tint) in [
+    let tag_count = gallery
+        .library
+        .tags
+        .get(&clip.path)
+        .map(|tags| tags.len())
+        .unwrap_or(0);
+
+    let total_h = CLIP_MENU_BAR_H + 3.0 * CLIP_MENU_ROW_H;
+    let (menu_rect, _) =
+        ui.allocate_exact_size(egui::vec2(CLIP_MENU_WIDTH, total_h), egui::Sense::hover());
+    let bar =
+        egui::Rect::from_min_size(menu_rect.min, egui::vec2(CLIP_MENU_WIDTH, CLIP_MENU_BAR_H));
+    ui.painter().rect_filled(
+        bar,
+        egui::CornerRadius {
+            nw: OUTER_PX,
+            ne: OUTER_PX,
+            sw: INNER_PX,
+            se: INNER_PX,
+        },
+        palette.well,
+    );
+
+    let heart = if favorite {
+        Icon::Heart
+    } else {
+        Icon::HeartOutline
+    };
+    let heart_tip = t(
+        lang,
+        if favorite {
+            "remove_favorite"
+        } else {
+            "add_favorite"
+        },
+    );
+    let actions = [
         (
-            ClipCommand::Preview,
             Icon::Play,
+            palette.good,
+            ClipCommand::Preview,
             t(lang, "preview_clip"),
-            Some(palette.good),
         ),
         (
-            ClipCommand::Edit,
             Icon::Scissors,
+            palette.accent,
+            ClipCommand::Edit,
             t(lang, "edit_clip"),
-            Some(palette.accent),
         ),
         (
-            ClipCommand::AssignGame,
-            Icon::Gallery,
-            t(lang, "assign_game"),
-            None,
-        ),
-        (
-            ClipCommand::EditTags,
-            Icon::Star,
-            t(lang, "edit_tags"),
-            None,
-        ),
-        (ClipCommand::MoveTo, Icon::Folder, t(lang, "move_to"), None),
-        (
-            ClipCommand::ShowInFolder,
-            Icon::Folder,
-            t(lang, "open_folder"),
-            never,
-        ),
-        (
-            ClipCommand::CopyPath,
-            Icon::Text,
-            t(lang, "copy_path"),
-            never,
-        ),
-        (
-            ClipCommand::CopyFile,
-            Icon::Copy,
-            t(lang, "copy_file"),
-            never,
-        ),
-        (
-            ClipCommand::ExportDiscordCopy,
-            Icon::Upload,
-            t(lang, "export_discord_copy"),
-            Some(palette.accent),
-        ),
-        (
+            heart,
+            palette.accent,
             ClipCommand::ToggleFavorite,
-            // A filled heart means "click to remove", an empty one "click to add".
-            if favorite {
-                Icon::Heart
-            } else {
-                Icon::HeartOutline
-            },
-            t(
-                lang,
-                if favorite {
-                    "remove_favorite"
-                } else {
-                    "add_favorite"
-                },
-            ),
-            Some(accent),
+            heart_tip,
         ),
         (
-            ClipCommand::Delete,
-            Icon::Trash,
-            t(lang, "delete"),
-            Some(palette.danger),
+            Icon::Copy,
+            palette.text,
+            ClipCommand::CopyFile,
+            t(lang, "copy_file"),
         ),
-    ] {
-        if widgets::menu_row_sized(ui, Some(icon), label, false, tint, 32.0, 5.0).clicked() {
-            chosen = Some(command);
+        (
+            Icon::Text,
+            palette.text,
+            ClipCommand::CopyPath,
+            t(lang, "copy_path"),
+        ),
+        (
+            Icon::Folder,
+            palette.text,
+            ClipCommand::ShowInFolder,
+            t(lang, "open_folder"),
+        ),
+        (
+            Icon::Trash,
+            palette.danger,
+            ClipCommand::Delete,
+            t(lang, "delete"),
+        ),
+    ];
+    let mut x = bar.left();
+    for (index, (icon, tint, command, tip)) in actions.iter().enumerate() {
+        // A small breath before the bin, not a rule.
+        if index == actions.len() - 1 {
+            x += 4.0;
+        }
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(x, bar.top()),
+            egui::vec2(CLIP_MENU_CELL, CLIP_MENU_BAR_H),
+        );
+        x += CLIP_MENU_CELL;
+        let radius = egui::CornerRadius {
+            nw: if index == 0 { OUTER_PX } else { INNER_PX },
+            ne: if index == actions.len() - 1 {
+                OUTER_PX
+            } else {
+                INNER_PX
+            },
+            sw: INNER_PX,
+            se: INNER_PX,
+        };
+        if clip_menu_cell(ui, rect, *icon, *tint, radius, tip) {
+            chosen = Some(*command);
             ui.close();
         }
     }
+
+    let mut top = bar.bottom();
+
+    // Assign to game: the game icon and its plain name sit inline on the right.
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(menu_rect.left(), top),
+        egui::vec2(CLIP_MENU_WIDTH, CLIP_MENU_ROW_H),
+    );
+    top += CLIP_MENU_ROW_H;
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id("clip_menu_assign"),
+        egui::Sense::click(),
+    );
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(INNER_PX),
+            widgets::menu_hover(palette),
+        );
+    }
+    clip_menu_lead(ui, rect, Icon::Gallery, t(lang, "assign_game"), palette);
+    let arrow_x = rect.right() - 16.0;
+    let text_right = arrow_x - 8.0;
+    let text_max = (text_right - (rect.left() + 44.0 + 4.0 + 14.0)).max(24.0);
+    let galley = clip_menu_fit(
+        ui,
+        category,
+        text_max,
+        egui::FontId::proportional(12.0),
+        palette.muted,
+    );
+    let text_left = text_right - galley.size().x;
+    ui.painter().galley(
+        egui::pos2(text_left, rect.center().y - galley.size().y * 0.5),
+        galley,
+        palette.muted,
+    );
+    let game_slot = egui::Rect::from_center_size(
+        egui::pos2(text_left - 4.0 - 7.0, rect.center().y),
+        egui::vec2(14.0, 14.0),
+    );
+    gallery.paint_game_icon(ui.painter(), category, game_slot);
+    clip_menu_arrow(ui, rect, palette);
+    if response.clicked() {
+        chosen = Some(ClipCommand::AssignGame);
+        ui.close();
+    }
+    response.on_hover_text(t(lang, "assign_game"));
+
+    // Clip tags: only the bare number on the right.
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(menu_rect.left(), top),
+        egui::vec2(CLIP_MENU_WIDTH, CLIP_MENU_ROW_H),
+    );
+    top += CLIP_MENU_ROW_H;
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id("clip_menu_tags"),
+        egui::Sense::click(),
+    );
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius::same(INNER_PX),
+            widgets::menu_hover(palette),
+        );
+    }
+    clip_menu_lead(ui, rect, Icon::Star, t(lang, "edit_tags"), palette);
+    if tag_count > 0 {
+        let count = ui.painter().layout_no_wrap(
+            tag_count.to_string(),
+            egui::FontId::proportional(12.0),
+            palette.muted,
+        );
+        ui.painter().galley(
+            egui::pos2(
+                rect.right() - 16.0 - 8.0 - count.size().x,
+                rect.center().y - count.size().y * 0.5,
+            ),
+            count,
+            palette.muted,
+        );
+    }
+    clip_menu_arrow(ui, rect, palette);
+    if response.clicked() {
+        chosen = Some(ClipCommand::EditTags);
+        ui.close();
+    }
+    response.on_hover_text(t(lang, "edit_tags"));
+
+    // Move to…: last row, so its hover squares off the bottom of the sheet.
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(menu_rect.left(), top),
+        egui::vec2(CLIP_MENU_WIDTH, CLIP_MENU_ROW_H),
+    );
+    let response = ui.interact(
+        rect,
+        ui.make_persistent_id("clip_menu_move"),
+        egui::Sense::click(),
+    );
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect,
+            egui::CornerRadius {
+                nw: INNER_PX,
+                ne: INNER_PX,
+                sw: OUTER_PX,
+                se: OUTER_PX,
+            },
+            widgets::menu_hover(palette),
+        );
+    }
+    clip_menu_lead(ui, rect, Icon::Folder, t(lang, "move_to"), palette);
+    clip_menu_arrow(ui, rect, palette);
+    if response.clicked() {
+        chosen = Some(ClipCommand::MoveTo);
+        ui.close();
+    }
+    response.on_hover_text(t(lang, "move_to"));
+
     chosen
 }
 
@@ -2971,9 +3141,6 @@ impl Gallery {
                     self.notice = Some(t(lang, "copy_failed").to_owned());
                 }
             }
-            ClipCommand::ExportDiscordCopy => {
-                self.start_discord_export(clip, lang);
-            }
             ClipCommand::ToggleFavorite => self.toggle_favorite(&clip.path, lang),
             ClipCommand::Delete => {
                 self.stop_playback();
@@ -2984,6 +3151,7 @@ impl Gallery {
 }
 
 /// Short human description of the file, e.g. "MP4 (Video)" or "PNG (Image)".
+#[allow(dead_code)]
 fn clip_kind(clip: &Clip, lang: Lang) -> String {
     let extension = clip
         .path
