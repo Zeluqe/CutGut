@@ -926,11 +926,31 @@ impl Gallery {
                 }
             }
             self.chip_rects = frame_rects;
-            // Custom tags sit after the game chips: clicking one narrows the
-            // grid to clips carrying every selected tag.
-            let all_tags = self.library.all_tags();
-            if !all_tags.is_empty() {
-                ui.separator();
+        });
+        // Tags get their own row: one quiet heading with the number of tagged
+        // clips, then the pills. They no longer read as extra game categories.
+        let all_tags = self.library.all_tags();
+        if !all_tags.is_empty() {
+            let tagged = self
+                .library
+                .tags
+                .values()
+                .filter(|tags| !tags.is_empty())
+                .count();
+            ui.add_space(3.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                let (mark, response) =
+                    ui.allocate_exact_size(egui::vec2(15.0, 15.0), Sense::hover());
+                icons::paint(ui.painter(), Icon::Tag, mark, palette.muted, 1.4);
+                ui.label(
+                    theme::mono(tagged.to_string())
+                        .size(10.5)
+                        .color(palette.muted),
+                )
+                .on_hover_text(format!("{tagged} · {}", t(lang, "tags")));
+                response.on_hover_text(format!("{tagged} · {}", t(lang, "tags")));
+                ui.add_space(2.0);
                 for tag in all_tags {
                     let selected = self
                         .tag_filter
@@ -940,8 +960,8 @@ impl Gallery {
                         tag_toggle = Some(tag);
                     }
                 }
-            }
-        });
+            });
+        }
         if let Some(tag) = tag_toggle {
             if let Some(existing) = self
                 .tag_filter

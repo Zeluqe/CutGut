@@ -1972,6 +1972,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Space used by recordings"
             }
         }
+        "other" => {
+            if pl {
+                "Inne"
+            } else {
+                "Other"
+            }
+        }
         "kb_play" => {
             if pl {
                 "Odtwarzanie / pauza"
@@ -3425,6 +3432,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Przenies do..."
             } else {
                 "Move to..."
+            }
+        }
+        "current_folder" => {
+            if pl {
+                "Bieżący folder"
+            } else {
+                "Current folder"
             }
         }
         "no_tags_yet" => {

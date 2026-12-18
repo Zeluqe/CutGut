@@ -24,6 +24,87 @@ fn destination_folders(roots: &[PathBuf]) -> Vec<PathBuf> {
     folders
 }
 
+/// Longest common ancestor of two paths, compared case-insensitively so
+/// Windows spellings of the same folder still collapse to one base.
+fn common_path(a: &Path, b: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for (left, right) in a.components().zip(b.components()) {
+        if left.as_os_str().eq_ignore_ascii_case(right.as_os_str()) {
+            out.push(left.as_os_str());
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn shared_base(roots: &[PathBuf]) -> Option<PathBuf> {
+    let mut roots = roots.iter().filter(|root| !root.as_os_str().is_empty());
+    let first = roots.next()?.clone();
+    Some(roots.fold(first, |base, root| common_path(&base, root)))
+}
+
+fn current_folder(paths: &[PathBuf]) -> Option<PathBuf> {
+    let mut parents = paths.iter().filter_map(|path| path.parent());
+    let first = parents.next()?.to_path_buf();
+    Some(parents.fold(first, |base, parent| common_path(&base, parent)))
+}
+
+fn relative_label(path: &Path, base: &Path) -> String {
+    path.strip_prefix(base)
+        .ok()
+        .filter(|relative| !relative.as_os_str().is_empty())
+        .map(|relative| relative.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
+}
+
+/// A destination row with its clip count and weight on the right.
+fn destination_row(
+    ui: &mut egui::Ui,
+    label: &str,
+    detail: &str,
+    palette: &Palette,
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 2, palette.accent_tint);
+    }
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 16.0, rect.center().y),
+        Vec2::splat(15.0),
+    );
+    icons::paint(ui.painter(), Icon::Folder, icon_rect, palette.muted, 1.45);
+    let detail_galley =
+        ui.painter()
+            .layout_no_wrap(detail.to_owned(), FontId::proportional(11.0), palette.muted);
+    let detail_x = rect.right() - 10.0 - detail_galley.size().x;
+    ui.painter().galley(
+        Pos2::new(detail_x, rect.center().y - detail_galley.size().y * 0.5),
+        detail_galley,
+        palette.muted,
+    );
+    let room = (detail_x - rect.left() - 32.0).max(12.0);
+    let max_chars = (room / 6.6).max(4.0) as usize;
+    let label = truncate_middle(label, max_chars);
+    ui.painter().text(
+        Pos2::new(rect.left() + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        &label,
+        FontId::proportional(12.5),
+        palette.text,
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            response.enabled(),
+            false,
+            format!("{label} · {detail}"),
+        )
+    });
+    response
+}
+
 impl Gallery {
     /// Tag editor for one clip, or for the marked set when the clicked clip
     /// belongs to it.
@@ -54,63 +135,61 @@ impl Gallery {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                 widgets::modal_header(ui, Icon::Tag, t(lang, "edit_tags"), Some(&count_text));
                 widgets::modal_body(ui, |ui| {
-                    if known.is_empty() {
-                        ui.label(
-                            RichText::new(t(lang, "no_tags_yet"))
-                                .size(12.0)
-                                .color(palette.muted),
-                        );
-                    } else {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                            for tag in &known {
-                                let all_have =
-                                    paths.iter().all(|path| self.library.has_tag(path, tag));
-                                let any_have =
-                                    paths.iter().any(|path| self.library.has_tag(path, tag));
-                                let label = if all_have {
-                                    format!("{tag}  ×")
-                                } else if any_have {
-                                    format!("{tag}  –")
-                                } else {
-                                    tag.clone()
-                                };
-                                if widgets::tag_pill(ui, &label, all_have).clicked() {
-                                    toggles.push((tag.clone(), !all_have));
-                                }
-                                if any_have
-                                    && widgets::modal_flat_button(
-                                        ui,
-                                        Icon::Close,
-                                        "",
-                                        egui::vec2(24.0, 24.0),
-                                        BtnKind::Ghost,
-                                    )
-                                {
-                                    remove = Some(tag.clone());
-                                }
+                    // A long tag list scrolls inside the body, so the Done
+                    // button never falls off the bottom of the sheet.
+                    let body_height = (ctx.content_rect().height() * 0.55).clamp(160.0, 420.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("edit_tags_body")
+                        .max_height(body_height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if known.is_empty() {
+                                ui.label(
+                                    RichText::new(t(lang, "no_tags_yet"))
+                                        .size(12.0)
+                                        .color(palette.muted),
+                                );
+                            } else {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                    for tag in &known {
+                                        let all_have = paths
+                                            .iter()
+                                            .all(|path| self.library.has_tag(path, tag));
+                                        let any_have = paths
+                                            .iter()
+                                            .any(|path| self.library.has_tag(path, tag));
+                                        let (pill, removed) =
+                                            widgets::tag_pill_editable(ui, tag, all_have, any_have);
+                                        if removed {
+                                            remove = Some(tag.clone());
+                                        } else if pill.clicked() {
+                                            toggles.push((tag.clone(), !all_have));
+                                        }
+                                    }
+                                });
                             }
+                            ui.add_space(9.0);
+                            ui.horizontal(|ui| {
+                                let field = (ui.available_width() - 94.0).max(80.0);
+                                let entry = widgets::modal_text_field_sized(
+                                    ui,
+                                    &mut buffer,
+                                    t(lang, "tag_hint"),
+                                    field,
+                                );
+                                add = entry.lost_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                                add |= widgets::modal_flat_button(
+                                    ui,
+                                    Icon::Plus,
+                                    t(lang, "add_tag"),
+                                    egui::vec2(86.0, 30.0),
+                                    BtnKind::Primary,
+                                );
+                            });
                         });
-                    }
-                    ui.add_space(9.0);
-                    ui.horizontal(|ui| {
-                        let field = (ui.available_width() - 94.0).max(80.0);
-                        let entry = widgets::modal_text_field_sized(
-                            ui,
-                            &mut buffer,
-                            t(lang, "tag_hint"),
-                            field,
-                        );
-                        add = entry.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                        add |= widgets::modal_flat_button(
-                            ui,
-                            Icon::Plus,
-                            t(lang, "add_tag"),
-                            egui::vec2(86.0, 30.0),
-                            BtnKind::Primary,
-                        );
-                    });
                 });
                 if widgets::modal_actions(
                     ui,
@@ -180,6 +259,17 @@ impl Gallery {
             roots.push(PathBuf::from(&self.storage_clips_dir));
         }
         let folders = destination_folders(&roots);
+        // One base for every row: the common ancestor of the watched roots
+        // when they share one, otherwise the primary root. Folders outside it
+        // keep their absolute path instead of pretending to be nested.
+        let base = shared_base(&roots)
+            .filter(|base| base.components().count() >= 2)
+            .or_else(|| roots.first().cloned());
+        let here = current_folder(&paths);
+        let here_stats = here
+            .as_ref()
+            .map(|folder| self.folder_stats(&folder.to_string_lossy()))
+            .unwrap_or((0, 0));
         let mut destination: Option<PathBuf> = None;
         let mut create = false;
         let mut close = false;
@@ -193,7 +283,54 @@ impl Gallery {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                 widgets::modal_header(ui, Icon::MoveFolder, t(lang, "move_to"), Some(&count_text));
                 widgets::modal_body(ui, |ui| {
+                    if let Some(here) = &here {
+                        widgets::modal_section(ui, t(lang, "current_folder"));
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            let (icon, _) =
+                                ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                            icons::paint(ui.painter(), Icon::Folder, icon, palette.muted, 1.45);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(relative_label(
+                                        here,
+                                        base.as_deref().unwrap_or(here),
+                                    ))
+                                    .monospace()
+                                    .size(11.5),
+                                )
+                                .truncate(),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "{} · {}",
+                                            clip_count(lang, here_stats.0),
+                                            super::usage::format_bytes(here_stats.1)
+                                        ))
+                                        .size(11.0)
+                                        .color(palette.muted),
+                                    );
+                                },
+                            );
+                        });
+                        ui.add_space(9.0);
+                    }
                     widgets::modal_section(ui, t(lang, "choose_folder"));
+                    if let Some(base) = &base {
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(base.to_string_lossy())
+                                    .monospace()
+                                    .size(10.5)
+                                    .color(palette.muted),
+                            )
+                            .truncate(),
+                        );
+                    }
                     ui.add_space(4.0);
                     egui::ScrollArea::vertical()
                         .id_salt("move_to_folders")
@@ -203,24 +340,23 @@ impl Gallery {
                             ui.set_width(ui.available_width());
                             if folders.is_empty() {
                                 ui.label(
-                                    RichText::new(t(lang, "no_folders_yet"))
+                                    egui::RichText::new(t(lang, "no_folders_yet"))
                                         .size(12.0)
                                         .color(palette.muted),
                                 );
                             }
                             for folder in &folders {
-                                let label = folder
-                                    .strip_prefix(
-                                        roots
-                                            .first()
-                                            .map(PathBuf::as_path)
-                                            .unwrap_or(Path::new("")),
-                                    )
-                                    .map(|relative| relative.to_string_lossy().into_owned())
-                                    .unwrap_or_else(|_| folder.to_string_lossy().into_owned());
-                                if widgets::menu_row(ui, Some(Icon::Folder), &label, false)
-                                    .clicked()
-                                {
+                                let (count, size) = self.folder_stats(&folder.to_string_lossy());
+                                let label = base
+                                    .as_deref()
+                                    .map(|base| relative_label(folder, base))
+                                    .unwrap_or_else(|| folder.to_string_lossy().into_owned());
+                                let detail = format!(
+                                    "{} · {}",
+                                    clip_count(lang, count),
+                                    super::usage::format_bytes(size)
+                                );
+                                if destination_row(ui, &label, &detail, &palette).clicked() {
                                     destination = Some(folder.clone());
                                 }
                             }
@@ -252,7 +388,7 @@ impl Gallery {
                     if name_problem {
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(t(lang, "invalid_name"))
+                            egui::RichText::new(t(lang, "invalid_name"))
                                 .size(11.5)
                                 .color(palette.danger),
                         );

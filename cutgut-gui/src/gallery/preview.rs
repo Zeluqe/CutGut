@@ -13,14 +13,6 @@ use super::*;
 /// translucent dark fill with a hairline light border. The buttons
 /// inside stay transparent at rest (a faint wash shows on hover or
 /// press) and the sections are divided by hairline separators.
-fn capsule_fill() -> Color32 {
-    Color32::from_rgba_unmultiplied(18, 20, 26, 175)
-}
-
-fn capsule_separator_color() -> Color32 {
-    Color32::from_rgba_unmultiplied(255, 255, 255, 18)
-}
-
 impl Gallery {
     pub(super) fn modal(
         &mut self,
@@ -1496,176 +1488,23 @@ impl Gallery {
         }
     }
 
-    /// The wash behind a capsule button: nothing at rest, a faint glass
-    /// lightening on hover and a touch stronger while pressed.
-    fn capsule_wash(ui: &egui::Ui, response: &egui::Response) -> Color32 {
-        let hover = ui
-            .ctx()
-            .animate_bool(response.id.with("capsule_hover"), response.hovered());
-        let pressed = response.is_pointer_button_down_on();
-        let alpha = (18.0 * hover + if pressed { 14.0 } else { 0.0 }).min(36.0);
-        Color32::from_white_alpha(alpha.round() as u8)
-    }
-
-    /// Focus ring and pointer cursor for a capsule button.
-    fn capsule_finish(ui: &egui::Ui, response: egui::Response, rect: Rect) -> egui::Response {
-        if response.has_focus() {
-            let palette = Palette::get(ui);
-            ui.painter().rect_stroke(
-                rect,
-                CornerRadius::same(9),
-                Stroke::new(1.5_f32, palette.accent),
-                egui::StrokeKind::Inside,
-            );
-        }
-        response.on_hover_cursor(egui::CursorIcon::PointingHand)
-    }
-
-    /// A hairline vertical divider between capsule sections.
-    fn capsule_separator(ui: &mut egui::Ui) {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
-        ui.painter().line_segment(
-            [
-                Pos2::new(rect.center().x, rect.top()),
-                Pos2::new(rect.center().x, rect.bottom()),
-            ],
-            Stroke::new(1.0_f32, capsule_separator_color()),
-        );
-    }
-
-    /// Play/pause inside the capsule: transparent at rest, with only a
-    /// soft glass wash on hover/press instead of a separate tile.
     fn play_button(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        let palette = Palette::get(ui);
         let label = t(lang, if self.playing { "pause" } else { "play" });
         let icon = if self.playing {
             Icon::Pause
         } else {
             Icon::Play
         };
-        let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, response.enabled(), label)
-        });
-        let clicked = response.clicked();
-        let hover = ui
-            .ctx()
-            .animate_bool(response.id.with("icon_hover"), response.hovered());
-        let rect = if response.is_pointer_button_down_on() {
-            rect.shrink(1.0)
-        } else {
-            rect
-        };
-        let fill = Self::capsule_wash(ui, &response);
-        if fill.a() > 0 {
-            ui.painter().rect_filled(rect, 9, fill);
-        }
-        icons::paint_animated(
-            ui.painter(),
-            icon,
-            Rect::from_center_size(rect.center(), Vec2::splat(18.0)),
-            palette.text,
-            1.6,
-            hover,
-        );
-        Self::capsule_finish(ui, response, rect).on_hover_text(label);
-        if clicked {
+        if widgets::capsule_icon_button(ui, icon, label, 30.0, false).clicked() {
             self.toggle_play();
         }
     }
 
-    /// The playback-rate selector inside the capsule: transparent at
-    /// rest (the shared `widgets::playback_speed` keeps its opaque tile
-    /// for the main window bar) and the same popup menu.
+    /// The playback-rate selector inside the capsule, sharing the exact
+    /// widget with the editor transport.
     fn capsule_speed(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        let palette = Palette::get(ui);
-        let previous = self.playback_rate;
-        // Sized to the label: the arrow sits a few px after the text
-        // instead of at the far end of a fixed-width pill.
-        let text_font = FontId::proportional(13.0);
-        let text_width = ui
-            .painter()
-            .layout_no_wrap(
-                self.playback_rate.label().to_string(),
-                text_font.clone(),
-                palette.text,
-            )
-            .size()
-            .x;
-        let width = 8.0 + text_width + 8.0 + 8.0 + 8.0;
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
-        let label = t(lang, "playback_speed");
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, response.enabled(), label)
-        });
-        let fill = Self::capsule_wash(ui, &response);
-        if fill.a() > 0 {
-            ui.painter().rect_filled(rect, 9, fill);
-        }
-        ui.painter().text(
-            Pos2::new(rect.left() + 8.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            self.playback_rate.label(),
-            text_font,
-            palette.text,
-        );
-        let arrow = Pos2::new(rect.left() + 8.0 + text_width + 8.0 + 4.0, rect.center().y);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                arrow + Vec2::new(-4.0, -2.0),
-                arrow + Vec2::new(4.0, -2.0),
-                arrow + Vec2::new(0.0, 3.0),
-            ],
-            palette.text,
-            Stroke::NONE,
-        ));
-        let [r, g, b, _] = palette.panel.to_srgba_unmultiplied();
-        // Compact popup fitted to the widest rate label ("0.25x") plus
-        // the check mark, instead of the selector button's width.
-        let row_width = PlaybackRate::OPTIONS
-            .iter()
-            .map(|rate| {
-                ui.painter()
-                    .layout_no_wrap(
-                        rate.label().to_string(),
-                        FontId::proportional(13.0),
-                        palette.text,
-                    )
-                    .size()
-                    .x
-            })
-            .fold(0.0_f32, f32::max)
-            + 26.0;
-        egui::Popup::menu(&response)
-            .width(row_width + 8.0)
-            .gap(3.0)
-            .frame(
-                egui::Frame::popup(ui.style())
-                    .inner_margin(4)
-                    .corner_radius(7)
-                    .fill(Color32::from_rgb(r, g, b))
-                    .stroke(Stroke::NONE),
-            )
-            .show(|ui| {
-                ui.set_width(row_width);
-                widgets::animate_menu(ui);
-                for option in PlaybackRate::OPTIONS {
-                    if widgets::choice_sized(
-                        ui,
-                        option.label(),
-                        self.playback_rate == option,
-                        row_width,
-                    )
-                    .clicked()
-                    {
-                        self.playback_rate = option;
-                        ui.close();
-                    }
-                }
-            });
-        Self::capsule_finish(ui, response, rect).on_hover_text(label);
-        if self.playback_rate != previous {
-            let rate = self.playback_rate;
+        let mut rate = self.playback_rate;
+        if widgets::capsule_speed(ui, &mut rate, lang) {
             self.change_preview_rate(rate);
         }
     }
@@ -1674,63 +1513,8 @@ impl Gallery {
     /// glyph follows the muted / 1-25 / 26-65 / 66-100 stages), the
     /// slider and the percent readout.
     fn capsule_volume(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        let palette = Palette::get(ui);
-        let before = self.volume.percent();
-        let mut percent = before;
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            let muted = percent == 0.0;
-            let label = t(lang, if muted { "unmute" } else { "mute" });
-            let (rect, response) = ui.allocate_exact_size(Vec2::new(24.0, 28.0), Sense::click());
-            if response.clicked() {
-                self.volume.toggle_mute();
-                percent = self.volume.percent();
-            }
-            response.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::WidgetType::Checkbox,
-                    response.enabled(),
-                    muted,
-                    label,
-                )
-            });
-            let progress = ui
-                .ctx()
-                .animate_bool(response.id.with("mute"), percent == 0.0);
-            let fill = Self::capsule_wash(ui, &response);
-            if fill.a() > 0 {
-                ui.painter().rect_filled(rect, 8, fill);
-            }
-            let speaker = Rect::from_center_size(rect.center(), Vec2::splat(19.0));
-            icons::speaker(
-                ui.painter(),
-                speaker,
-                palette.text,
-                1.5,
-                progress,
-                icons::speaker_waves(percent),
-            );
-            Self::capsule_finish(ui, response, rect).on_hover_text(label);
-
-            let volume_label = t(lang, "volume");
-            let slider =
-                widgets::thin_slider(ui, &mut percent, 0.0, 100.0, 78.0, palette.control_accent);
-            slider.widget_info(|| {
-                egui::WidgetInfo::slider(slider.enabled(), f64::from(percent), volume_label)
-            });
-            slider.on_hover_text(volume_label);
-            ui.add_sized(
-                [32.0, 22.0],
-                egui::Label::new(
-                    theme::mono(format!("{:>3.0}%", percent))
-                        .size(11.0)
-                        .color(palette.muted),
-                ),
-            );
-        });
-        self.volume.set_percent(percent);
-        let volume = self.volume.percent();
-        if volume != before {
+        if widgets::capsule_volume(ui, &mut self.volume, lang, 78.0) {
+            let volume = self.volume.percent();
             self.player.set_volume(volume);
             self.volume_change = Some(volume);
         }
@@ -1742,28 +1526,20 @@ impl Gallery {
     /// is transparent at rest.
     fn transport_capsule(&mut self, ui: &mut egui::Ui, lang: Lang) {
         let palette = Palette::get(ui);
-        egui::Frame::new()
-            .fill(capsule_fill())
-            .stroke(Stroke::NONE)
-            .corner_radius(18)
-            .inner_margin(egui::Margin::symmetric(6, 2))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    self.play_button(ui, lang);
-                    Self::capsule_separator(ui);
-                    widgets::playback_time(
-                        ui,
-                        format_time(self.position),
-                        format_time(self.duration),
-                        palette.muted,
-                    );
-                    Self::capsule_separator(ui);
-                    self.capsule_speed(ui, lang);
-                    Self::capsule_separator(ui);
-                    self.capsule_volume(ui, lang);
-                });
-            });
+        widgets::transport_capsule(ui, |ui| {
+            self.play_button(ui, lang);
+            widgets::capsule_separator(ui);
+            widgets::playback_time(
+                ui,
+                format_time(self.position),
+                format_time(self.duration),
+                palette.muted,
+            );
+            widgets::capsule_separator(ui);
+            self.capsule_speed(ui, lang);
+            widgets::capsule_separator(ui);
+            self.capsule_volume(ui, lang);
+        });
     }
 
     fn controls_row(&mut self, ui: &mut egui::Ui, lang: Lang, _width: f32) {

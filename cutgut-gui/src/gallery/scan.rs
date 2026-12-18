@@ -186,16 +186,48 @@ pub(super) fn apply_game_overrides(
     if overrides.is_empty() {
         return groups;
     }
+    // Keep the spelling an existing category already uses. A case-only
+    // duplicate (`chrome` next to `Chrome`) is folded into it instead of
+    // creating a second chip, and old user assignments keep their name.
+    let mut spellings: Vec<String> = Vec::new();
+    for (name, _) in &groups {
+        if !spellings
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+        {
+            spellings.push(name.clone());
+        }
+    }
+    let mut target_for = |requested: &str| {
+        let canonical = game_icons::game_name(requested);
+        if let Some(existing) = spellings
+            .iter()
+            .find(|known| known.eq_ignore_ascii_case(canonical))
+        {
+            return existing.clone();
+        }
+        spellings.push(canonical.to_owned());
+        canonical.to_owned()
+    };
     let mut buckets: BTreeMap<String, Vec<Clip>> = BTreeMap::new();
     for (_, clips) in groups {
         for mut clip in clips {
-            if let Some(game) = overrides.get(&clip.path) {
-                clip.group = game.clone();
+            let requested = overrides.get(&clip.path).unwrap_or(&clip.group);
+            let target = target_for(requested);
+            if clip.group != target {
+                clip.group = target.clone();
             }
-            buckets.entry(clip.group.clone()).or_default().push(clip);
+            buckets.entry(target).or_default().push(clip);
         }
     }
-    group_games(buckets.into_iter().collect())
+    for clips in buckets.values_mut() {
+        clips.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
+    }
+    let unknown_exports = buckets.remove(OUTPUT_GROUP);
+    buckets
+        .into_iter()
+        .chain(unknown_exports.map(|clips| (OUTPUT_GROUP.to_owned(), clips)))
+        .collect()
 }
 
 /// Splits the groups into the output pseudo-group (with its slots) and the
@@ -234,7 +266,12 @@ pub(super) fn apply_category_order(groups: &mut Groups, order: &[String]) {
     if order.is_empty() {
         return;
     }
-    let rank = |name: &str| order.iter().position(|n| n == name).unwrap_or(usize::MAX);
+    let rank = |name: &str| {
+        order
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case(name))
+            .unwrap_or(usize::MAX)
+    };
     let (outputs, mut games) = split_groups(groups);
     games.sort_by_key(|(name, _)| rank(name));
     *groups = merge_groups(games, outputs);
@@ -336,5 +373,56 @@ mod category_order_tests {
         // The dragged chip itself is skipped: among [A, C] the spot after
         // A is index 1.
         assert_eq!(chip_insertion_index(&rects, Pos2::new(80.0, 10.0), "B"), 1);
+    }
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::*;
+
+    fn clip(path: &str, group: &str) -> Clip {
+        Clip {
+            path: PathBuf::from(path),
+            group: group.to_owned(),
+            size: 0,
+            mtime: 0,
+        }
+    }
+
+    #[test]
+    fn case_only_override_merges_into_the_existing_group() {
+        let groups = vec![
+            ("chrome".to_owned(), vec![clip("a.mp4", "chrome")]),
+            ("Other".to_owned(), vec![clip("b.mp4", "Other")]),
+        ];
+        let overrides = BTreeMap::from([(PathBuf::from("b.mp4"), "Chrome".to_owned())]);
+        let merged = apply_game_overrides(groups, &overrides);
+        let chrome = merged
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("chrome"))
+            .collect::<Vec<_>>();
+        assert_eq!(chrome.len(), 1);
+        assert_eq!(chrome[0].0, "chrome");
+        assert_eq!(chrome[0].1.len(), 2);
+    }
+
+    #[test]
+    fn a_new_override_uses_the_canonical_app_name() {
+        let groups = vec![("Desktop".to_owned(), vec![clip("a.mp4", "Desktop")])];
+        let overrides = BTreeMap::from([(PathBuf::from("a.mp4"), "discord".to_owned())]);
+        let merged = apply_game_overrides(groups, &overrides);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].0, "Discord");
+    }
+
+    #[test]
+    fn category_order_matches_case_insensitively() {
+        let mut groups = vec![
+            ("Chrome".to_owned(), Vec::new()),
+            ("Discord".to_owned(), Vec::new()),
+        ];
+        apply_category_order(&mut groups, &["discord".to_owned(), "chrome".to_owned()]);
+        assert_eq!(groups[0].0, "Discord");
+        assert_eq!(groups[1].0, "Chrome");
     }
 }

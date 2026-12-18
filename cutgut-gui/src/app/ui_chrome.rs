@@ -1115,144 +1115,98 @@ impl CutGutApp {
         let full = self.playback == Some(Playback::Full);
         let trim = self.playback == Some(Playback::Trim);
         let preview = t(lang, if trim { "pause_trim" } else { "play_trim" });
-        let preview_width = ui
-            .painter()
-            .layout_no_wrap(
-                preview.to_owned(),
-                FontId::proportional(13.0),
-                Palette::get(ui).text,
-            )
-            .size()
-            .x
-            + 45.0;
         let (row, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
-        // Three fixed groups can only overlap, never reflow, so a narrow window
-        // (or a zoomed UI) has to switch to tighter furniture. Each group is also
-        // clipped to its own rect: overflow is cut instead of painted on top of
-        // its neighbour.
-        let compact = row.width() < 1090.0;
-        let volume_width = if compact { 92.0 } else { 128.0 };
-        let middle = Rect::from_center_size(
-            row.center(),
-            Vec2::new(
-                preview_width + 40.0 + 2.0 * (128.0 + ui.spacing().item_spacing.x),
-                row.height(),
-            ),
-        );
-
+        let compact = row.width() < 1120.0;
         ui.scope_builder(
             egui::UiBuilder::new()
-                .max_rect(row.with_max_x(middle.left()))
+                .max_rect(row)
                 .layout(Layout::left_to_right(Align::Center)),
             |ui| {
-                ui.set_clip_rect(ui.max_rect());
-                widgets::borderless_controls(ui);
-                if widgets::icon_square(
-                    ui,
-                    if full { Icon::Pause } else { Icon::Play },
-                    t(lang, if full { "pause" } else { "play_full" }),
-                    31.0,
-                )
-                .clicked()
-                {
-                    self.toggle_play(Playback::Full);
-                }
-                widgets::playback_time(
-                    ui,
-                    format_time(self.position),
-                    format_time(self.duration()),
-                    Palette::get(ui).text,
-                );
-                let mut rate = self.playback_rate;
-                if widgets::playback_speed(ui, &mut rate, lang) {
-                    self.change_preview_rate(rate);
-                }
-            },
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(middle)
-                .layout(Layout::left_to_right(Align::Center)),
-            |ui| {
-                ui.set_clip_rect(middle);
-                widgets::borderless_controls(ui);
-                if widgets::trim_point(
-                    ui,
-                    Icon::MarkIn,
-                    "IN",
-                    &format_time(self.in_s),
-                    t(lang, "mark_in"),
-                )
-                .clicked()
-                {
-                    self.set_in_point();
-                }
-                if widgets::icon_button(
-                    ui,
-                    if trim { Icon::Pause } else { Icon::Scissors },
-                    preview,
-                    BtnKind::Secondary,
-                    preview_width,
-                )
-                .clicked()
-                {
-                    self.toggle_play(Playback::Trim);
-                }
-                ui.label(
-                    RichText::new(format!("{:.1}s", (self.out_s - self.in_s).max(0.0)))
-                        .size(11.0)
-                        .color(Palette::get(ui).muted),
-                );
-                if widgets::trim_point(
-                    ui,
-                    Icon::MarkOut,
-                    "OUT",
-                    &format_time(self.out_s),
-                    t(lang, "mark_out"),
-                )
-                .clicked()
-                {
-                    self.set_out_point();
-                }
-            },
-        );
-        ui.scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(row.with_min_x(middle.right()))
-                .layout(Layout::right_to_left(Align::Center)),
-            |ui| {
-                ui.set_clip_rect(row.with_min_x(middle.right()));
-                widgets::borderless_controls(ui);
-                let mut volume = None;
-                ui.allocate_ui_with_layout(
-                    Vec2::new(volume_width, 28.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        volume = self
-                            .volume
-                            .show(ui, lang, if compact { 30.0 } else { 54.0 });
-                    },
-                );
-                if let Some(volume) = volume {
-                    self.player.set_volume(volume);
-                    self.save_volume(volume);
-                }
-                if widgets::icon_button(
-                    ui,
-                    Icon::Loop,
-                    t(lang, "loop"),
-                    if self.loop_play {
-                        BtnKind::Secondary
-                    } else {
-                        BtnKind::Ghost
-                    },
-                    0.0,
-                )
-                .clicked()
-                {
-                    self.loop_play = !self.loop_play;
-                }
+                ui.set_clip_rect(row);
+                // One capsule, exactly like the gallery preview: play, time,
+                // speed and volume first, then only the editor's own IN,
+                // preview-trim, OUT and loop controls.
+                widgets::transport_capsule(ui, |ui| {
+                    if widgets::capsule_icon_button(
+                        ui,
+                        if full { Icon::Pause } else { Icon::Play },
+                        t(lang, if full { "pause" } else { "play_full" }),
+                        30.0,
+                        full,
+                    )
+                    .clicked()
+                    {
+                        self.toggle_play(Playback::Full);
+                    }
+                    widgets::capsule_separator(ui);
+                    widgets::playback_time(
+                        ui,
+                        format_time(self.position),
+                        format_time(self.duration()),
+                        Palette::get(ui).muted,
+                    );
+                    widgets::capsule_separator(ui);
+                    let mut rate = self.playback_rate;
+                    if widgets::capsule_speed(ui, &mut rate, lang) {
+                        self.change_preview_rate(rate);
+                    }
+                    widgets::capsule_separator(ui);
+                    let slider = if compact { 44.0 } else { 78.0 };
+                    if widgets::capsule_volume(ui, &mut self.volume, lang, slider) {
+                        let volume = self.volume.percent();
+                        self.player.set_volume(volume);
+                        self.save_volume(volume);
+                    }
+                    widgets::capsule_separator(ui);
+                    if widgets::capsule_trim_point(
+                        ui,
+                        Icon::MarkIn,
+                        "IN",
+                        &format_time(self.in_s),
+                        t(lang, "mark_in"),
+                    )
+                    .clicked()
+                    {
+                        self.set_in_point();
+                    }
+                    widgets::capsule_separator(ui);
+                    if widgets::capsule_label_button(
+                        ui,
+                        if trim { Icon::Pause } else { Icon::Scissors },
+                        preview,
+                        trim,
+                    )
+                    .clicked()
+                    {
+                        self.toggle_play(Playback::Trim);
+                    }
+                    widgets::capsule_separator(ui);
+                    if widgets::capsule_trim_point(
+                        ui,
+                        Icon::MarkOut,
+                        "OUT",
+                        &format_time(self.out_s),
+                        t(lang, "mark_out"),
+                    )
+                    .clicked()
+                    {
+                        self.set_out_point();
+                    }
+                    widgets::capsule_separator(ui);
+                    if widgets::capsule_icon_button(
+                        ui,
+                        Icon::Loop,
+                        t(lang, "loop"),
+                        30.0,
+                        self.loop_play,
+                    )
+                    .clicked()
+                    {
+                        self.loop_play = !self.loop_play;
+                    }
+                });
+                ui.add_space(6.0);
                 if widgets::icon_square(ui, Icon::Camera, t(lang, "snapshot"), 34.0).clicked() {
                     self.save_png();
                 }
@@ -2564,8 +2518,7 @@ pub(super) fn storage_usage_ui(
     heading: impl FnOnce(&mut egui::Ui),
 ) {
     let palette = Palette::get(ui);
-    let mut usage = gallery.usage(lang);
-    usage.retain(|item| item.size > 0);
+    let usage = gallery.usage(lang);
     let total: u64 = usage.iter().map(|item| item.size).sum();
     ui.horizontal(|ui| {
         heading(ui);
@@ -2587,17 +2540,41 @@ pub(super) fn storage_usage_ui(
         return;
     }
 
+    // Hairline categories would be unreadable and unclickable on the strip, so
+    // everything under a few percent is folded into one honest `Other` slice.
+    const MIN_SHARE: f64 = 0.035;
+    let other_label = t(lang, "other").to_owned();
+    let mut shown = Vec::with_capacity(usage.len());
+    let mut other_size = 0_u64;
+    let mut other_count = 0_usize;
+    for item in usage {
+        if item.size > 0 && !shown.is_empty() && item.size as f64 / (total as f64) < MIN_SHARE {
+            other_size += item.size;
+            other_count += item.count;
+        } else if item.size > 0 {
+            shown.push(item);
+        }
+    }
+    if other_size > 0 {
+        shown.push(crate::gallery::CategoryUsage {
+            name: other_label.clone(),
+            size: other_size,
+            count: other_count,
+            color: egui::Color32::from_gray(132),
+            game: None,
+        });
+    }
+
     let state_id = ui.make_persistent_id("storage_category");
     let previous = ui.data(|data| data.get_temp::<String>(state_id));
-    let mut selected = usage
+    let mut selected = shown
         .iter()
         .position(|item| Some(&item.name) == previous.as_ref())
         .unwrap_or(0);
-    let mut active = selected;
     if *pie {
-        if let Some(picked) = storage_pie_ui(ui, &usage, total, selected, state_id, gallery, lang) {
-            active = picked;
-            ui.data_mut(|data| data.insert_temp(state_id, usage[picked].name.clone()));
+        if let Some(picked) = storage_pie_ui(ui, &shown, total, selected, state_id, gallery, lang) {
+            selected = picked;
+            ui.data_mut(|data| data.insert_temp(state_id, shown[picked].name.clone()));
         }
     } else {
         const ICON: f32 = 16.0;
@@ -2606,11 +2583,11 @@ pub(super) fn storage_usage_ui(
             Vec2::new(ui.available_width(), ICON + 2.0 * ICON_INSET),
             Sense::hover(),
         );
-        let mut cumulative = 0;
+        let mut cumulative = 0_u64;
         let mut left = track.left();
         let mut hovered = None;
-        let mut segments = Vec::with_capacity(usage.len());
-        for (index, item) in usage.iter().enumerate() {
+        let mut segments = Vec::with_capacity(shown.len());
+        for (index, item) in shown.iter().enumerate() {
             cumulative += item.size;
             let right = track.left() + track.width() * (cumulative as f64 / total as f64) as f32;
             let rect = Rect::from_min_max(
@@ -2619,7 +2596,7 @@ pub(super) fn storage_usage_ui(
             );
             left = right;
             let response = ui
-                .interact(rect, state_id.with(("segment", index)), Sense::click())
+                .interact(rect, state_id.with(("segment", &item.name)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if response.clicked() {
                 selected = index;
@@ -2631,26 +2608,34 @@ pub(super) fn storage_usage_ui(
             segments.push((rect, response));
         }
 
-        active = hovered.unwrap_or(selected);
+        let active = hovered.unwrap_or(selected);
         let painter = ui.painter();
-        // No trough behind the bar: the gaps are the card showing through,
-        // which keeps the strip from reading as a framed box.
-        for (index, (item, (segment, response))) in usage.iter().zip(segments).enumerate() {
+        // One seamless strip: no trough, no seams, and only the outer ends are
+        // rounded, so it reads as a single measure rather than a row of pills.
+        for (index, (item, (segment, response))) in shown.iter().zip(segments).enumerate() {
             let emphasis =
                 ui.ctx()
                     .animate_bool_with_time(state_id.with(&item.name), active == index, 0.15);
-            let is_last = index + 1 == usage.len();
-            // A hairline of card showing through between the games, and every
-            // segment with its own small radius: a native disk chart, not one
-            // strip cut into pieces.
-            let gap = if is_last {
-                0.0
+            let last = index + 1 == shown.len();
+            let corner = if shown.len() == 1 {
+                egui::CornerRadius::same(4)
+            } else if index == 0 {
+                egui::CornerRadius {
+                    nw: 4,
+                    sw: 4,
+                    ..egui::CornerRadius::ZERO
+                }
+            } else if last {
+                egui::CornerRadius {
+                    ne: 4,
+                    se: 4,
+                    ..egui::CornerRadius::ZERO
+                }
             } else {
-                2.0_f32.min(segment.width() * 0.25)
+                egui::CornerRadius::ZERO
             };
-            let segment = Rect::from_min_max(segment.min, segment.max - Vec2::new(gap, 0.0));
-            let fill = icons::lerp_color(muted_share(item.color), palette.text, 0.08 * emphasis);
-            painter.rect_filled(segment, 4, fill);
+            let fill = icons::lerp_color(muted_share(item.color), palette.text, 0.10 * emphasis);
+            painter.rect_filled(segment, corner, fill);
 
             let share = item.size as f64 / total as f64 * 100.0;
             let details = format!(
@@ -2674,54 +2659,113 @@ pub(super) fn storage_usage_ui(
             if response.has_focus() {
                 painter.rect_stroke(
                     segment,
-                    4,
+                    corner,
                     Stroke::new(1.0_f32, palette.text),
                     egui::StrokeKind::Inside,
                 );
             }
             if segment.width() >= ICON + 4.0 {
                 let icon = Rect::from_center_size(segment.center(), Vec2::splat(ICON));
-                match &item.game {
-                    Some(game) => gallery.paint_game_icon(painter, game, icon),
-                    None => icons::paint(painter, Icon::Upload, icon, Color32::from_gray(24), 1.4),
+                if item.name == other_label {
+                    icons::paint(painter, Icon::Merge, icon, Color32::from_gray(24), 1.4);
+                } else {
+                    match &item.game {
+                        Some(game) => gallery.paint_game_icon(painter, game, icon),
+                        None => {
+                            icons::paint(painter, Icon::Upload, icon, Color32::from_gray(24), 1.4)
+                        }
+                    }
                 }
             }
         }
     }
-    // Whatever the pointer is over gets a real hierarchy instead of one muted
-    // run of dots: identity and clip count on the left, size and share on the
-    // right, numbers in monospace so the column never jumps.
-    let item = &usage[active];
-    let share = item.size as f64 / total as f64 * 100.0;
-    ui.horizontal(|ui| {
-        let (dot, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
-        ui.painter()
-            .circle_filled(dot.center(), 3.0, muted_share(item.color));
-        ui.label(
-            RichText::new(&item.name)
-                .size(12.5)
-                .strong()
-                .color(palette.text),
-        );
-        ui.label(
-            theme::mono(format!("{} {}", item.count, t(lang, "clips_short")))
-                .size(11.0)
-                .color(palette.muted),
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                theme::mono(format!("{share:.1}%"))
-                    .size(11.0)
-                    .color(palette.muted),
-            );
-            ui.add_space(7.0);
-            ui.label(
-                theme::mono(format_size(item.size))
-                    .size(12.0)
-                    .color(palette.text),
-            );
-        });
+
+    // The legend lists exactly what was painted, so no slice can be missing a
+    // name and no name can point at a slice that is not there.
+    ui.add_space(8.0);
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+        for (index, item) in shown.iter().enumerate() {
+            if storage_legend_entry(ui, item, total, selected == index, lang).clicked() {
+                picked = Some(index);
+            }
+        }
     });
+    if let Some(index) = picked {
+        ui.data_mut(|data| data.insert_temp(state_id, shown[index].name.clone()));
+    }
+}
+
+/// One clickable legend chip: swatch, name and size, with the exact share in
+/// its tooltip. Selecting it also selects the matching strip segment.
+fn storage_legend_entry(
+    ui: &mut egui::Ui,
+    item: &crate::gallery::CategoryUsage,
+    total: u64,
+    selected: bool,
+    lang: Lang,
+) -> egui::Response {
+    let palette = Palette::get(ui);
+    let label = format!("{}  {}", item.name, format_size(item.size));
+    let font = egui::FontId::proportional(11.5);
+    let measured = ui
+        .painter()
+        .layout_no_wrap(label.clone(), font.clone(), palette.muted);
+    let width = 7.0 + 6.0 + measured.size().x + 10.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
+    let hovered = response.hovered();
+    if selected || hovered {
+        ui.painter().rect_filled(
+            rect,
+            4,
+            if selected {
+                palette.accent_tint
+            } else if palette.dark {
+                egui::Color32::from_white_alpha(10)
+            } else {
+                egui::Color32::from_black_alpha(8)
+            },
+        );
+    }
+    let dot = egui::pos2(rect.left() + 7.0, rect.center().y);
+    ui.painter().circle_filled(
+        dot,
+        3.0,
+        if selected {
+            item.color
+        } else {
+            muted_share(item.color)
+        },
+    );
+    let text = if selected || hovered {
+        palette.text
+    } else {
+        palette.muted
+    };
+    let galley = ui.painter().layout_no_wrap(label, font, text);
+    ui.painter().galley(
+        egui::pos2(rect.left() + 13.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        text,
+    );
+    let share = item.size as f64 / total as f64 * 100.0;
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            format!("{} · {}", item.name, format_size(item.size)),
+        )
+    });
+    response.on_hover_text(format!(
+        "{}\n{} · {:.1}% · {} {}",
+        item.name,
+        format_size(item.size),
+        share,
+        item.count,
+        t(lang, "clips_short")
+    ))
 }
 
 /// Pulls a game's brand colour towards its own grey.
