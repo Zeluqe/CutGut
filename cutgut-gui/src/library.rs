@@ -132,7 +132,15 @@ impl Library {
     /// Sets the roots future saves use for relative keys. In-memory paths
     /// stay absolute, so nothing has to be re-resolved.
     pub fn set_roots(&mut self, roots: Vec<PathBuf>) {
-        self.roots = normalize_roots(roots);
+        let new = normalize_roots(roots);
+        if new == self.roots {
+            return;
+        }
+        self.roots = new;
+        // Relative clip_meta keys resolve against roots. If the clips folder
+        // became known after load, re-read so favorites/tags land on the real
+        // absolute paths (the storage limit relies on this).
+        self.load_clip_meta();
     }
 
     fn load_gallery_file(&mut self) {
@@ -188,6 +196,10 @@ impl Library {
         let Ok(file) = serde_json::from_slice::<ClipMetaFile>(&bytes) else {
             return;
         };
+        self.apply_clip_meta(file);
+    }
+
+    fn apply_clip_meta(&mut self, file: ClipMetaFile) {
         for (key, meta) in file.clips {
             let path = path_for(&key, &self.roots);
             if meta.favorite {

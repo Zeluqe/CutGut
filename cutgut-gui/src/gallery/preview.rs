@@ -29,6 +29,7 @@ impl Gallery {
         pause_overlay: bool,
         blocked: bool,
     ) {
+        self.poll_frame_png(lang);
         let Some(clip) = self.selected.clone() else {
             return;
         };
@@ -1007,6 +1008,20 @@ impl Gallery {
                             self.edit_position = self.current_position();
                             self.edit_request = Some(key.to_owned());
                             self.close_modal();
+                        }
+                        // Save the current frame as a PNG, sharing the
+                        // editor's FFmpeg helper.
+                        if !is_image
+                            && !is_audio
+                            && action_button(
+                                ui,
+                                Icon::Camera,
+                                t(lang, "snapshot"),
+                                BtnKind::Secondary,
+                                compact,
+                            )
+                        {
+                            self.save_frame_png(lang);
                         }
                         // File to the clipboard (CF_HDROP): paste it with
                         // Ctrl+V into Discord/chat without leaving the app.

@@ -1691,6 +1691,9 @@ pub fn encode_video_with_game_mode(
         }
         mux_args.extend(["-metadata".into(), format!("cutgut_game={game}")]);
     }
+    // Standard container tag marking an edited export (0.4.1+). Harmless
+    // for containers that ignore unknown metadata keys.
+    mux_args.extend(["-metadata".into(), "comment=cutgut:edited".to_string()]);
     mux_args.push(temp_output.to_string_lossy().into_owned());
     let stats_base = std::env::temp_dir().join(format!("cg_stats_{tag}"));
 
@@ -2219,6 +2222,7 @@ pub fn encode_audio_mode(
                 args.extend(["-vbr".into(), "on".into()]);
             }
             args.extend(container_mux_args(&temp_output.to_string_lossy()));
+            args.extend(["-metadata".into(), "comment=cutgut:edited".to_string()]);
             args.push(temp_output.to_string_lossy().to_string());
 
             run_ffmpeg_progress(
