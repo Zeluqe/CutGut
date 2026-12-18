@@ -98,8 +98,13 @@ fn overlapping_recording_folders_list_each_clip_once() {
         |(groups, _), finished| {
             assert!(finished);
             assert_eq!(groups.len(), 1);
-            // The clip is grouped by the folder that holds it, and the second
-            // root must not list it again.
+            // Windows groups a whole top-level folder under its own name;
+            // elsewhere the clip is grouped by the folder that holds it, so a
+            // nested library keeps its sessions apart. The second root must
+            // not list the clip again on either platform.
+            #[cfg(windows)]
+            assert_eq!(groups[0].0, "Match");
+            #[cfg(not(windows))]
             assert_eq!(groups[0].0, "Session");
             assert_eq!(groups[0].1.len(), 1);
             assert_eq!(groups[0].1[0].path, clip);
