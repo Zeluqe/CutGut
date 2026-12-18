@@ -547,6 +547,10 @@ impl Gallery {
                                     .replace("{size}", &format_bytes(freed)),
                             );
                         }
+                    } else if used > limit_bytes {
+                        // Edge case: only favorites/protected clips remain, so
+                        // nothing can be trimmed without breaking the rule.
+                        self.notice = Some(t(lang, "storage_limit_favorites_block").to_owned());
                     }
                 }
             }
