@@ -254,6 +254,27 @@ pub fn paint_animated(
             ));
         }
         Icon::Refresh => refresh(painter, rect, color, width, ease * 0.85),
+        // A chevron and a move-folder lean towards the thing they point at.
+        Icon::ChevronRight | Icon::MoveFolder => {
+            let dx = 0.06 * ease * rect.width();
+            let shifted = rect.translate(egui::vec2(dx, 0.0));
+            paint(painter, icon, shifted, color, width);
+        }
+        // The tag rocks a hair, as if it were being lifted off the clip.
+        Icon::Tag => {
+            let shifted = rect.translate(egui::vec2(0.0, -0.03 * ease * rect.height()));
+            paint(painter, icon, shifted, color, width);
+        }
+        Icon::Link => {
+            let lift = 0.03 * ease * rect.height();
+            paint(
+                painter,
+                icon,
+                rect.translate(egui::vec2(0.0, -lift)),
+                color,
+                width,
+            );
+        }
         _ => paint(painter, icon, rect, color, width),
     }
 }
