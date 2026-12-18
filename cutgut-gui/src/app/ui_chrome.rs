@@ -89,14 +89,14 @@ impl CutGutApp {
                         // Both tabs take the width of the wider label so the
                         // icons and the labels line up in one column.
                         let tab_width =
-                            widgets::tab_width(ui, t(lang, "editor"), Some(Icon::Scissors)).max(
-                                widgets::tab_width(ui, t(lang, "gallery"), Some(Icon::Gallery)),
+                            widgets::tab_width(ui, t(lang, "editor"), Some(Icon::EditorTab)).max(
+                                widgets::tab_width(ui, t(lang, "gallery"), Some(Icon::GalleryTab)),
                             );
                         if widgets::tab(
                             ui,
                             t(lang, "editor"),
                             !self.show_gallery,
-                            Some(Icon::Scissors),
+                            Some(Icon::EditorTab),
                             TOP_BAR_HEIGHT,
                             tab_width,
                         )
@@ -108,7 +108,7 @@ impl CutGutApp {
                             ui,
                             t(lang, "gallery"),
                             self.show_gallery,
-                            Some(Icon::Gallery),
+                            Some(Icon::GalleryTab),
                             TOP_BAR_HEIGHT,
                             tab_width,
                         );

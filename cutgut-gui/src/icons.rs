@@ -23,6 +23,9 @@ pub enum Icon {
     Keyboard,
     Camera,
     Gallery,
+    EditorTab,
+    GalleryTab,
+    Gamepad,
     Star,
     Upload,
     Loop,
@@ -106,14 +109,35 @@ pub fn paint_animated(
             crate::keyline_icons::paint_folder(painter, hover_rect(0.03, 0.0, 1.0), color, width)
         }
         Icon::Trash => {
-            crate::keyline_icons::paint_trash(painter, hover_rect(0.0, -0.03, 1.0), color, width)
+            // The lid swings open around its left corner.
+            let gentle = Stroke::new(width * 0.9, color.gamma_multiply(0.55 + 0.45 * ease));
+            let left = p(0.20, 0.28 - 0.075 * ease);
+            let angle = -0.20 * ease;
+            let right = rotated(p(0.80, 0.28 - 0.075 * ease), left, angle);
+            painter.line_segment([left, right], stroke);
+            painter.line_segment(
+                [
+                    rotated(p(0.40, 0.20 - 0.075 * ease), left, angle),
+                    rotated(p(0.60, 0.20 - 0.075 * ease), left, angle),
+                ],
+                Stroke::new(width * 1.2, color),
+            );
+            painter.add(Shape::line(
+                vec![p(0.28, 0.32), p(0.30, 0.82), p(0.70, 0.82), p(0.72, 0.32)],
+                stroke,
+            ));
+            painter.line_segment([p(0.42, 0.42), p(0.42, 0.72)], gentle);
+            painter.line_segment([p(0.58, 0.42), p(0.58, 0.72)], gentle);
         }
-        Icon::Play => crate::keyline_icons::paint_play(
-            painter,
-            hover_rect(0.03, 0.0, 1.0 + 0.12 * ease),
-            color,
-            width,
-        ),
+        Icon::Play => {
+            // Play head steps forward, as if the clip already started.
+            let dx = 0.05 * ease;
+            painter.add(Shape::convex_polygon(
+                vec![p(0.32 + dx, 0.18), p(0.82 + dx, 0.5), p(0.32 + dx, 0.82)],
+                color,
+                Stroke::NONE,
+            ));
+        }
         Icon::Scissors => crate::keyline_icons::paint_scissors(
             painter,
             hover_rect(0.0, 0.0, 1.0 + 0.10 * ease),
@@ -474,7 +498,13 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 painter.line_segment([p(left, y), p(right, y)], stroke);
             }
         }
-        Icon::Play => crate::keyline_icons::paint_play(painter, rect, color, width),
+        Icon::Play => {
+            painter.add(Shape::convex_polygon(
+                vec![p(0.32, 0.18), p(0.82, 0.5), p(0.32, 0.82)],
+                color,
+                Stroke::NONE,
+            ));
+        }
         Icon::Pause => {
             painter.rect_filled(
                 rr(0.30, 0.2, 0.44, 0.8),
@@ -499,7 +529,25 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 Stroke::NONE,
             ));
         }
-        Icon::Trash => crate::keyline_icons::paint_trash(painter, rect, color, width),
+        Icon::Trash => {
+            painter.line_segment([p(0.20, 0.28), p(0.80, 0.28)], stroke);
+            painter.line_segment(
+                [p(0.40, 0.20), p(0.60, 0.20)],
+                Stroke::new(width * 1.2, color),
+            );
+            painter.add(Shape::line(
+                vec![p(0.28, 0.32), p(0.30, 0.82), p(0.70, 0.82), p(0.72, 0.32)],
+                stroke,
+            ));
+            painter.line_segment(
+                [p(0.42, 0.42), p(0.42, 0.72)],
+                Stroke::new(width * 0.8, color),
+            );
+            painter.line_segment(
+                [p(0.58, 0.42), p(0.58, 0.72)],
+                Stroke::new(width * 0.8, color),
+            );
+        }
         Icon::Folder => crate::keyline_icons::paint_folder(painter, rect, color, width),
         Icon::Refresh => refresh(painter, rect, color, width, 0.0),
         Icon::Search => {
@@ -679,6 +727,24 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             ));
         }
         Icon::Gallery => crate::keyline_icons::paint_grid(painter, rect, color, width),
+        Icon::EditorTab => {
+            painter.circle_stroke(p(0.26, 0.28), rect.width() * 0.10, stroke);
+            painter.circle_stroke(p(0.26, 0.72), rect.width() * 0.10, stroke);
+            painter.line_segment([p(0.36, 0.36), p(0.82, 0.78)], stroke);
+            painter.line_segment([p(0.36, 0.64), p(0.82, 0.22)], stroke);
+        }
+        Icon::GalleryTab => {
+            for (x, y) in [(0.18, 0.18), (0.54, 0.18), (0.18, 0.54), (0.54, 0.54)] {
+                painter.rect_stroke(
+                    rr(x, y, x + 0.28, y + 0.28),
+                    egui::CornerRadius::same(cr),
+                    stroke,
+                    egui::StrokeKind::Inside,
+                );
+                painter.circle_filled(p(x + 0.08, y + 0.08), rect.width() * 0.02, color);
+            }
+        }
+        Icon::Gamepad => crate::keyline_icons::paint_gamepad(painter, rect, color, width),
         Icon::Scissors => crate::keyline_icons::paint_scissors(painter, rect, color, width),
         Icon::Film => {
             painter.rect_stroke(

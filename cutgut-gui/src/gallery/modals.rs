@@ -42,7 +42,7 @@ impl Gallery {
             .frame(theme::dialog(&ctx.style()))
             .show(ctx, |ui| {
                 ui.set_width(430.0);
-                widgets::heading(ui, Icon::Gallery, t(lang, "assign_game"));
+                widgets::heading(ui, Icon::Gamepad, t(lang, "assign_game"));
                 ui.add_space(3.0);
                 let count = assign.paths.len();
                 ui.label(

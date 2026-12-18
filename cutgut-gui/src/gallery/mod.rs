@@ -3025,7 +3025,7 @@ fn clip_menu_body(
     clip_menu_lead(
         ui,
         rect,
-        Icon::Gallery,
+        Icon::Gamepad,
         t(lang, "assign_game"),
         palette,
         response.hovered(),
