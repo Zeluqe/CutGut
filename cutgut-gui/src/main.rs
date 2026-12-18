@@ -14,6 +14,7 @@ mod i18n;
 mod icons;
 mod image_loader;
 mod keybinds;
+mod keyline_icons;
 mod library;
 mod log;
 mod player;
