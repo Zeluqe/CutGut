@@ -1,6 +1,6 @@
 [package]
 name = "cutgut"
-version = "0.4.2"
+version = "0.4.2-beta2"
 edition = "2021"
 description = "CutGut engine: media probing, byte-budget planning and FFmpeg encoding"
 license = "MIT"
