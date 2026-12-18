@@ -11,6 +11,23 @@ below is grouped by what actually changed: **New features**, **Fixes**, **GUI**,
 **Internal**. A release that only fixes bugs still gets a patch bump; a new feature or a
 visible GUI change bumps the minor version.
 
+## 0.4.1 — 2026-12-15
+
+### Fixes
+
+- Auto-delete no longer removes favorite clips; warns when only favorites exceed the limit.
+
+### New features
+
+- Save frame as PNG in Gallery preview, reusing the editor helper.
+- Edited clips detection via `cutgut:edited` container metadata with cached ffprobe result.
+- Hide the Edited clips tab when there are no edited clips.
+
+### GUI
+
+- Unified editor button styling and aligned Export / Audio Tracks columns.
+- Rebuilt Settings -> Clips layout with STORAGE section, status bar, disk usage progress bar and pinned actions.
+
 ## 0.3.0 — 2026-12-15
 
 ### New features

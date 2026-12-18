@@ -3371,6 +3371,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Automatically deleted: {count} {clips} · freed {size}"
             }
         }
+        "storage_limit_favorites_block" => {
+            if pl {
+                "Limit dysku nie może być spełniony bez usuwania ulubionych klipów."
+            } else {
+                "Storage limit cannot be met without deleting favorite clips."
+            }
+        }
         "storage_limit_tray_body" => {
             if pl {
                 "Zajęte {used} z limitu {limit} GB. Kliknij ikonę, aby otworzyć CutGut."

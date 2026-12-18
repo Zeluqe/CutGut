@@ -387,6 +387,7 @@ pub struct Gallery {
     /// Still need to scroll the grid to the highlighted card.
     highlight_scroll: bool,
     selected: Option<Clip>,
+    frame_png: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     selected_info: Option<VideoInfo>,
     /// Clips marked for a bulk action (Ctrl+click, Shift+click, Ctrl+A).
     marked: Vec<PathBuf>,
@@ -775,6 +776,7 @@ impl Gallery {
             highlight_y: None,
             highlight_scroll: false,
             selected: None,
+            frame_png: None,
             selected_info: None,
             marked: Vec::new(),
             mark_anchor: None,
@@ -1171,6 +1173,68 @@ impl Gallery {
         self.zoom = None;
         self.picture_rect = None;
         self.card_rects.clear();
+    }
+
+    /// Saves the frame currently on screen as a PNG, reusing the same
+    /// FFmpeg helper as the editor (no duplicated command).
+    pub fn save_frame_png(&mut self, lang: Lang) {
+        let Some(clip) = self.selected.clone() else {
+            return;
+        };
+        if self.frame_png.is_some() {
+            return;
+        }
+        let path = clip.path.clone();
+        let time = self.current_position();
+        let base = path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        let name = format!("{base} - {time:.2}s");
+        let output_dir = self.output_dir.clone();
+        let ctx = self.ctx.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.frame_png = Some(rx);
+        std::thread::spawn(move || {
+            let out = cutgut::media::generate_output_filepath(
+                &output_dir.to_string_lossy(),
+                &name,
+                ".png",
+            );
+            let result = cutgut::media::extract_frame_png(
+                &path.to_string_lossy(),
+                time,
+                &out.to_string_lossy(),
+                None,
+            );
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        let _ = lang;
+    }
+
+    /// Polls the in-flight PNG capture and surfaces a toast like the editor.
+    pub fn poll_frame_png(&mut self, lang: Lang) {
+        let Some(rx) = &self.frame_png else { return };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.frame_png = None;
+                match result {
+                    Ok(path) => {
+                        self.reload();
+                        self.notice = Some(format!(
+                            "{} · {}",
+                            t(lang, "snapshot"),
+                            path.file_name().unwrap_or_default().to_string_lossy()
+                        ));
+                    }
+                    Err(error) => self.notice = Some(error),
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.frame_png = None,
+        }
     }
 
     /// Closing the preview flies the picture back into its card first; when the
