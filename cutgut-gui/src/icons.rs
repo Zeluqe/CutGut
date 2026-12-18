@@ -46,6 +46,10 @@ pub enum Icon {
     PieChart,
     Heart,
     HeartOutline,
+    Link,
+    Tag,
+    MoveFolder,
+    ChevronRight,
     Warning,
     External,
     GitHub,
@@ -736,6 +740,46 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
         }
         Icon::Heart => heart(painter, rect, color, 1.0),
         Icon::HeartOutline => heart(painter, rect, color, 0.0),
+        Icon::Link => {
+            painter.line_segment([p(0.26, 0.30), p(0.26, 0.70)], stroke);
+            painter.line_segment([p(0.26, 0.30), p(0.42, 0.30)], stroke);
+            painter.line_segment([p(0.26, 0.70), p(0.42, 0.70)], stroke);
+            painter.line_segment([p(0.58, 0.30), p(0.74, 0.30)], stroke);
+            painter.line_segment([p(0.74, 0.30), p(0.74, 0.70)], stroke);
+            painter.line_segment([p(0.58, 0.70), p(0.74, 0.70)], stroke);
+            painter.line_segment([p(0.42, 0.42), p(0.58, 0.58)], stroke);
+        }
+        Icon::Tag => {
+            painter.add(Shape::line(
+                vec![
+                    p(0.20, 0.30),
+                    p(0.52, 0.30),
+                    p(0.80, 0.58),
+                    p(0.52, 0.86),
+                    p(0.20, 0.58),
+                ],
+                stroke,
+            ));
+            painter.circle_filled(p(0.34, 0.44), rect.width() * 0.05, color);
+        }
+        Icon::MoveFolder => {
+            painter.rect_stroke(rr(0.16, 0.34, 0.84, 0.82), cr, stroke, StrokeKind::Inside);
+            painter.line_segment(
+                [p(0.16, 0.50), p(0.84, 0.50)],
+                Stroke::new(width * 0.8, color),
+            );
+            painter.line_segment([p(0.62, 0.18), p(0.86, 0.18)], stroke);
+            painter.add(Shape::line(
+                vec![p(0.72, 0.06), p(0.86, 0.18), p(0.72, 0.30)],
+                stroke,
+            ));
+        }
+        Icon::ChevronRight => {
+            painter.add(Shape::line(
+                vec![p(0.40, 0.22), p(0.64, 0.50), p(0.40, 0.78)],
+                stroke,
+            ));
+        }
         Icon::Upload => {
             painter.add(Shape::line(
                 vec![p(0.14, 0.61), p(0.14, 0.84), p(0.86, 0.84), p(0.86, 0.61)],
