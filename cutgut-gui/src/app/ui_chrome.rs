@@ -1280,9 +1280,7 @@ impl CutGutApp {
                     widgets::heading(ui, Icon::Upload, t(self.lang, "export"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if widgets::icon_square(ui, Icon::Folder, &export_dir, 28.0).clicked() {
-                            let _ = std::process::Command::new("explorer")
-                                .arg(&export_dir)
-                                .spawn();
+                            let _ = crate::shell::open_folder(std::path::Path::new(&export_dir));
                         }
                     });
                 });
@@ -1358,7 +1356,7 @@ impl CutGutApp {
                         .clicked()
                         {
                             if let Some(parent) = output.parent() {
-                                let _ = std::process::Command::new("explorer").arg(parent).spawn();
+                                let _ = crate::shell::open_folder(parent);
                             }
                         }
                         ui.add_space(4.0);
@@ -2264,9 +2262,7 @@ impl CutGutApp {
             self.show_toast_kind(ToastKind::Success, t(lang, "report_copied"));
         }
         if open_logs {
-            let _ = std::process::Command::new("explorer")
-                .arg(crate::log::directory())
-                .spawn();
+            let _ = crate::shell::open_folder(&crate::log::directory());
         }
         if close || modal.should_close() {
             self.export_error = None;
@@ -2493,7 +2489,7 @@ pub(super) fn preset_thumb(
         return Some(texture.clone());
     }
     let bytes = preset.thumbnail()?;
-    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+    let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Jpeg).ok()?;
     let image = image.into_rgba8();
     let pixels = egui::ColorImage::from_rgba_unmultiplied(
         [image.width() as usize, image.height() as usize],

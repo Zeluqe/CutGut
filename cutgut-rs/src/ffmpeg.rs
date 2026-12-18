@@ -31,6 +31,7 @@ const SUPPORT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const REMUX_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub fn command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -43,6 +44,7 @@ pub fn command(program: &str) -> Command {
 /// [`command`] at below-normal priority (see
 /// [`below_normal_creation_flags`]).
 pub fn below_normal_command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = command(program);
     #[cfg(windows)]
     {
@@ -174,6 +176,12 @@ fn find_binary(name: &str) -> Option<String> {
     }
 
     None
+}
+
+/// Where a first-run setup should put a managed FFmpeg install so the
+/// engine finds it: the first directory `managed_binary_dirs` searches.
+pub fn managed_binary_dir() -> Option<PathBuf> {
+    managed_binary_dirs().into_iter().next()
 }
 
 /// True when both binaries the engine needs can be found.
@@ -2333,10 +2341,26 @@ fn send_to_recycle_bin(path: &Path, warn_permanent: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-fn send_to_recycle_bin(_path: &Path, _warn_permanent: bool) -> bool {
-    false
+fn send_to_recycle_bin(path: &Path, _warn_permanent: bool) -> bool {
+    let Some(target) = path.to_str() else {
+        return false;
+    };
+    // No shell API to call: the desktop's own trash mover does it. `gio
+    // trash` implements the freedesktop.org trash spec through GIO;
+    // `kioclient5` is KDE's mover for setups without a working GIO trash.
+    let attempts: [(&str, Vec<String>); 2] = [
+        ("gio", vec!["trash".into(), target.into()]),
+        (
+            "kioclient5",
+            vec!["move".into(), target.into(), "trash:/".into()],
+        ),
+    ];
+    attempts.iter().any(|(program, args)| {
+        run_process(program, args).is_ok_and(|out| out.status.success()) && !path.exists()
+    })
 }
 
+#[cfg(windows)]
 fn powershell_recycle(path: &Path) -> bool {
     let escaped = path.to_string_lossy().replace('\'', "''");
     let script = format!(
@@ -2357,13 +2381,24 @@ fn powershell_recycle(path: &Path) -> bool {
     }
 }
 
-/// Sends a file to the Windows Recycle Bin (with PowerShell fallback).
+/// Sends a file to the desktop's trash (with a PowerShell fallback on
+/// Windows).
 pub fn recycle_path(path: &str) -> bool {
     let p = Path::new(path);
     if !p.exists() {
         return true;
     }
-    send_to_recycle_bin(p, false) || powershell_recycle(p)
+    if send_to_recycle_bin(p, false) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        powershell_recycle(p)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 pub fn cleanup_source_file(

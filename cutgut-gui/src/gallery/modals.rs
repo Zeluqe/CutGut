@@ -383,6 +383,12 @@ impl Gallery {
                 let mut failed = false;
                 for path in &paths {
                     if ffmpeg::recycle_path(path) {
+                        // The sidecar describes the clip; leaving it behind
+                        // keeps a ghost entry in the library.
+                        let sidecar = Path::new(path).with_extension("cutgut.json");
+                        if sidecar.is_file() {
+                            let _ = ffmpeg::recycle_path(&sidecar.to_string_lossy());
+                        }
                         library.replace_path(Path::new(path), None);
                     } else {
                         failed = true;

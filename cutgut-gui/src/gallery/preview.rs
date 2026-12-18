@@ -1333,6 +1333,7 @@ impl Gallery {
                             let mut toggled = false;
                             let mut released = false;
                             let mut reset_gain = false;
+                            let mut moved = false;
                             let dominant = self.track_dominant_color(stream);
                             let opacity = if checked { 1.0 } else { 0.45 };
                             // Borderless row: at rest there is no
@@ -1434,6 +1435,9 @@ impl Gallery {
                                                 ui, &mut gain, 0.0, 200.0, 104.0, dominant,
                                                 !checked,
                                             );
+                                            if slider.changed() {
+                                                moved = true;
+                                            }
                                             if slider.drag_stopped() {
                                                 released = true;
                                             }
@@ -1449,7 +1453,7 @@ impl Gallery {
                             );
                             self.preview_tracks.as_mut().unwrap()[index] = checked;
                             self.preview_track_gains.as_mut().unwrap()[index] = gain;
-                            if toggled || released || reset_gain {
+                            if toggled || released || reset_gain || moved {
                                 changed = true;
                             }
                         }

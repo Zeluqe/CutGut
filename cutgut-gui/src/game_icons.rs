@@ -38,13 +38,21 @@ const ART: &[(&str, &[u8])] = &[
 
 pub fn game_name(folder: &str) -> &str {
     let folder_key = folder.trim().to_ascii_lowercase();
-    match folder_key.as_str() {
+    // Recorders name the same game differently — Medal writes
+    // "Counter-Strike 2", Vice "Counter-Strike-2" — and without folding the
+    // separators one game shows up as two categories.
+    let spaced: String = folder_key
+        .split(['-', '_', ' '])
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    match spaced.as_str() {
         "minecraft" | "base profile" => "Minecraft",
         _ if folder_key.starts_with("java-runtime-") => "Minecraft",
         "aim lab" | "aimlabs" => "Aimlabs",
         "among us" => "Among Us",
         "aska" | "aska.exe" => "ASKA",
-        "counter-strike 2" | "counter strike 2" | "cs2" => "Counter-Strike 2",
+        "counter strike 2" | "cs2" => "Counter-Strike 2",
         "how to fish" => "How to Fish",
         "valorant" => "Valorant",
         "overwatch" | "overwatch 2" => "Overwatch 2",
@@ -416,6 +424,15 @@ mod tests {
             let art = &icons.textures[game_name(folder)];
             assert_eq!(art.texture.size(), [64, 64]);
         }
+    }
+
+    #[test]
+    fn one_game_spelled_two_ways_is_one_category() {
+        assert_eq!(game_name("Counter-Strike 2"), "Counter-Strike 2");
+        assert_eq!(game_name("Counter-Strike-2"), "Counter-Strike 2");
+        assert_eq!(game_name("CS2"), "Counter-Strike 2");
+        assert_eq!(game_name("Counter-Strike"), "Counter-Strike");
+        assert_eq!(game_name("Some-Game"), "Some-Game");
     }
 
     #[test]

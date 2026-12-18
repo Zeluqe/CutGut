@@ -971,10 +971,18 @@ fn scan_gallery_entries(root: &Path, include_media: bool) -> Vec<(String, Vec<Cl
             continue;
         }
         if path.is_dir() {
-            let clips = collect_clips(&path, &name, include_media);
-            if !clips.is_empty() {
-                groups.push((name, clips));
+            // Windows groups a whole top-level folder under its own name;
+            // elsewhere a clip is grouped by the folder that actually
+            // holds it (per-game folders and other recorders' libraries).
+            #[cfg(windows)]
+            {
+                let clips = collect_clips(&path, &name, include_media);
+                if !clips.is_empty() {
+                    groups.push((name, clips));
+                }
             }
+            #[cfg(not(windows))]
+            collect_grouped(&path, include_media, &mut groups);
         } else if path.is_file()
             && (is_video_file(&name)
                 || (include_media && (is_gallery_image(&path) || is_gallery_audio(&path))))
@@ -995,6 +1003,9 @@ fn scan_gallery_entries(root: &Path, include_media: bool) -> Vec<(String, Vec<Cl
 /// Hard depth limit for the recursive gallery scan.
 const MAX_SCAN_DEPTH: usize = 16;
 
+/// Walks `folder` and everything under it, returning every clip it finds as
+/// one group named after `group`.
+#[cfg(windows)]
 fn collect_clips(folder: &Path, group: &str, include_media: bool) -> Vec<Clip> {
     let mut clips = Vec::new();
     // Canonical directories already scanned. A junction/symlink cycle (or two
@@ -1034,6 +1045,61 @@ fn collect_clips(folder: &Path, group: &str, include_media: bool) -> Vec<Clip> {
 
     clips.sort_by_key(|a| std::cmp::Reverse(a.mtime));
     clips
+}
+
+/// Walks `folder` and everything under it, grouping every clip by the folder
+/// that holds it: a clip in `<root>/<Game>/` is a `<Game>` clip however deep
+/// the root sits, which is what per-game clip folders and other recorders'
+/// libraries need.
+#[cfg(not(windows))]
+fn collect_grouped(folder: &Path, include_media: bool, groups: &mut Vec<(String, Vec<Clip>)>) {
+    // Canonical directories already scanned. A junction/symlink cycle (or two
+    // links to the same folder) must not re-enter a directory forever, and a
+    // link that no longer resolves is skipped instead of erroring the scan.
+    let mut visited: HashSet<PathBuf> = HashSet::new();
+    let mut stack = vec![(folder.to_path_buf(), 0_usize)];
+
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(canonical) = std::fs::canonicalize(&dir) else {
+            continue;
+        };
+        if !visited.insert(canonical) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let group = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut clips = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                if depth < MAX_SCAN_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            } else if path.is_file()
+                && (is_video_file(&name)
+                    || (include_media && (is_gallery_image(&path) || is_gallery_audio(&path))))
+            {
+                clips.push(make_clip(&path, &group));
+            }
+        }
+        if clips.is_empty() {
+            continue;
+        }
+        clips.sort_by_key(|a| std::cmp::Reverse(a.mtime));
+        match groups.iter_mut().find(|(known, _)| *known == group) {
+            Some((_, existing)) => existing.extend(clips),
+            None => groups.push((group, clips)),
+        }
+    }
 }
 
 fn make_clip(path: &Path, group: &str) -> Clip {
@@ -1079,7 +1145,14 @@ mod tests {
         #[cfg(unix)]
         let _ = std::os::unix::fs::symlink(&group, group.join("loop"));
 
-        let clips = collect_clips(&group, "group", false);
+        #[cfg(not(windows))]
+        let clips: Vec<Clip> = {
+            let mut groups: Vec<(String, Vec<Clip>)> = Vec::new();
+            collect_grouped(&group, false, &mut groups);
+            groups.into_iter().flat_map(|(_, clips)| clips).collect()
+        };
+        #[cfg(windows)]
+        let clips: Vec<Clip> = collect_clips(&group, "group", false);
         let _ = std::fs::remove_dir_all(&base);
 
         assert!(clips.iter().any(|clip| clip.path.ends_with("top.mp4")));
@@ -1093,6 +1166,30 @@ mod tests {
             1,
             "a linked directory must be scanned only once"
         );
+    }
+
+    #[test]
+    #[cfg(not(windows))]
+    fn a_clip_is_grouped_by_the_folder_that_holds_it() {
+        let base = std::env::temp_dir().join(format!("cutgut-group-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("library/Counter-Strike 2")).unwrap();
+        std::fs::create_dir_all(base.join("library/Vice/Grand Theft Auto - Vice City")).unwrap();
+        std::fs::write(base.join("library/Counter-Strike 2/clip.mkv"), b"").unwrap();
+        std::fs::write(
+            base.join("library/Vice/Grand Theft Auto - Vice City/vice.mp4"),
+            b"",
+        )
+        .unwrap();
+        std::fs::write(base.join("library/loose.mp4"), b"").unwrap();
+
+        let groups = scan_gallery(&base.join("library"));
+        let _ = std::fs::remove_dir_all(&base);
+
+        let named: Vec<&str> = groups.iter().map(|(name, _)| name.as_str()).collect();
+        assert!(named.contains(&"Counter-Strike 2"), "{named:?}");
+        assert!(named.contains(&"Grand Theft Auto - Vice City"), "{named:?}");
+        assert!(named.contains(&"library"), "{named:?}");
     }
 
     #[test]

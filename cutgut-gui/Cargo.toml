@@ -18,6 +18,19 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 serde_json = "1"
 tempfile = "3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The X11/Wayland backends and the StatusNotifierItem tray only exist here;
+# Windows keeps the notification-area icon and its own windowing backend.
+eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+# The Linux recorder binds its clip hotkey through the XDG GlobalShortcuts
+# portal; `async-io` keeps it off a tokio runtime the GUI does not use.
+ashpd = { version = "0.14.3", default-features = false, features = ["async-io", "global_shortcuts"] }
+async-io = "2"
+futures-util = "0.3"
+# Session end (SIGTERM/SIGINT/SIGHUP) is handled in `shutdown`.
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-core = "=0.62.2"
 windows-implement = "=0.60.2"

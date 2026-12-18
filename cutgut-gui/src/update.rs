@@ -5,6 +5,10 @@
 //! started in silent mode, while a portable `CutGut.exe` replaces the running
 //! file in place, so the Start-menu shortcut keeps opening the newest build.
 
+// Releases ship Windows executables only, so the check path below is kept
+// for a future Linux updater but never called.
+#![allow(dead_code)]
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -55,6 +59,9 @@ pub enum Status {
     /// a development build, never a downgrade target.
     LocalAhead,
     Available(Release),
+    /// Releases ship Windows executables only, so there is nothing this
+    /// build could download and swap itself for.
+    Unsupported,
     Failed(String),
 }
 
@@ -107,13 +114,22 @@ pub fn effective_current() -> String {
 pub fn check(ctx: egui::Context, beta: bool) -> Receiver<Status> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        // The in-app updater replaces a running Windows executable; there
+        // is no such asset to fetch elsewhere, so the feed is not queried.
+        #[cfg(not(windows))]
+        let status = {
+            let _ = beta;
+            Ok(Status::Unsupported)
+        };
         // The fake-release hook exists only in debug/QA builds (see
         // `crate::app::qa_env`); a shipped binary always hits the real feed.
+        #[cfg(windows)]
         #[cfg(any(debug_assertions, feature = "qa"))]
         let status = match crate::app::qa_env("CUTGUT_FAKE_UPDATE") {
             Some(fake) => fake_release(&fake),
             None => real_status(beta),
         };
+        #[cfg(windows)]
         #[cfg(not(any(debug_assertions, feature = "qa")))]
         let status = real_status(beta);
         let _ = tx.send(status.unwrap_or_else(Status::Failed));

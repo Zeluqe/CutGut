@@ -211,6 +211,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Settings"
             }
         }
+        "hide_to_tray_unsupported" => {
+            if pl {
+                "Ukrywanie do zasobnika wymaga KDE Plasma albo sesji X11"
+            } else {
+                "Hiding to the tray needs KDE Plasma or an X11 session"
+            }
+        }
         "play" => {
             if pl {
                 "Odtwórz"
@@ -1373,6 +1380,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "FFmpeg reads clips and encodes exports. It is not bundled with CutGut. Download the official Windows build (about 120 MB) or point to an ffmpeg.exe you already have."
             }
         }
+        "ffmpeg_explain_unix" => {
+            if pl {
+                "FFmpeg czyta klipy i koduje eksporty. Nie jest dołączony do CutGuta. Zainstaluj go z pakietów swojej dystrybucji (np. `sudo pacman -S ffmpeg`) albo wskaż folder, w którym leżą pliki ffmpeg i ffprobe."
+            } else {
+                "FFmpeg reads clips and encodes exports. It is not bundled with CutGut. Install it from your distribution's packages (e.g. `sudo pacman -S ffmpeg`) or point to the folder holding the ffmpeg and ffprobe binaries."
+            }
+        }
         "ffmpeg_download" => {
             if pl {
                 "Pobierz FFmpeg"
@@ -2457,6 +2471,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Clips land in a subfolder named after the game/app, like NVIDIA."
             }
         }
+        "recorder_only_in_games" => {
+            if pl {
+                "Nagrywaj tylko w grach"
+            } else {
+                "Record only in games"
+            }
+        }
+        "recorder_only_in_games_hint" => {
+            if pl {
+                "Przechwytywanie działa tylko, gdy na wierzchu jest gra; bufor jest kasowany, gdy wracasz na pulpit."
+            } else {
+                "Capture runs only while a game is in front; the buffer is dropped when you are back on the desktop."
+            }
+        }
         "kb_act_play" => {
             if pl {
                 "Odtwarzanie / pauza"
@@ -2751,6 +2779,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Press keys"
             }
         }
+        "recorder_hotkey_bound" => {
+            if pl {
+                "Skrót aktywny w systemie: {keys} (zmieniony w ustawieniach pulpitu)"
+            } else {
+                "Active shortcut on this desktop: {keys} (changed in the desktop settings)"
+            }
+        }
+        "recorder_hotkey_unavailable" => {
+            if pl {
+                "Pulpit nie zarejestrował skrótu — zapisuj klipy z okna CutGut"
+            } else {
+                "The desktop registered no shortcut — save clips from the CutGut window"
+            }
+        }
         "recorder_seconds" => {
             if pl {
                 "Długość klipa"
@@ -2997,20 +3039,6 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Auto podąża za monitorem z aktywnym oknem: przełącz aplikację, a nagrywanie przenosi się razem z Tobą — klip zawsze kończy się na monitorze aktywnym przy wciśnięciu skrótu."
             } else {
                 "Auto follows the monitor with the focused window: switch apps and capture moves with you — a clip always ends on the monitor active when you press the hotkey."
-            }
-        }
-        "recorder_only_in_games" => {
-            if pl {
-                "Nagrywaj tylko w grach"
-            } else {
-                "Record only in games"
-            }
-        }
-        "recorder_only_in_games_hint" => {
-            if pl {
-                "Bufor nagrywania uruchamia się dopiero, gdy gra lub aplikacja jest na pierwszym planie — na samym pulpicie przechwytywanie (ddagrab/NVENC) nie działa w ogóle i nie zużywa zasobów."
-            } else {
-                "The replay buffer starts only once a game or app is in the foreground — on the bare desktop no capture (ddagrab/NVENC) runs at all and nothing is spent on it."
             }
         }
         "recorder_pause_on_idle" => {
@@ -3390,6 +3418,34 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Zapisuje ostatnie sekundy w buforze (GPU). Skrót zapisuje klip wstecz — trafi do galerii z nazwą gry. Audio gry, Discorda i mikrofonu to osobne utwory: w podglądzie wybierasz, które słychać, a przy eksporcie — które trafią do pliku. AV1 to mniej więcej połowa rozmiaru klipu przy tej samej jakości."
             } else {
                 "Keeps the last seconds in a GPU-encoded buffer. The hotkey saves a clip from the past — it lands in the gallery under the game name. Game, Discord and microphone audio are separate tracks: pick what you hear in the preview, and what lands in the file at export. AV1 gives roughly half the clip size at the same quality."
+            }
+        }
+        "update_unsupported" => {
+            if pl {
+                "Aktualizacje w aplikacji są dostępne tylko na Windowsie. Nowsze wersje zainstalujesz z pakietu lub budując ze źródeł."
+            } else {
+                "In-app updates are Windows-only. Install newer versions from a package or by building from source."
+            }
+        }
+        "games" => {
+            if pl {
+                "Gry"
+            } else {
+                "Games"
+            }
+        }
+        "show_games" => {
+            if pl {
+                "Pokaż kategorie gier"
+            } else {
+                "Show game categories"
+            }
+        }
+        "hide_games" => {
+            if pl {
+                "Ukryj kategorie gier"
+            } else {
+                "Hide game categories"
             }
         }
         _ => key,

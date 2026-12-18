@@ -1,24 +1,39 @@
-//! System-tray (notification area) icon shown while the recorder runs.
+//! Tray icon surface for the app.
 //!
-//! The icon lives in the overflow area behind the taskbar chevron until the
-//! user pins it visible. Left-click brings CutGut to the front; the
-//! right-click menu offers opening the app, saving a clip now and turning
-//! the recorder off. All window work happens on the GUI thread (a hidden
-//! message-only window pumped by the same message loop egui uses), and user
-//! actions are handed back over a channel polled by the app.
+//! The Windows build owns a notification-area icon (a hidden message-only
+//! window pumped by the same message loop egui uses, with `Shell_NotifyIconW`
+//! for the icon itself and its balloons); on Linux the same four actions live
+//! in a StatusNotifierItem (ksni), which every desktop that implements the
+//! spec shows in its own tray. The icon is present for as long as the app
+//! runs, so closing the window only hides it and the tray menu is the way
+//! back in.
 
+#[cfg(windows)]
 use std::sync::{mpsc::Sender, Mutex, Once};
+
+#[cfg(not(windows))]
+use std::process::Command;
+#[cfg(not(windows))]
+use std::sync::mpsc::Sender;
+#[cfg(not(windows))]
+use std::sync::OnceLock;
 
 use eframe::egui;
 
+#[cfg(windows)]
 use windows::core::PCWSTR;
+#[cfg(windows)]
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, POINT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::HBRUSH;
+#[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     ExtractIconExW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIM_ADD,
     NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     FindWindowW, GetCursorPos, GetWindowLongPtrW, LoadIconW, PostMessageW, RegisterClassExW,
@@ -28,12 +43,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_RBUTTONUP, WNDCLASSEXW, WS_OVERLAPPED,
 };
 
-const WM_TRAYICON: u32 = WM_APP + 1;
-const MENU_OPEN: usize = 1001;
-const MENU_SAVE_CLIP: usize = 1002;
-const MENU_DISABLE: usize = 1003;
-const MENU_EXIT: usize = 1004;
-const ICON_ID: u32 = 1;
+#[cfg(not(windows))]
+use ksni::blocking::{Handle, TrayMethods};
+#[cfg(not(windows))]
+use ksni::menu::{MenuItem, StandardItem};
 
 #[derive(Debug)]
 pub enum TrayEvent {
@@ -45,6 +58,24 @@ pub enum TrayEvent {
     ExitApp,
 }
 
+// ---------------------------------------------------------------------------
+// Windows: notification-area icon (`Shell_NotifyIconW`).
+// ---------------------------------------------------------------------------
+
+#[cfg(windows)]
+const WM_TRAYICON: u32 = WM_APP + 1;
+#[cfg(windows)]
+const MENU_OPEN: usize = 1001;
+#[cfg(windows)]
+const MENU_SAVE_CLIP: usize = 1002;
+#[cfg(windows)]
+const MENU_DISABLE: usize = 1003;
+#[cfg(windows)]
+const MENU_EXIT: usize = 1004;
+#[cfg(windows)]
+const ICON_ID: u32 = 1;
+
+#[cfg(windows)]
 struct TrayState {
     tx: Sender<TrayEvent>,
     /// Woken on every tray interaction so the app polls the channel even
@@ -62,6 +93,7 @@ struct TrayState {
     icon_owned: bool,
 }
 
+#[cfg(windows)]
 pub struct TrayIcon {
     hwnd: windows::Win32::Foundation::HWND,
     state: Box<TrayState>,
@@ -69,6 +101,7 @@ pub struct TrayIcon {
     tip: String,
 }
 
+#[cfg(windows)]
 static CLASS_ONCE: Once = Once::new();
 /// Registered Explorer broadcast ("TaskbarCreated"). Written once inside
 /// `ensure_class`'s Once — always before the tray window is created — and
@@ -76,8 +109,10 @@ static CLASS_ONCE: Once = Once::new();
 /// that, so the plain static is never raced in practice. A failed
 /// registration leaves 0, which the `msg != 0` guard in `wnd_proc`
 /// neutralizes (the icon then just is not re-added after Explorer restarts).
+#[cfg(windows)]
 static mut TASKBAR_CREATED: u32 = 0;
 
+#[cfg(windows)]
 fn ensure_class() -> Result<(), String> {
     let mut result = Ok(());
     CLASS_ONCE.call_once(|| {
@@ -113,6 +148,7 @@ fn ensure_class() -> Result<(), String> {
     result
 }
 
+#[cfg(windows)]
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -120,6 +156,7 @@ fn wide(text: &str) -> Vec<u16> {
 /// The returned bool marks ownership: icons from `ExtractIconExW` are ours
 /// to `DestroyIcon`; the `LoadIconW` fallback is a shared system icon that
 /// must never be destroyed.
+#[cfg(windows)]
 fn load_app_icon() -> (HICON, bool) {
     // The exe embeds cutgut.ico (see assets/cutgut.rc), so its first icon is
     // the app icon; fall back to the generic application icon otherwise.
@@ -142,6 +179,7 @@ fn load_app_icon() -> (HICON, bool) {
 
 /// Copies `text` into a fixed UTF-16 field, NUL-padded (and truncated
 /// with the terminator always preserved).
+#[cfg(windows)]
 fn fill_wide(field: &mut [u16], text: &str) {
     let mut units = text.encode_utf16().take(field.len().saturating_sub(1));
     for slot in field.iter_mut() {
@@ -149,6 +187,7 @@ fn fill_wide(field: &mut [u16], text: &str) {
     }
 }
 
+#[cfg(windows)]
 fn build_data(hwnd: windows::Win32::Foundation::HWND, icon: HICON, tip: &str) -> NOTIFYICONDATAW {
     // SAFETY: NOTIFYICONDATAW is a plain-old-data struct (handles, ints,
     // fixed arrays) for which the all-zeroes pattern is valid; cbSize is
@@ -166,6 +205,7 @@ fn build_data(hwnd: windows::Win32::Foundation::HWND, icon: HICON, tip: &str) ->
 
 /// A balloon (system notification) variant of `build_data`: same icon
 /// and tooltip, plus the `NIF_INFO` title/body and a display timeout.
+#[cfg(windows)]
 fn build_info_data(
     hwnd: windows::Win32::Foundation::HWND,
     icon: HICON,
@@ -181,6 +221,7 @@ fn build_info_data(
     data
 }
 
+#[cfg(windows)]
 impl TrayIcon {
     pub fn new(tx: Sender<TrayEvent>, ctx: egui::Context) -> Result<Self, String> {
         ensure_class()?;
@@ -318,6 +359,7 @@ impl TrayIcon {
     }
 }
 
+#[cfg(windows)]
 impl Drop for TrayIcon {
     fn drop(&mut self) {
         self.hide();
@@ -335,6 +377,7 @@ impl Drop for TrayIcon {
     }
 }
 
+#[cfg(windows)]
 fn state_of(hwnd: windows::Win32::Foundation::HWND) -> Option<&'static TrayState> {
     // SAFETY: the pointer is the Box<TrayState> address stored by
     // TrayIcon::new before the window was created; the null check covers
@@ -350,6 +393,7 @@ fn state_of(hwnd: windows::Win32::Foundation::HWND) -> Option<&'static TrayState
     }
 }
 
+#[cfg(windows)]
 fn default_labels() -> [String; 4] {
     [
         "Otwórz CutGut".to_string(),
@@ -359,6 +403,7 @@ fn default_labels() -> [String; 4] {
     ]
 }
 
+#[cfg(windows)]
 fn show_menu(hwnd: windows::Win32::Foundation::HWND, state: &TrayState) {
     // SAFETY: the popup menu is created here and destroyed exactly once on
     // every path below (the early return is only when creation itself
@@ -417,6 +462,7 @@ fn show_menu(hwnd: windows::Win32::Foundation::HWND, state: &TrayState) {
 /// egui runs a frame that polls the tray channel. Needed because repaint
 /// requests made while the modal tray menu was open get dropped, which
 /// would otherwise stall tray actions until the next unrelated wake.
+#[cfg(windows)]
 pub fn wake_main_window() {
     let class_name = wide("Window Class");
     let title = wide("CutGut");
@@ -432,6 +478,7 @@ pub fn wake_main_window() {
 /// the window. `state_of` validity is covered there; TASKBAR_CREATED is
 /// covered at its declaration. Anything not handled falls through to
 /// DefWindowProcW.
+#[cfg(windows)]
 unsafe extern "system" fn wnd_proc(
     hwnd: windows::Win32::Foundation::HWND,
     msg: u32,
@@ -484,8 +531,8 @@ unsafe extern "system" fn wnd_proc(
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(all(test, windows))]
+mod windows_tests {
     use super::*;
 
     #[test]
@@ -527,5 +574,218 @@ mod tests {
             .iter()
             .all(|&unit| unit == u16::from(b'x')));
         assert!(unsafe { data.Anonymous.uTimeout } > 0);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Linux: StatusNotifierItem over D-Bus (ksni).
+// ---------------------------------------------------------------------------
+
+#[cfg(not(windows))]
+#[derive(Clone, Copy)]
+enum Action {
+    Open,
+    SaveClip,
+    ToggleRecorder,
+    ExitApp,
+}
+
+#[cfg(not(windows))]
+impl Action {
+    fn event(self) -> TrayEvent {
+        match self {
+            Self::Open => TrayEvent::Open,
+            Self::SaveClip => TrayEvent::SaveClip,
+            Self::ToggleRecorder => TrayEvent::ToggleRecorder,
+            Self::ExitApp => TrayEvent::ExitApp,
+        }
+    }
+}
+
+/// Repaint hook for `wake_main_window`; the tray thread is the only place
+/// that can reach egui while the window is hidden.
+#[cfg(not(windows))]
+static CONTEXT: OnceLock<egui::Context> = OnceLock::new();
+
+#[cfg(not(windows))]
+struct Tray {
+    tx: Sender<TrayEvent>,
+    labels: [String; 4],
+    tip: String,
+    icons: Vec<ksni::Icon>,
+}
+
+#[cfg(not(windows))]
+impl Tray {
+    fn send(&self, action: Action) {
+        if self.tx.send(action.event()).is_ok() {
+            wake_main_window();
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl ksni::Tray for Tray {
+    fn id(&self) -> String {
+        "cutgut".to_owned()
+    }
+
+    fn title(&self) -> String {
+        "CutGut".to_owned()
+    }
+
+    fn icon_name(&self) -> String {
+        "cutgut".to_owned()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        self.icons.clone()
+    }
+
+    fn tool_tip(&self) -> ksni::ToolTip {
+        ksni::ToolTip {
+            icon_name: "cutgut".to_owned(),
+            icon_pixmap: self.icons.clone(),
+            title: "CutGut".to_owned(),
+            description: self.tip.clone(),
+        }
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.send(Action::Open);
+    }
+
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        let actions = [
+            Action::Open,
+            Action::SaveClip,
+            Action::ToggleRecorder,
+            Action::ExitApp,
+        ];
+        let mut items = Vec::with_capacity(actions.len() + 1);
+        for (index, action) in actions.into_iter().enumerate() {
+            if index == actions.len() - 1 {
+                items.push(MenuItem::Separator);
+            }
+            items.push(MenuItem::Standard(StandardItem {
+                label: self.labels[index].clone(),
+                activate: Box::new(move |tray: &mut Tray| tray.send(action)),
+                ..Default::default()
+            }));
+        }
+        items
+    }
+}
+
+/// Tray icons at the sizes a panel picks from.
+///
+/// The asset is a white mark on an opaque black tile; a tray wants the mark
+/// alone, so the tile's brightness becomes the alpha channel and every
+/// pixel keeps the mark's white.
+#[cfg(not(windows))]
+fn icon_pixmaps() -> Vec<ksni::Icon> {
+    let source = image::load_from_memory_with_format(
+        include_bytes!("../assets/cutgut.png"),
+        image::ImageFormat::Png,
+    )
+    .expect("embedded CutGut icon must be a valid PNG");
+    [22u32, 32, 48, 64]
+        .iter()
+        .map(|size| {
+            let image = source
+                .resize(*size, *size, image::imageops::FilterType::Lanczos3)
+                .into_rgba8();
+            let (width, height) = image.dimensions();
+            let mut data = image.into_vec();
+            for pixel in data.as_chunks_mut::<4>().0 {
+                let alpha = pixel[0].max(pixel[1]).max(pixel[2]);
+                pixel.copy_from_slice(&[255, 255, 255, alpha]);
+                // The spec wants ARGB32, the buffer is RGBA.
+                pixel.rotate_right(1);
+            }
+            ksni::Icon {
+                width: width as i32,
+                height: height as i32,
+                data,
+            }
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub struct TrayIcon {
+    handle: Handle<Tray>,
+}
+
+#[cfg(not(windows))]
+impl TrayIcon {
+    pub fn new(tx: Sender<TrayEvent>, ctx: egui::Context) -> Result<Self, String> {
+        let _ = CONTEXT.set(ctx);
+        let tray = Tray {
+            tx,
+            labels: std::array::from_fn(|_| String::new()),
+            tip: "CutGut".to_owned(),
+            icons: icon_pixmaps(),
+        };
+        let handle = tray.spawn().map_err(|error| error.to_string())?;
+        Ok(Self { handle })
+    }
+
+    pub fn set_labels(&self, labels: [String; 4]) {
+        self.handle.update(|tray| tray.labels = labels);
+    }
+
+    pub fn show(&mut self, tip: &str) {
+        self.handle.update(|tray| tray.tip = tip.to_owned());
+    }
+
+    pub fn set_tip(&self, tip: &str) {
+        self.handle.update(|tray| tray.tip = tip.to_owned());
+    }
+
+    /// Desktop notification through the freedesktop notifier; the tray item
+    /// itself carries no balloon on this platform.
+    pub fn notify(&mut self, title: &str, body: &str) {
+        match Command::new("notify-send").arg(title).arg(body).spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(error) => crate::log::write("tray", format!("notify-send failed: {error}")),
+        }
+    }
+}
+
+/// Asks egui for a frame; used while the window is hidden to the tray.
+/// A minimized Wayland surface gets no frame callbacks, so the repaint alone
+/// cannot run the frame that would handle a queued tray event: the compositor
+/// has to raise the window first, and only when it really is minimized, so a
+/// tray action on a visible window does not steal focus.
+#[cfg(not(windows))]
+pub fn wake_main_window() {
+    if let Some(ctx) = CONTEXT.get() {
+        ctx.request_repaint();
+    }
+    crate::kwin::show_if_minimized();
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_icons_ship_panel_sizes_with_the_mark_on_a_transparent_tile() {
+        let icons = icon_pixmaps();
+        let sizes: Vec<i32> = icons.iter().map(|icon| icon.width).collect();
+        assert_eq!(sizes, [22, 32, 48, 64]);
+        for icon in &icons {
+            assert_eq!(icon.width, icon.height);
+            assert_eq!(icon.data.len(), (icon.width * icon.height * 4) as usize);
+            // ARGB: the corner is the tile, which must not paint anything.
+            assert_eq!(icon.data[0], 0);
+            // The mark itself stays opaque white.
+            assert!(icon.data.as_chunks::<4>().0.contains(&[255, 255, 255, 255]));
+        }
     }
 }
