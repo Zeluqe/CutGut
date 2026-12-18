@@ -197,8 +197,15 @@ pub(super) fn usage_menu(
     usage: impl FnOnce() -> ((usize, u64, u64), u64),
     lang: Lang,
 ) {
-    let popup = response.ctx.style().visuals.window_fill;
-    let fill = Color32::from_rgba_unmultiplied(popup.r(), popup.g(), popup.b(), 230);
+    let palette = Palette::for_context(&response.ctx, response.ctx.style().visuals.dark_mode);
+    // Deep glass, one step darker than the gallery chrome, so the usage sheet
+    // separates from the thumbnails behind it without a border.
+    let base = icons::lerp_color(
+        palette.panel,
+        Color32::BLACK,
+        if palette.dark { 0.34 } else { 0.0 },
+    );
+    let fill = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 238);
     let frame = egui::Frame::popup(&response.ctx.style())
         .fill(fill)
         .inner_margin(egui::Margin::same(6))

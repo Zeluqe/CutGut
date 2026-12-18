@@ -21,28 +21,26 @@ impl CutGutApp {
         };
         let palette = Palette::get(ui);
         let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("recorder_audio_list_info"))
-            .frame(widgets::modal_frame(palette))
-            .show(ui.ctx(), |ui| {
-                ui.set_width(380.0);
-                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                widgets::modal_header(ui, Icon::Audio, t(lang, title_key), None);
-                widgets::modal_body(ui, |ui| {
-                    ui.label(
-                        RichText::new(t(lang, hint_key))
-                            .size(13.0)
-                            .color(palette.muted),
-                    );
-                });
-                close = widgets::modal_actions(
-                    ui,
-                    &[widgets::ModalAction::new(
-                        Icon::Close,
-                        t(lang, "close"),
-                        BtnKind::Secondary,
-                    )],
-                ) == Some(0);
+        let modal = widgets::modal("recorder_audio_list_info", palette).show(ui.ctx(), |ui| {
+            ui.set_width(380.0);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            widgets::modal_header(ui, Icon::Audio, t(lang, title_key), None);
+            widgets::modal_body(ui, |ui| {
+                ui.label(
+                    RichText::new(t(lang, hint_key))
+                        .size(13.0)
+                        .color(palette.muted),
+                );
             });
+            close = widgets::modal_actions(
+                ui,
+                &[widgets::ModalAction::new(
+                    Icon::Close,
+                    t(lang, "close"),
+                    BtnKind::Secondary,
+                )],
+            ) == Some(0);
+        });
         if close || modal.should_close() {
             self.audio_list_info = None;
         }

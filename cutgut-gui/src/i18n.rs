@@ -1804,6 +1804,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Group by"
             }
         }
+        "sort_by" => {
+            if pl {
+                "Sortuj według"
+            } else {
+                "Sort by"
+            }
+        }
+        "order_by" => {
+            if pl {
+                "Kolejność"
+            } else {
+                "Order by"
+            }
+        }
         "card_size" => {
             if pl {
                 "Wielkość kafelków"

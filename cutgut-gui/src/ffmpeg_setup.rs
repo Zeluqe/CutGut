@@ -119,76 +119,74 @@ impl FfmpegSetup {
         let mut download = false;
         let mut locate = false;
         let mut later = false;
-        let modal = egui::Modal::new(egui::Id::new("ffmpeg_setup"))
-            .frame(widgets::modal_frame(palette))
-            .show(ctx, |ui| {
-                ui.set_width(440.0);
-                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                widgets::modal_header(ui, Icon::Film, t(lang, "ffmpeg_required"), None);
-                widgets::modal_body(ui, |ui| {
-                    ui.label(
-                        egui::RichText::new(t(lang, "ffmpeg_explain"))
-                            .size(12.5)
-                            .color(palette.muted),
-                    );
-                    ui.add_space(9.0);
-                    match &self.state {
-                        State::Downloading => {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label(t(lang, "ffmpeg_downloading"));
-                            });
-                            ui.add_space(3.0);
-                            ui.label(
-                                egui::RichText::new(t(lang, "ffmpeg_download_hint"))
-                                    .size(11.5)
-                                    .color(palette.muted),
-                            );
-                        }
-                        State::Error(message) => {
-                            ui.label(
-                                egui::RichText::new(message)
-                                    .size(11.5)
-                                    .color(palette.danger),
-                            );
-                            ui.add_space(5.0);
-                        }
-                        _ => {}
+        let modal = widgets::modal("ffmpeg_setup", palette).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            widgets::modal_header(ui, Icon::Film, t(lang, "ffmpeg_required"), None);
+            widgets::modal_body(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(t(lang, "ffmpeg_explain"))
+                        .size(12.5)
+                        .color(palette.muted),
+                );
+                ui.add_space(9.0);
+                match &self.state {
+                    State::Downloading => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(t(lang, "ffmpeg_downloading"));
+                        });
+                        ui.add_space(3.0);
+                        ui.label(
+                            egui::RichText::new(t(lang, "ffmpeg_download_hint"))
+                                .size(11.5)
+                                .color(palette.muted),
+                        );
                     }
-                });
-                if !downloading {
-                    let clicked = widgets::modal_actions(
-                        ui,
-                        &[
-                            widgets::ModalAction::new(
-                                Icon::Upload,
-                                t(
-                                    lang,
-                                    if retry {
-                                        "ffmpeg_retry"
-                                    } else {
-                                        "ffmpeg_download"
-                                    },
-                                ),
-                                BtnKind::Primary,
-                            ),
-                            widgets::ModalAction::new(
-                                Icon::Folder,
-                                t(lang, "ffmpeg_locate"),
-                                BtnKind::Secondary,
-                            ),
-                            widgets::ModalAction::new(
-                                Icon::Close,
-                                t(lang, "ffmpeg_later"),
-                                BtnKind::Ghost,
-                            ),
-                        ],
-                    );
-                    download = clicked == Some(0);
-                    locate = clicked == Some(1);
-                    later = clicked == Some(2);
+                    State::Error(message) => {
+                        ui.label(
+                            egui::RichText::new(message)
+                                .size(11.5)
+                                .color(palette.danger),
+                        );
+                        ui.add_space(5.0);
+                    }
+                    _ => {}
                 }
             });
+            if !downloading {
+                let clicked = widgets::modal_actions(
+                    ui,
+                    &[
+                        widgets::ModalAction::new(
+                            Icon::Upload,
+                            t(
+                                lang,
+                                if retry {
+                                    "ffmpeg_retry"
+                                } else {
+                                    "ffmpeg_download"
+                                },
+                            ),
+                            BtnKind::Primary,
+                        ),
+                        widgets::ModalAction::new(
+                            Icon::Folder,
+                            t(lang, "ffmpeg_locate"),
+                            BtnKind::Secondary,
+                        ),
+                        widgets::ModalAction::new(
+                            Icon::Close,
+                            t(lang, "ffmpeg_later"),
+                            BtnKind::Ghost,
+                        ),
+                    ],
+                );
+                download = clicked == Some(0);
+                locate = clicked == Some(1);
+                later = clicked == Some(2);
+            }
+        });
 
         if download {
             self.start(ctx.clone());

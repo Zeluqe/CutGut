@@ -1146,6 +1146,20 @@ impl Gallery {
         }
     }
 
+    /// One heading style across the gallery menus: quiet, tracked-out mono,
+    /// with no hairline under it.
+    fn menu_section(ui: &mut egui::Ui, label: &str) {
+        let palette = Palette::get(ui);
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(label.to_uppercase())
+                .size(10.0)
+                .extra_letter_spacing(0.3)
+                .color(palette.muted),
+        );
+        ui.add_space(1.0);
+    }
+
     fn sort_menu(&mut self, ui: &mut egui::Ui, lang: Lang) {
         let button = widgets::icon_square(
             ui,
@@ -1158,11 +1172,11 @@ impl Gallery {
             widgets::TOOLBAR_HEIGHT,
         );
         let previous = (self.sort_by, self.descending);
-        egui::Popup::menu(&button).show(|ui| {
+        widgets::opaque_menu(egui::Popup::menu(&button).width(220.0), |ui| {
             widgets::animate_menu(ui);
-            ui.set_min_width(186.0);
-            ui.set_max_width(206.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.set_min_width(204.0);
+            ui.set_max_width(214.0);
+            Self::menu_section(ui, t(lang, "sort_by"));
             for sort in SortBy::ALL {
                 let selected = self.sort_by == sort;
                 if widgets::menu_row(ui, sort.icon(), sort.label(lang), selected).clicked()
@@ -1173,7 +1187,8 @@ impl Gallery {
                         matches!(sort, SortBy::Date | SortBy::Size | SortBy::Duration);
                 }
             }
-            ui.separator();
+            ui.add_space(4.0);
+            Self::menu_section(ui, t(lang, "order_by"));
             let (ascending, descending) = if lang == Lang::Pl {
                 ("Rosnąco", "Malejąco")
             } else {
@@ -1209,16 +1224,11 @@ impl Gallery {
             widgets::TOOLBAR_HEIGHT,
         );
         let previous = (self.group_by, self.card_size);
-        egui::Popup::menu(&button).show(|ui| {
+        widgets::opaque_menu(egui::Popup::menu(&button).width(220.0), |ui| {
             widgets::animate_menu(ui);
-            ui.set_min_width(186.0);
-            ui.set_max_width(212.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(
-                RichText::new(t(lang, "group_by"))
-                    .size(10.5)
-                    .color(Palette::get(ui).muted),
-            );
+            ui.set_min_width(204.0);
+            ui.set_max_width(214.0);
+            Self::menu_section(ui, t(lang, "group_by"));
             for mode in GroupBy::ALL {
                 let selected = self.group_by == mode;
                 if widgets::menu_row(ui, Some(mode.icon()), mode.label(lang), selected).clicked()
@@ -1228,12 +1238,8 @@ impl Gallery {
                     self.reset_scroll = true;
                 }
             }
-            ui.separator();
-            ui.label(
-                RichText::new(t(lang, "card_size"))
-                    .size(10.5)
-                    .color(Palette::get(ui).muted),
-            );
+            ui.add_space(4.0);
+            Self::menu_section(ui, t(lang, "card_size"));
             for size in CardSize::ALL {
                 let selected = self.card_size == size;
                 if widgets::menu_row(ui, None, size.label(lang), selected).clicked() && !selected {
