@@ -891,3 +891,41 @@ fn moving_a_clip_retargets_favorites_tags_and_caches() {
     // is stored.
     assert_eq!(gallery.groups[0].1[0].group, "New");
 }
+
+#[test]
+fn storage_limit_protects_favorites_loaded_from_clip_meta() {
+    use super::usage::{auto_delete_candidates, auto_delete_plan};
+    use crate::library::Library;
+    fn clip(path: &str, size: u64) -> Clip {
+        Clip {
+            path: PathBuf::from(path),
+            group: String::new(),
+            size,
+            mtime: 0,
+        }
+    }
+    // A library whose favorites came from clip_meta.json (not gallery.txt):
+    // both files are merged into the same set, so the storage limit can
+    // never trim a starred clip regardless of which format saved it.
+    let mut library = Library::default();
+    library.favorites.insert(PathBuf::from("C:/Clips/keep.mp4"));
+    let clips = [
+        clip("C:/Clips/keep.mp4", 30),
+        clip("C:/Clips/old.mp4", 30),
+        clip("C:/Clips/new.mp4", 30),
+    ];
+    let candidates = auto_delete_candidates(clips.iter(), &library.favorites, None);
+    let plan = auto_delete_plan(candidates, 90, 50);
+    assert_eq!(
+        plan,
+        vec![
+            PathBuf::from("C:/Clips/old.mp4"),
+            PathBuf::from("C:/Clips/new.mp4")
+        ]
+    );
+    // The clip open in the editor is protected too.
+    let protected = Path::new("C:/Clips/old.mp4");
+    let candidates = auto_delete_candidates(clips.iter(), &library.favorites, Some(protected));
+    let plan = auto_delete_plan(candidates, 90, 50);
+    assert_eq!(plan, vec![PathBuf::from("C:/Clips/new.mp4")]);
+}

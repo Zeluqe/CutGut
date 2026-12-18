@@ -160,6 +160,23 @@ pub(super) fn auto_delete_plan<'a>(
     plan
 }
 
+/// Oldest-first clips the auto-delete may trim: favorites and the file open
+/// in the editor are protected. `favorites` comes from `Library`, which
+/// merges the legacy `gallery.txt` with the shared `clip_meta.json`, so a
+/// star saved under either format is honored.
+pub(super) fn auto_delete_candidates<'a, I>(
+    oldest_first: I,
+    favorites: &'a std::collections::BTreeSet<PathBuf>,
+    protected_path: Option<&'a Path>,
+) -> impl Iterator<Item = &'a Clip> + 'a
+where
+    I: Iterator<Item = &'a Clip> + 'a,
+{
+    oldest_first.filter(move |clip| {
+        !favorites.contains(&clip.path) && protected_path.is_none_or(|path| path != clip.path)
+    })
+}
+
 fn usage_row(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).size(11.5));
@@ -332,6 +349,18 @@ impl Gallery {
         self.storage_limit_action = action;
         self.storage_limit_enabled = enabled;
         self.storage_clips_dir = clips_dir.to_owned();
+        // The limit code reads favorites from the same library as the grid.
+        // Keep the clips folder among the roots that resolve `clip_meta.json`
+        // keys, so a favorite saved relative to it is never missed (and thus
+        // never auto-deleted).
+        let mut roots: Vec<PathBuf> = self.dirs.iter().map(PathBuf::from).collect();
+        if self.show_output && !self.output_dir.as_os_str().is_empty() {
+            roots.push(self.output_dir.clone());
+        }
+        if !clips_dir.trim().is_empty() {
+            roots.push(PathBuf::from(clips_dir));
+        }
+        self.library.set_roots(roots);
         self.storage_snapshot.clear();
         self.storage_snapshot_used = 0;
         self.storage_snapshot_at = None;
@@ -514,17 +543,14 @@ impl Gallery {
                 if used > limit_bytes {
                     let plan = {
                         let oldest = storage_oldest_first(&self.storage_snapshot);
-                        let favorites = &self.library.favorites;
-                        auto_delete_plan(
-                            oldest.iter().filter(|clip| {
-                                // Pinned (favorited) clips are sacred, and
-                                // so is the file open in the editor.
-                                !favorites.contains(&clip.path)
-                                    && protected_path.is_none_or(|path| path != clip.path)
-                            }),
-                            used,
-                            limit_bytes,
-                        )
+                        // Pinned (favorited) clips are sacred, and so is the
+                        // file open in the editor.
+                        let candidates = auto_delete_candidates(
+                            oldest.iter(),
+                            &self.library.favorites,
+                            protected_path,
+                        );
+                        auto_delete_plan(candidates, used, limit_bytes)
                     };
                     if !plan.is_empty() {
                         let (deleted, _failed) = self.delete_storage_clips(&plan, lang);
@@ -547,6 +573,10 @@ impl Gallery {
                                     .replace("{size}", &format_bytes(freed)),
                             );
                         }
+                    } else if used > limit_bytes {
+                        // Edge case: only favorites/protected clips remain, so
+                        // nothing can be trimmed without breaking the rule.
+                        self.notice = Some(t(lang, "storage_limit_favorites_block").to_owned());
                     }
                 }
             }

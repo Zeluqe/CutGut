@@ -789,7 +789,8 @@ impl Gallery {
                 lang,
             );
 
-            if self.show_output {
+            if self.show_output && (!self.output_paths.is_empty() || self.filter == Filter::Output)
+            {
                 let output = |p: &egui::Painter, rect| {
                     icons::paint(p, Icon::Folder, rect, palette.muted, 1.4)
                 };
