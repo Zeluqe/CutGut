@@ -12,6 +12,10 @@ use super::recording::{app_list_editor, sounding_apps_picker};
 use super::*;
 use crate::app::ToastKind;
 
+/// The General page keeps its controls on one readable column instead of
+/// stretching every row across the whole dialog.
+const GENERAL_CONTENT_WIDTH: f32 = 430.0;
+
 impl CutGutApp {
     pub(super) fn general_settings(
         &mut self,
@@ -19,7 +23,9 @@ impl CutGutApp {
         ctx: &egui::Context,
         lang: Lang,
     ) -> bool {
-        let card = settings_card(Palette::get(ui));
+        // Flatter panes: one radius for the group, no nested frames, and a
+        // narrower content column so labels and controls stay related.
+        let card = settings_card(Palette::get(ui)).corner_radius(7);
         let flash = self.search_flash;
         let mut changed = glass_card_key(
             ui,
@@ -27,19 +33,19 @@ impl CutGutApp {
             "appearance",
             flash,
             |ui| {
-                ui.set_min_width(ui.available_width());
+                ui.set_max_width(GENERAL_CONTENT_WIDTH);
                 self.appearance_settings(ui, ctx, lang)
             },
         );
         ui.add_space(CARD_GAP);
         changed |= glass_card_key(ui, card, "playback", flash, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_max_width(GENERAL_CONTENT_WIDTH);
             section_heading(ui, t(lang, "settings_playback_export"));
             self.playback_settings(ui, lang)
         });
         ui.add_space(CARD_GAP);
         glass_card_key(ui, card, "storage", flash, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_max_width(GENERAL_CONTENT_WIDTH);
             storage_usage_ui(ui, &self.gallery, lang, &mut self.storage_pie, |ui| {
                 section_heading(ui, t(lang, "storage"));
             });
@@ -150,7 +156,7 @@ impl CutGutApp {
                         let mut picked = None;
                         match self.background.recent_previews(preset, ctx) {
                             Ok(previews) => {
-                                let size = Vec2::new(36.0, widgets::SETTINGS_CONTROL_HEIGHT);
+                                let size = Vec2::new(48.0, 27.0);
                                 for preview in previews {
                                     let response = ui
                                         .add(
@@ -2148,9 +2154,9 @@ fn format_size_mb(bytes: u64) -> String {
 fn accent_picker(ui: &mut egui::Ui, lang: Lang, current: &mut theme::Accent) -> bool {
     use theme::Accent;
 
-    const SLOT: f32 = 24.0;
+    const SLOT: f32 = 28.0;
     const GAP: f32 = 4.0;
-    const PIPETTE: f32 = 26.0;
+    const PIPETTE: f32 = 28.0;
     let palette = Palette::get(ui);
     let mut changed = false;
     let count = Accent::ALL.len() as f32;
@@ -2173,7 +2179,7 @@ fn accent_picker(ui: &mut egui::Ui, lang: Lang, current: &mut theme::Accent) -> 
                     )
                 });
                 let center = rect.center();
-                let disk = SLOT * 0.5 - 3.5;
+                let disk = SLOT * 0.5 - 3.0;
                 let painter = ui.painter();
                 // The check alone marks the choice; a focus ring joins it only
                 // for the keyboard, so the row never shows two markers at once.

@@ -52,6 +52,11 @@ pub fn game_name(folder: &str) -> &str {
         "rv there yet" | "rv there yet?" => "RV There Yet?",
         "shift at midnight" => "Shift At Midnight",
         "desktop" => "Desktop",
+        // Apps the recorder commonly captures: one spelling everywhere, so
+        // `chrome`, `Chrome` and `chrome.exe` never become three categories.
+        "chrome" | "google chrome" | "chrome.exe" => "Chrome",
+        "discord" | "discord.exe" => "Discord",
+        "spotify" | "spotify.exe" => "Spotify",
         _ => folder,
     }
 }
@@ -179,19 +184,25 @@ impl GameIcons {
 
     /// Replaces (or clears) the custom icon of one game without reloading the rest.
     pub fn set_custom(&mut self, ctx: &egui::Context, name: &str, path: Option<&Path>) {
-        match path.and_then(|path| custom_art(ctx, name, path)) {
-            Some(art) => {
-                self.custom_textures.insert(name.to_owned(), art);
-            }
-            None => {
-                self.custom_textures.remove(name);
-            }
+        // One icon per game, regardless of the spelling it was saved under.
+        self.custom_textures
+            .retain(|known, _| !known.eq_ignore_ascii_case(name));
+        if let Some(art) = path.and_then(|path| custom_art(ctx, name, path)) {
+            self.custom_textures.insert(name.to_owned(), art);
         }
     }
 
+    fn custom_art(&self, name: &str) -> Option<&GameArt> {
+        self.custom_textures.get(name).or_else(|| {
+            self.custom_textures
+                .iter()
+                .find(|(known, _)| known.eq_ignore_ascii_case(name))
+                .map(|(_, art)| art)
+        })
+    }
+
     fn art(&self, name: &str) -> Option<&GameArt> {
-        self.custom_textures
-            .get(name)
+        self.custom_art(name)
             .or_else(|| self.game_art(name))
             .or_else(|| self.app_textures.get(&crate::app_icons::slug(name)))
     }
@@ -427,6 +438,15 @@ mod tests {
             let art = &icons.textures[game_name(folder)];
             assert_eq!(art.texture.size(), [64, 64]);
         }
+    }
+
+    #[test]
+    fn known_apps_use_one_canonical_spelling() {
+        assert_eq!(game_name("chrome"), "Chrome");
+        assert_eq!(game_name("Chrome.exe"), "Chrome");
+        assert_eq!(game_name("google chrome"), "Chrome");
+        assert_eq!(game_name("discord"), "Discord");
+        assert_eq!(game_name("Spotify.exe"), "Spotify");
     }
 
     #[test]

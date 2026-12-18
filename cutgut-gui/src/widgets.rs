@@ -1,5 +1,5 @@
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, Response,
+    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Response,
     RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
@@ -68,8 +68,10 @@ fn action_color(icon: Icon, palette: Palette) -> Color32 {
 }
 
 /// Size of the theme preview drawn in the background-theme picker.
-const PREVIEW_WIDTH: f32 = 58.0;
-const PREVIEW_HEIGHT: f32 = 19.0;
+// A true 16:9 thumbnail: wallpapers are wide, and a taller sample reads as
+// one instead of as a colour chip.
+const PREVIEW_WIDTH: f32 = 48.0;
+const PREVIEW_HEIGHT: f32 = 27.0;
 
 /// Small two-state switch between the bar and pie chart of the storage section.
 pub fn chart_toggle(ui: &mut Ui, pie: &mut bool, lang: Lang) -> Response {
@@ -236,7 +238,8 @@ pub fn theme_row(
     let width = ui
         .available_width()
         .max(6.0 + PREVIEW_WIDTH + 12.0 + galley.size().x + 26.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 23.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, PREVIEW_HEIGHT + 6.0), Sense::click());
     response.widget_info(|| {
         WidgetInfo::selected(
             WidgetType::SelectableLabel,
@@ -322,81 +325,6 @@ pub fn animate_menu(ui: &mut Ui) {
     }
 }
 
-pub fn playback_speed(ui: &mut Ui, speed: &mut PlaybackRate, lang: Lang) -> bool {
-    const WIDTH: f32 = 84.0;
-    let palette = Palette::get(ui);
-    let previous = *speed;
-    let (rect, response) = ui.allocate_exact_size(vec2(WIDTH, 28.0), Sense::click());
-    let label = t(lang, "playback_speed");
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), label));
-    let hover = hover(ui, &response);
-    let panel = opaque(palette.panel);
-    // The speed pill sits on a dark control row, so it needs a surface that is
-    // actually lighter than the row instead of blending into it.
-    let fill = icons::lerp_color(
-        opaque(palette.raised),
-        opaque(palette.text),
-        0.06 + hover * 0.06,
-    );
-    let radius = 7;
-    ui.painter().rect_filled(rect, radius, fill);
-    ui.painter().text(
-        pos2(rect.left() + 9.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        speed.label(),
-        FontId::proportional(13.0),
-        palette.text,
-    );
-    let arrow = pos2(rect.right() - 13.0, rect.center().y);
-    ui.painter().add(Shape::convex_polygon(
-        vec![
-            arrow + vec2(-4.0, -2.0),
-            arrow + vec2(4.0, -2.0),
-            arrow + vec2(0.0, 3.0),
-        ],
-        palette.text,
-        Stroke::NONE,
-    ));
-    // Compact popup fitted to the widest rate label ("0.25x") plus the
-    // check mark and compact padding, instead of the pill's full width.
-    let row_width = PlaybackRate::OPTIONS
-        .iter()
-        .map(|rate| {
-            ui.painter()
-                .layout_no_wrap(
-                    rate.label().to_string(),
-                    FontId::proportional(13.0),
-                    palette.text,
-                )
-                .size()
-                .x
-        })
-        .fold(0.0_f32, f32::max)
-        + 26.0;
-    egui::Popup::menu(&response)
-        .width(row_width + 8.0)
-        .gap(3.0)
-        .frame(
-            egui::Frame::popup(ui.style())
-                .inner_margin(4)
-                .corner_radius(radius)
-                .fill(panel)
-                .stroke(Stroke::NONE),
-        )
-        .show(|ui| {
-            ui.set_width(row_width);
-            animate_menu(ui);
-            for rate in PlaybackRate::OPTIONS {
-                if choice_sized(ui, rate.label(), *speed == rate, row_width).clicked() {
-                    *speed = rate;
-                    ui.close();
-                }
-            }
-        });
-    finish(ui, response, rect, radius).on_hover_text(label);
-    *speed != previous
-}
-
 pub fn borderless_controls(ui: &mut Ui) {
     let visuals = &mut ui.style_mut().visuals.widgets;
     for visual in [
@@ -412,14 +340,6 @@ pub fn borderless_controls(ui: &mut Ui) {
 fn opaque(color: Color32) -> Color32 {
     let [r, g, b, _] = color.to_srgba_unmultiplied();
     Color32::from_rgb(r, g, b)
-}
-
-fn button_border(ui: &Ui, stroke: Stroke) -> Stroke {
-    if ui.visuals().widgets.inactive.bg_stroke == Stroke::NONE {
-        Stroke::NONE
-    } else {
-        stroke
-    }
 }
 
 pub fn playback_time(ui: &mut Ui, current: String, total: String, color: Color32) {
@@ -447,6 +367,333 @@ pub fn playback_time(ui: &mut Ui, current: String, total: String, color: Color32
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
     ui.painter()
         .text(rect.left_center(), Align2::LEFT_CENTER, text, font, color);
+}
+
+/// The translucent transport capsule shared by the gallery preview and the
+/// editor, so both read as the same piece of hardware.
+pub fn capsule_fill() -> Color32 {
+    Color32::from_rgba_unmultiplied(18, 20, 26, 175)
+}
+
+/// One capsule row with the shared margins and spacing.
+pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(capsule_fill())
+        .stroke(Stroke::NONE)
+        .corner_radius(18)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                add(ui)
+            })
+            .inner
+        })
+        .inner
+}
+
+pub fn capsule_separator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.center().x, rect.top()),
+            Pos2::new(rect.center().x, rect.bottom()),
+        ],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+    );
+}
+
+fn capsule_wash(ui: &Ui, response: &Response) -> Color32 {
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("capsule_hover"), response.hovered());
+    let pressed = response.is_pointer_button_down_on();
+    let alpha = (18.0 * hover + if pressed { 14.0 } else { 0.0 }).min(36.0);
+    Color32::from_white_alpha(alpha.round() as u8)
+}
+
+fn capsule_finish(ui: &Ui, response: Response, rect: Rect) -> Response {
+    if response.has_focus() {
+        let palette = Palette::get(ui);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(9),
+            Stroke::new(1.5_f32, palette.accent),
+            StrokeKind::Inside,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Transparent icon button for a capsule: only a soft wash on hover/press.
+pub fn capsule_icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    size: f32,
+    active: bool,
+) -> Response {
+    let palette = Palette::get(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("icon_hover"), response.hovered());
+    let rect = if response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
+    } else {
+        rect
+    };
+    let fill = if active {
+        palette.accent_tint
+    } else {
+        capsule_wash(ui, &response)
+    };
+    if active || fill.a() > 0 {
+        ui.painter().rect_filled(rect, 9, fill);
+    }
+    icons::paint_animated(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(rect.center(), Vec2::splat(size * 0.6)),
+        if active { palette.accent } else { palette.text },
+        1.6,
+        hover,
+    );
+    capsule_finish(ui, response, rect).on_hover_text(label)
+}
+
+/// Icon plus text, still transparent at rest: the editor's trim-playback
+/// control inside the same capsule.
+pub fn capsule_label_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
+    let palette = Palette::get(ui);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), palette.text);
+    let width = 10.0 + 15.0 + 5.0 + galley.size().x + 10.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let fill = if active {
+        palette.accent_tint
+    } else {
+        capsule_wash(ui, &response)
+    };
+    if active || fill.a() > 0 {
+        ui.painter().rect_filled(rect, 9, fill);
+    }
+    let ink = if active { palette.accent } else { palette.text };
+    icons::paint(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(pos2(rect.left() + 17.5, rect.center().y), Vec2::splat(14.0)),
+        ink,
+        1.5,
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 30.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        ink,
+    );
+    capsule_finish(ui, response, rect).on_hover_text(label)
+}
+
+/// IN/OUT marker in the capsule language: a coloured glyph and time, no tile.
+pub fn capsule_trim_point(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    time: &str,
+    hint: &str,
+) -> Response {
+    let palette = Palette::get(ui);
+    let color = if matches!(icon, Icon::MarkIn) {
+        palette.good
+    } else {
+        palette.danger
+    };
+    let time_font = FontId::monospace(11.0);
+    let label_font = FontId::proportional(9.5);
+    let time_width = ui
+        .painter()
+        .layout_no_wrap(time.to_owned(), time_font.clone(), palette.text)
+        .size()
+        .x;
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), label_font.clone(), color)
+        .size()
+        .x;
+    let width = 8.0 + 14.0 + 4.0 + label_width + 5.0 + time_width + 8.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Button,
+            response.enabled(),
+            format!("{hint} · {time}"),
+        )
+    });
+    let fill = capsule_wash(ui, &response);
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, 9, fill);
+    }
+    icons::paint(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), Vec2::splat(14.0)),
+        color,
+        1.5,
+    );
+    let x = rect.left() + 26.0;
+    ui.painter().text(
+        pos2(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        label_font,
+        color,
+    );
+    ui.painter().text(
+        pos2(x + label_width + 5.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        time,
+        time_font,
+        palette.text,
+    );
+    capsule_finish(ui, response, rect).on_hover_text(hint)
+}
+
+/// Playback-rate selector in capsule form, shared by both transports.
+pub fn capsule_speed(ui: &mut Ui, rate: &mut PlaybackRate, lang: Lang) -> bool {
+    let palette = Palette::get(ui);
+    let previous = *rate;
+    let text_font = FontId::proportional(13.0);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(rate.label().to_string(), text_font.clone(), palette.text)
+        .size()
+        .x;
+    let width = 8.0 + text_width + 8.0 + 8.0 + 8.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let label = t(lang, "playback_speed");
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), label));
+    let fill = capsule_wash(ui, &response);
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, 9, fill);
+    }
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        rate.label(),
+        text_font,
+        palette.text,
+    );
+    let arrow = Pos2::new(rect.left() + 8.0 + text_width + 8.0 + 4.0, rect.center().y);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            arrow + Vec2::new(-4.0, -2.0),
+            arrow + Vec2::new(4.0, -2.0),
+            arrow + Vec2::new(0.0, 3.0),
+        ],
+        palette.text,
+        Stroke::NONE,
+    ));
+    let [r, g, b, _] = palette.panel.to_srgba_unmultiplied();
+    let row_width = PlaybackRate::OPTIONS
+        .iter()
+        .map(|rate| {
+            ui.painter()
+                .layout_no_wrap(
+                    rate.label().to_string(),
+                    FontId::proportional(13.0),
+                    palette.text,
+                )
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max)
+        + 26.0;
+    egui::Popup::menu(&response)
+        .width(row_width + 8.0)
+        .gap(3.0)
+        .frame(
+            egui::Frame::popup(ui.style())
+                .inner_margin(4)
+                .corner_radius(7)
+                .fill(Color32::from_rgb(r, g, b))
+                .stroke(Stroke::NONE),
+        )
+        .show(|ui| {
+            ui.set_width(row_width);
+            animate_menu(ui);
+            for option in PlaybackRate::OPTIONS {
+                if choice_sized(ui, option.label(), *rate == option, row_width).clicked() {
+                    *rate = option;
+                    ui.close();
+                }
+            }
+        });
+    capsule_finish(ui, response, rect).on_hover_text(label);
+    *rate != previous
+}
+
+/// Mute button, slider and percentage in the capsule's own transparent
+/// language. Returns `true` when the volume changed.
+pub fn capsule_volume(ui: &mut Ui, volume: &mut Volume, lang: Lang, slider_width: f32) -> bool {
+    let palette = Palette::get(ui);
+    let before = volume.percent();
+    let mut percent = before;
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let muted = percent == 0.0;
+        let label = t(lang, if muted { "unmute" } else { "mute" });
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(24.0, 28.0), Sense::click());
+        if response.clicked() {
+            volume.toggle_mute();
+            percent = volume.percent();
+        }
+        response.widget_info(|| {
+            WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), muted, label)
+        });
+        let progress = ui
+            .ctx()
+            .animate_bool(response.id.with("mute"), percent == 0.0);
+        let fill = capsule_wash(ui, &response);
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, 8, fill);
+        }
+        let speaker = Rect::from_center_size(rect.center(), Vec2::splat(19.0));
+        icons::speaker(
+            ui.painter(),
+            speaker,
+            palette.text,
+            1.5,
+            progress,
+            icons::speaker_waves(percent),
+        );
+        capsule_finish(ui, response, rect).on_hover_text(label);
+
+        let volume_label = t(lang, "volume");
+        let slider = thin_slider(
+            ui,
+            &mut percent,
+            0.0,
+            100.0,
+            slider_width,
+            palette.control_accent,
+        );
+        slider
+            .widget_info(|| WidgetInfo::slider(slider.enabled(), f64::from(percent), volume_label));
+        slider.on_hover_text(volume_label);
+        ui.add_sized(
+            [32.0, 22.0],
+            egui::Label::new(
+                theme::mono(format!("{:>3.0}%", percent))
+                    .size(11.0)
+                    .color(palette.muted),
+            ),
+        );
+    });
+    volume.set_percent(percent);
+    volume.percent() != before
 }
 
 #[derive(Default)]
@@ -840,35 +1087,78 @@ pub fn modal_frame(palette: Palette) -> egui::Frame {
         .shadow(egui::Shadow::default())
 }
 
+/// Header data waiting for the sheet's final width. The body can widen the
+/// modal after the header is placed, so painting is deferred to the footer.
+#[derive(Clone)]
+struct PendingHeader {
+    shape: egui::layers::ShapeIdx,
+    rect: Rect,
+    icon: Icon,
+    title: String,
+    trailing: Option<String>,
+}
+
 /// Full-width header strip. Top corners follow the sheet, bottom corners are
 /// square so the strip meets the body without a seam or a hairline.
 pub fn modal_header(ui: &mut Ui, icon: Icon, title: &str, trailing: Option<&str>) {
-    let palette = Palette::get(ui);
-    let width = ui.available_width();
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(width, theme::modal::HEADER_HEIGHT), Sense::hover());
-    ui.painter().rect_filled(
-        rect,
-        CornerRadius {
-            nw: theme::modal::RADIUS,
-            ne: theme::modal::RADIUS,
-            sw: 0,
-            se: 0,
-        },
-        theme::modal::header(palette),
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme::modal::HEADER_HEIGHT),
+        Sense::hover(),
     );
+    let shape = ui.painter().add(egui::Shape::Noop);
+    let id = ui.id().with("modal_header");
+    ui.data_mut(|data| {
+        data.insert_temp(
+            id,
+            Some(PendingHeader {
+                shape,
+                rect,
+                icon,
+                title: title.to_owned(),
+                trailing: trailing.map(str::to_owned),
+            }),
+        );
+    });
+}
+
+fn flush_modal_header(ui: &mut Ui) {
+    let id = ui.id().with("modal_header");
+    let Some(Some(pending)) = ui.data_mut(|data| data.remove_temp::<Option<PendingHeader>>(id))
+    else {
+        return;
+    };
+    let palette = Palette::get(ui);
+    let width = ui
+        .min_rect()
+        .width()
+        .max(ui.available_width())
+        .max(pending.rect.width());
+    let rect = Rect::from_min_size(pending.rect.min, vec2(width, pending.rect.height()));
     let painter = ui.painter();
+    painter.set(
+        pending.shape,
+        egui::Shape::rect_filled(
+            rect,
+            CornerRadius {
+                nw: theme::modal::RADIUS,
+                ne: theme::modal::RADIUS,
+                sw: 0,
+                se: 0,
+            },
+            theme::modal::header(palette),
+        ),
+    );
     let icon_rect =
         Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(16.0));
-    icons::paint(painter, icon, icon_rect, palette.accent, 1.5);
+    icons::paint(painter, pending.icon, icon_rect, palette.accent, 1.5);
     painter.text(
         pos2(rect.left() + 38.0, rect.center().y),
         Align2::LEFT_CENTER,
-        title,
+        pending.title,
         FontId::proportional(13.5),
         palette.text,
     );
-    if let Some(trailing) = trailing {
+    if let Some(trailing) = pending.trailing {
         painter.text(
             pos2(rect.right() - theme::modal::PAD as f32, rect.center().y),
             Align2::RIGHT_CENTER,
@@ -1004,7 +1294,8 @@ pub fn modal_actions(ui: &mut Ui, actions: &[ModalAction<'_>]) -> Option<usize> 
     if actions.is_empty() {
         return None;
     }
-    let width = ui.available_width();
+    flush_modal_header(ui);
+    let width = ui.min_rect().width().max(ui.available_width());
     let (bar, _) = ui.allocate_exact_size(vec2(width, theme::modal::FOOTER_HEIGHT), Sense::hover());
     let each = bar.width() / actions.len() as f32;
     let mut clicked = None;
@@ -1874,6 +2165,92 @@ pub fn tag_pill(ui: &mut Ui, label: &str, selected: bool) -> Response {
     finish(ui, response, rect, theme::modal::RADIUS)
 }
 
+/// A tag pill with one optional remove zone on its right. The label area
+/// toggles the tag; the `×` zone removes it and turns red under the pointer,
+/// so the two actions never read as two separate buttons.
+pub fn tag_pill_editable(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    removable: bool,
+) -> (Response, bool) {
+    let palette = Palette::get(ui);
+    let color = if selected {
+        palette.accent
+    } else {
+        palette.text
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), color);
+    let remove_width = if removable { 22.0 } else { 0.0 };
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(18.0 + galley.size().x + remove_width, 24.0),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
+    let remove_rect = Rect::from_min_max(pos2(rect.right() - remove_width, rect.top()), rect.max);
+    let remove_response = removable.then(|| {
+        ui.interact(remove_rect, response.id.with("remove"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    });
+    let pill_hover = hover(ui, &response);
+    let selected_amount =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("selected"), selected, 0.15);
+    let bg = icons::lerp_color(
+        icons::lerp_color(palette.canvas, palette.raised, pill_hover),
+        palette.accent_tint,
+        selected_amount,
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, theme::modal::RADIUS, bg);
+    painter.galley(
+        pos2(rect.left() + 9.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    let mut removed = false;
+    if let Some(remove_response) = &remove_response {
+        removed = remove_response.clicked();
+        let remove_hover = hover(ui, remove_response);
+        let paint = if removed { 1.0 } else { remove_hover };
+        if paint > 0.0 {
+            painter.rect_filled(
+                remove_rect,
+                CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: theme::modal::RADIUS,
+                    se: theme::modal::RADIUS,
+                },
+                Color32::from_rgba_unmultiplied(
+                    palette.danger.r(),
+                    palette.danger.g(),
+                    palette.danger.b(),
+                    (58.0 * paint) as u8,
+                ),
+            );
+        }
+        let ink = icons::lerp_color(palette.muted, palette.danger, paint);
+        icons::paint(
+            painter,
+            Icon::Close,
+            Rect::from_center_size(remove_rect.center(), Vec2::splat(10.0)),
+            ink,
+            1.5,
+        );
+    }
+    (finish(ui, response, rect, theme::modal::RADIUS), removed)
+}
+
 pub fn filter_tab(
     ui: &mut Ui,
     label: &str,
@@ -1999,7 +2376,11 @@ fn filter_tab_impl(
         painter.rect_filled(
             rect,
             6,
-            icons::lerp_color(palette.canvas, palette.raised, 0.5),
+            icons::lerp_color(
+                icons::lerp_color(palette.canvas, Color32::BLACK, 0.18),
+                palette.raised,
+                0.5,
+            ),
         );
     } else {
         paint_filter_tab_body(
@@ -2059,8 +2440,16 @@ fn paint_filter_tab_body(
     color: Color32,
     paint_icon: Option<PaintFn<'_>>,
 ) {
+    // Chips sit a step below the canvas so the row reads as a control strip,
+    // and hover lifts them with a fuller fill instead of a barely-there wash.
+    let base = icons::lerp_color(
+        palette.canvas,
+        Color32::BLACK,
+        if palette.dark { 0.24 } else { 0.035 },
+    );
+    let lit = icons::lerp_color(palette.raised, palette.text, 0.08);
     let bg = icons::lerp_color(
-        icons::lerp_color(palette.canvas, palette.raised, hover),
+        icons::lerp_color(base, lit, hover),
         palette.accent_tint,
         selected_amount,
     );
@@ -2115,87 +2504,6 @@ pub fn icon_toggle(ui: &mut Ui, value: &mut bool, icon: Icon, label: &str, size:
         1.55,
     );
     finish(ui, response, rect, 6).on_hover_text(label)
-}
-
-pub fn trim_point(ui: &mut Ui, icon: Icon, label: &str, time: &str, hint: &str) -> Response {
-    let palette = Palette::get(ui);
-    let color = if matches!(icon, Icon::MarkIn) {
-        palette.good
-    } else {
-        palette.danger
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(128.0, 28.0), Sense::click());
-    let hover = hover(ui, &response);
-    let painter = ui.painter();
-    let base = if palette.glass {
-        opaque(palette.well).gamma_multiply(0.88)
-    } else {
-        palette.well
-    };
-    painter.rect_filled(rect, 6, icons::lerp_color(base, color, 0.13 + 0.10 * hover));
-    painter.rect_stroke(
-        rect,
-        7,
-        button_border(
-            ui,
-            Stroke::new(
-                1.0_f32,
-                icons::lerp_color(palette.line, color, 0.25 + 0.35 * hover),
-            ),
-        ),
-        StrokeKind::Inside,
-    );
-    let is_in = matches!(icon, Icon::MarkIn);
-    let icon_x = if is_in {
-        rect.right() - 14.0
-    } else {
-        rect.left() + 14.0
-    };
-    icons::paint(
-        painter,
-        icon,
-        Rect::from_center_size(pos2(icon_x, rect.center().y), Vec2::splat(16.0)),
-        color,
-        1.55,
-    );
-    let label_x = if is_in { icon_x - 12.0 } else { icon_x + 12.0 };
-    painter.text(
-        pos2(label_x, rect.center().y),
-        if is_in {
-            Align2::RIGHT_CENTER
-        } else {
-            Align2::LEFT_CENTER
-        },
-        label,
-        FontId::proportional(10.0),
-        color,
-    );
-    painter.text(
-        pos2(
-            if is_in {
-                rect.left() + 5.0
-            } else {
-                rect.right() - 5.0
-            },
-            rect.center().y,
-        ),
-        if is_in {
-            Align2::LEFT_CENTER
-        } else {
-            Align2::RIGHT_CENTER
-        },
-        time,
-        FontId::monospace(11.5),
-        palette.text,
-    );
-    response.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::Button,
-            response.enabled(),
-            format!("{hint} · {time}"),
-        )
-    });
-    finish(ui, response, rect, 6).on_hover_text(hint)
 }
 
 pub fn choice(ui: &mut Ui, label: &str, selected: bool) -> Response {
@@ -2448,10 +2756,11 @@ pub fn theme_switch(ui: &mut Ui, dark: bool, lang: Lang) -> Option<egui::Pos2> {
             .inner_margin(2)
             .stroke(Stroke::new(1.0_f32, palette.line))
     };
-    let (width, height, option_height) = if in_settings {
-        (108.0, SETTINGS_CONTROL_HEIGHT, 22.0)
+    let (width, height, option_width, option_height) = if in_settings {
+        // Compact enough to sit beside a label without pushing the row wide.
+        (86.0, 26.0, 40.0, 22.0)
     } else {
-        (110.0, TOOLBAR_HEIGHT, 25.0)
+        (110.0, TOOLBAR_HEIGHT, 50.0, 25.0)
     };
     ui.allocate_ui_with_layout(
         vec2(width, height),
@@ -2465,8 +2774,8 @@ pub fn theme_switch(ui: &mut Ui, dark: bool, lang: Lang) -> Option<egui::Pos2> {
                     {
                         let selected = is_dark == dark;
                         let label = t(lang, key);
-                        let (rect, response) =
-                            ui.allocate_exact_size(vec2(50.0, option_height), Sense::click());
+                        let (rect, response) = ui
+                            .allocate_exact_size(vec2(option_width, option_height), Sense::click());
                         response.widget_info(|| {
                             WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, label)
                         });
@@ -2902,71 +3211,6 @@ impl Volume {
         } else {
             0.0
         };
-    }
-
-    pub fn show(&mut self, ui: &mut Ui, lang: Lang, width: f32) -> Option<f32> {
-        let palette = Palette::get(ui);
-        let before = self.percent;
-        egui::Frame::new()
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(4, 0))
-            .fill(opaque(palette.panel).gamma_multiply(0.86))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    let muted = self.percent == 0.0;
-                    let label = t(lang, if muted { "unmute" } else { "mute" });
-                    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 28.0), Sense::click());
-                    if response.clicked() {
-                        self.toggle_mute();
-                    }
-                    response.widget_info(|| {
-                        WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), muted, label)
-                    });
-                    let progress = ui
-                        .ctx()
-                        .animate_bool(response.id.with("mute"), self.percent == 0.0);
-                    let hovered = hover(ui, &response);
-                    ui.painter()
-                        .rect_filled(rect, 6, palette.raised.gamma_multiply(hovered));
-                    let speaker = Rect::from_center_size(rect.center(), Vec2::splat(19.0));
-                    icons::speaker(
-                        ui.painter(),
-                        speaker,
-                        palette.text,
-                        1.5,
-                        progress,
-                        icons::speaker_waves(self.percent),
-                    );
-                    finish(ui, response, rect, 6).on_hover_text(label);
-
-                    let label = t(lang, "volume");
-                    let slider = thin_slider(
-                        ui,
-                        &mut self.percent,
-                        0.0,
-                        100.0,
-                        width,
-                        palette.control_accent,
-                    );
-                    slider.widget_info(|| {
-                        WidgetInfo::slider(slider.enabled(), f64::from(self.percent), label)
-                    });
-                    slider.on_hover_text(label);
-                    ui.add_sized(
-                        [32.0, 22.0],
-                        egui::Label::new(
-                            theme::mono(format!("{:>3.0}%", self.percent))
-                                .size(11.0)
-                                .color(palette.muted),
-                        ),
-                    );
-                })
-            });
-        if self.percent > 0.0 {
-            self.last_audible = self.percent;
-        }
-        (before != self.percent).then_some(self.percent)
     }
 }
 

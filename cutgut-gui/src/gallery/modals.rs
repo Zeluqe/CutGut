@@ -47,7 +47,12 @@ impl Gallery {
         known.extend(self.library.game_icons.keys().cloned());
         known.sort_by_key(|name| name.to_lowercase());
         known.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-        let existing_icon = self.library.game_icons.get(assign.name.trim()).cloned();
+        let existing_icon = self
+            .library
+            .game_icons
+            .iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(assign.name.trim()))
+            .map(|(_, path)| path.clone());
         let game_icons = &self.game_icons;
         let mut confirm = false;
         let mut cancel = false;
@@ -251,11 +256,25 @@ impl Gallery {
         if name.is_empty() {
             return;
         }
+        // Use the spelling the gallery already shows for this game. Keeps an
+        // old `chrome` category intact instead of forking a second `Chrome`.
+        let canonical = game_icons::game_name(&name);
+        let target = self
+            .groups
+            .iter()
+            .map(|(known, _)| known)
+            .chain(self.library.game_icons.keys())
+            .find(|known| known.eq_ignore_ascii_case(canonical))
+            .cloned()
+            .unwrap_or_else(|| canonical.to_owned());
         let mut library = self.library.clone();
         if let Some(source) = assign.icon.as_ref() {
-            match store_custom_icon(&name, source) {
+            match store_custom_icon(&target, source) {
                 Ok(path) => {
-                    library.game_icons.insert(name.clone(), path);
+                    library
+                        .game_icons
+                        .retain(|known, _| !known.eq_ignore_ascii_case(&target));
+                    library.game_icons.insert(target.clone(), path);
                 }
                 Err(error) => {
                     self.notice = Some(format!("{}: {error}", t(lang, "icon_failed")));
@@ -263,43 +282,47 @@ impl Gallery {
                 }
             }
         } else if assign.clear_icon {
-            library.game_icons.remove(&name);
+            library
+                .game_icons
+                .retain(|known, _| !known.eq_ignore_ascii_case(&target));
         }
         for path in &assign.paths {
-            library.game_overrides.insert(path.clone(), name.clone());
+            library.game_overrides.insert(path.clone(), target.clone());
         }
-        let icon = library.game_icons.get(&name).cloned();
+        let icon = library
+            .game_icons
+            .iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(&target))
+            .map(|(_, path)| path.clone());
         if !self.store_library(library, lang) {
             return;
         }
 
         let paths: HashSet<PathBuf> = assign.paths.iter().cloned().collect();
-        for (_, clips) in &mut self.groups {
-            for clip in clips {
-                if paths.contains(&clip.path) {
-                    clip.group = name.clone();
-                }
-            }
-        }
-        self.groups = group_games(self.groups.clone());
+        self.groups = apply_game_overrides(self.groups.clone(), &self.library.game_overrides);
         apply_category_order(&mut self.groups, &self.library.category_order);
         for clip in &mut self.imported {
             if paths.contains(&clip.path) {
-                clip.group = name.clone();
+                clip.group = target.clone();
             }
         }
         if let Some(selected) = &mut self.selected {
             if paths.contains(&selected.path) {
-                selected.group = name.clone();
+                selected.group = target.clone();
+            }
+        }
+        if let Filter::Group(active) = &self.filter {
+            if active.eq_ignore_ascii_case(&target) {
+                self.filter = Filter::Group(target.clone());
             }
         }
         self.sort_dirty = true;
         self.game_icons
-            .set_custom(&self.ctx, &name, icon.as_deref());
+            .set_custom(&self.ctx, &target, icon.as_deref());
         if icon.is_none() {
-            self.game_icons.request_steam([name.as_str()]);
+            self.game_icons.request_steam([target.as_str()]);
         }
-        self.notice = Some(format!("{} → {name}", t(lang, "assigned")));
+        self.notice = Some(format!("{} → {target}", t(lang, "assigned")));
     }
 
     pub(super) fn rename_delete_modals(&mut self, ctx: &egui::Context, lang: Lang) {
