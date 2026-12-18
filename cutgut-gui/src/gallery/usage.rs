@@ -70,7 +70,7 @@ pub(super) fn storage_limit_bytes(limit_gb: u32) -> u64 {
 /// The sidecar manifest next to a clip. The recorder writes it with
 /// `with_extension("cutgut.json")` (`clip.mp4` -> `clip.cutgut.json`),
 /// so mirror that exactly instead of appending to the full file name.
-pub(super) fn clip_sidecar_path(path: &Path) -> PathBuf {
+pub fn clip_sidecar_path(path: &Path) -> PathBuf {
     path.with_extension("cutgut.json")
 }
 

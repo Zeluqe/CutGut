@@ -9,7 +9,7 @@
 #define MyAppExeName "CutGut.exe"
 ; build.ps1 passes the version from cutgut-gui/Cargo.toml as /DAppVersion.
 #ifndef AppVersion
-#define AppVersion "0.4.0"
+#define AppVersion "0.4.1"
 #endif
 #define MyAppVersion AppVersion
 #define MyAppPublisher "Zeluqe"

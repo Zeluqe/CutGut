@@ -757,3 +757,137 @@ fn grid_navigation_steps_across_sections_and_seeds_from_nothing() {
     assert_eq!(nav_target(None, &[], 4, NavKey::Right), None);
     assert_eq!(nav_target(Some(0), &[(0, 1)], 4, NavKey::Down), Some(0));
 }
+
+#[test]
+fn filters_match_name_game_favorite_and_tags_case_insensitively() {
+    use super::clip_matches_filters;
+    let mut library = Library::default();
+    let clip = Clip {
+        path: PathBuf::from("C:/Clips/Overwatch 2/clutch_play.mp4"),
+        group: "Overwatch 2".into(),
+        size: 0,
+        mtime: 0,
+    };
+    library.favorites.insert(clip.path.clone());
+    library.add_tag(&clip.path, "Clutch");
+    library.add_tag(&clip.path, "Funny");
+
+    // Name match is case-insensitive.
+    let mut tags = BTreeSet::new();
+    assert!(clip_matches_filters(
+        &clip,
+        &library,
+        "CLUTCH_PLAY",
+        &tags,
+        false
+    ));
+    assert!(!clip_matches_filters(
+        &clip, &library, "missing", &tags, false
+    ));
+
+    // Favorites toggle.
+    assert!(clip_matches_filters(&clip, &library, "", &tags, true));
+    library.favorites.clear();
+    assert!(!clip_matches_filters(&clip, &library, "", &tags, true));
+
+    // Tag filter is AND and case-insensitive.
+    library.favorites.insert(clip.path.clone());
+    tags.insert("clutch".to_owned());
+    tags.insert("FUNNY".to_owned());
+    assert!(clip_matches_filters(&clip, &library, "", &tags, false));
+    tags.insert("bug".to_owned());
+    assert!(!clip_matches_filters(&clip, &library, "", &tags, false));
+}
+
+#[test]
+fn moving_a_clip_carries_its_sidecar_and_renames_on_collision() {
+    use super::{clip_sidecar_path, move_clip_with_sidecar};
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("Game");
+    let target = root.path().join("Other");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    let video = source.join("clip.mp4");
+    std::fs::write(&video, b"video").unwrap();
+    std::fs::write(clip_sidecar_path(&video), b"sidecar").unwrap();
+
+    let moved = move_clip_with_sidecar(&video, &target).unwrap();
+    assert_eq!(moved, target.join("clip.mp4"));
+    assert!(!video.exists());
+    assert_eq!(std::fs::read(&moved).unwrap(), b"video");
+    assert_eq!(
+        std::fs::read(clip_sidecar_path(&moved)).unwrap(),
+        b"sidecar"
+    );
+
+    // A second clip with the same name gets " (2)" for both the video and
+    // its sidecar, never overwriting the first one.
+    let again = source.join("clip.mp4");
+    std::fs::write(&again, b"second").unwrap();
+    std::fs::write(clip_sidecar_path(&again), b"second sidecar").unwrap();
+    let moved_again = move_clip_with_sidecar(&again, &target).unwrap();
+    assert_eq!(moved_again, target.join("clip (2).mp4"));
+    assert_eq!(std::fs::read(&moved_again).unwrap(), b"second");
+    assert_eq!(
+        std::fs::read(clip_sidecar_path(&moved_again)).unwrap(),
+        b"second sidecar"
+    );
+    assert_eq!(
+        std::fs::read(clip_sidecar_path(&target.join("clip.mp4"))).unwrap(),
+        b"sidecar"
+    );
+}
+
+#[test]
+fn moving_a_clip_retargets_favorites_tags_and_caches() {
+    let root = tempfile::tempdir().unwrap();
+    let source_dir = root.path().join("Old");
+    let target_dir = root.path().join("New");
+    std::fs::create_dir_all(&source_dir).unwrap();
+    std::fs::create_dir_all(&target_dir).unwrap();
+    let source = source_dir.join("clip.mp4");
+    std::fs::write(&source, b"video").unwrap();
+    let clip = Clip::from_video_path(&source, "Old").unwrap();
+    let mut gallery = Gallery::new(
+        vec![root.path().to_string_lossy().into_owned()],
+        egui::Context::default(),
+    );
+    gallery.groups = vec![("Old".into(), vec![clip.clone()])];
+    gallery.library.favorites.insert(source.clone());
+    gallery.library.add_tag(&source, "clutch");
+    gallery.marked = vec![source.clone()];
+    gallery
+        .durations
+        .insert(source.to_string_lossy().into_owned(), 12.5);
+    gallery.thumb_versions.insert(
+        source.to_string_lossy().into_owned(),
+        (clip.mtime, clip.size),
+    );
+    // apply_moved_path drops the stale version for a moved file so the
+    // thumbnail is re-probed against its (possibly new) mtime; this test
+    // only checks the cache retargeting that survives a pure rename.
+
+    let target = move_clip_with_sidecar(&source, &target_dir).unwrap();
+    gallery.library.replace_path(&source, Some(&target));
+    gallery.apply_moved_path(&source, &target);
+
+    assert!(gallery.library.favorites.contains(&target));
+    assert!(gallery.library.has_tag(&target, "clutch"));
+    assert_eq!(gallery.marked, vec![target.clone()]);
+    assert_eq!(
+        gallery
+            .durations
+            .get(target.to_string_lossy().as_ref())
+            .copied(),
+        Some(12.5)
+    );
+    // The old thumbnail key is gone: a cross-volume copy gets a fresh
+    // mtime, so the next frame re-probes and re-caches it under the new key.
+    assert!(!gallery
+        .thumb_versions
+        .contains_key(source.to_string_lossy().as_ref()));
+    assert_eq!(gallery.groups[0].1[0].path, target);
+    // The game follows the destination folder when no explicit override
+    // is stored.
+    assert_eq!(gallery.groups[0].1[0].group, "New");
+}

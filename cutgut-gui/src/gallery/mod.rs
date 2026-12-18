@@ -2,7 +2,7 @@
 //! frosted-style preview modal with inline playback and file actions.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +34,7 @@ use crate::widgets::{self, BtnKind, Volume};
 mod cache;
 mod grid;
 mod modals;
+mod organize;
 mod preview;
 mod scan;
 mod usage;
@@ -47,7 +48,7 @@ use scan::{
     scan_gallery,
 };
 #[allow(unused_imports)] // category_color is exercised via this path by tests
-pub use usage::{category_color, CategoryUsage};
+pub use usage::{category_color, clip_sidecar_path, CategoryUsage};
 use usage::{clip_effective_size, format_bytes, storage_limit_bytes, usage_menu};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -58,6 +59,40 @@ enum Filter {
     Imported,
     Output,
     Group(String),
+}
+
+/// Whether a clip passes the text/tag/favorite part of the gallery filters.
+///
+/// Every comparison is case-insensitive: the search box matches the file
+/// name, the tag filter needs *all* selected tags (AND), and favorites are
+/// keyed by the clip's current path. The game/folder chip is applied by the
+/// caller, which owns the `Filter` state.
+pub(super) fn clip_matches_filters(
+    clip: &Clip,
+    library: &Library,
+    search: &str,
+    tag_filter: &BTreeSet<String>,
+    favorites_only: bool,
+) -> bool {
+    if favorites_only && !library.favorites.contains(&clip.path) {
+        return false;
+    }
+    let query = search.trim().to_lowercase();
+    if !query.is_empty() && !clip.name().to_lowercase().contains(&query) {
+        return false;
+    }
+    if !tag_filter.is_empty() {
+        let Some(tags) = library.tags.get(&clip.path) else {
+            return false;
+        };
+        let carries_all = tag_filter
+            .iter()
+            .all(|wanted| tags.iter().any(|known| known.eq_ignore_ascii_case(wanted)));
+        if !carries_all {
+            return false;
+        }
+    }
+    true
 }
 
 /// How the gallery splits its clips into headed sections.
@@ -316,6 +351,14 @@ pub struct Gallery {
     groups: Groups,
     game_icons: GameIcons,
     filter: Filter,
+    /// Custom tags the grid is narrowed to; a clip must carry every one of
+    /// them (AND), compared case-insensitively.
+    tag_filter: BTreeSet<String>,
+    /// Clip whose tags are being edited, plus the tag buffer of the dialog.
+    tag_edit: Option<(Vec<PathBuf>, String)>,
+    /// Destination picker for "Move to…": the clips to move and the folder
+    /// typed into the "new folder" field.
+    move_to: Option<(Vec<PathBuf>, String)>,
     /// Filter to return to when the active game chip is clicked again.
     filter_before_group: Filter,
     sort_by: SortBy,
@@ -559,6 +602,65 @@ fn is_app_stream(stream: &AudioStreamInfo) -> bool {
     !is_system_mix_stream(stream) && !is_microphone_stream(stream)
 }
 
+/// Moves a clip (plus its `.cutgut.json` sidecar) into `dest_dir`, handling
+/// name collisions (`name (2).mp4`) and falling back to copy + delete when
+/// the source and destination live on different volumes. Returns the new
+/// path on success.
+fn move_clip_with_sidecar(src: &Path, dest_dir: &Path) -> Option<PathBuf> {
+    let file_name = src.file_name()?.to_string_lossy().into_owned();
+    let mut target = dest_dir.join(&file_name);
+    if target != src && target.exists() {
+        let stem = src
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| file_name.clone());
+        let extension = src
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        let mut counter = 2;
+        while target.exists() {
+            target = dest_dir.join(format!("{stem} ({counter}){extension}"));
+            counter += 1;
+        }
+    }
+    if src == target {
+        return Some(target);
+    }
+    let src_sidecar = clip_sidecar_path(src);
+    let dst_sidecar = clip_sidecar_path(&target);
+    // Fast path: same volume rename. Windows briefly refuses while another
+    // process still holds the file open, so retry for a bounded time before
+    // falling back to copy + delete.
+    let mut renamed = false;
+    for _ in 0..10 {
+        if std::fs::rename(src, &target).is_ok() {
+            renamed = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    if renamed {
+        if src_sidecar.is_file() {
+            let _ = std::fs::rename(&src_sidecar, &dst_sidecar);
+        }
+        return Some(target);
+    }
+    // Cross-volume fallback: copy then delete.
+    if std::fs::copy(src, &target).is_err() {
+        return None;
+    }
+    if std::fs::remove_file(src).is_err() {
+        let _ = std::fs::remove_file(&target);
+        return None;
+    }
+    if src_sidecar.is_file() {
+        let _ = std::fs::copy(&src_sidecar, &dst_sidecar);
+        let _ = std::fs::remove_file(&src_sidecar);
+    }
+    Some(target)
+}
+
 /// Default ticked tracks for a freshly opened clip: everything on,
 /// except the system safety mix when the clip also has per-app
 /// tracks — those already carry the same sound, so mixing the safety
@@ -711,7 +813,8 @@ impl Gallery {
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        let library = Library::load();
+        let library = Library::load_with_roots(dirs.iter().map(PathBuf::from).collect::<Vec<_>>());
+        let _ = library.migrate_clip_meta();
         let mut game_icons = GameIcons::new(&ctx);
         game_icons.load_custom(&ctx, &library.game_icons);
         Self {
@@ -722,6 +825,9 @@ impl Gallery {
             groups: Vec::new(),
             game_icons,
             filter: Filter::All,
+            tag_filter: BTreeSet::new(),
+            tag_edit: None,
+            move_to: None,
             filter_before_group: Filter::All,
             sort_by: SortBy::Date,
             group_by: GroupBy::default(),
@@ -857,6 +963,7 @@ impl Gallery {
     pub fn set_dirs(&mut self, dirs: Vec<String>) {
         let changed = self.dirs != dirs;
         self.dirs = dirs;
+        self.sync_meta_roots();
         if changed || (!self.scanned && self.scan.is_none()) {
             self.reset_scroll = true;
             self.reload();
@@ -868,6 +975,7 @@ impl Gallery {
         if self.output_dir != dir || self.show_output != show_output {
             self.output_dir = dir;
             self.show_output = show_output;
+            self.sync_meta_roots();
             if !show_output && self.filter == Filter::Output {
                 self.filter = Filter::All;
             }
@@ -1100,6 +1208,8 @@ impl Gallery {
             || self.rename.is_some()
             || self.delete.is_some()
             || self.assign.is_some()
+            || self.tag_edit.is_some()
+            || self.move_to.is_some()
             // The storage alert is a modal too: grid scrolling/keyboard
             // navigation stays out of the way while it is up.
             || self.storage_alert_pending
@@ -2298,6 +2408,198 @@ impl Gallery {
             self.start_scan();
         }
     }
+
+    /// Keeps `clip_meta.json` keys resolvable against every folder a clip
+    /// can live in: the gallery folders, the output folder and the clips
+    /// folder. Called whenever one of them changes.
+    fn sync_meta_roots(&mut self) {
+        let mut roots: Vec<PathBuf> = self.dirs.iter().map(PathBuf::from).collect();
+        if self.show_output && !self.output_dir.as_os_str().is_empty() {
+            roots.push(self.output_dir.clone());
+        }
+        if !self.storage_clips_dir.trim().is_empty() {
+            roots.push(PathBuf::from(&self.storage_clips_dir));
+        }
+        self.library.set_roots(roots);
+    }
+
+    /// Moves clips into `dest` ("Move to…" / bulk move), releasing the
+    /// preview decoder first, moving each sidecar alongside its video and
+    /// retargeting every path-keyed store. Returns the number moved.
+    fn move_clips(&mut self, paths: Vec<PathBuf>, dest: PathBuf, lang: Lang) -> usize {
+        if paths.is_empty() {
+            return 0;
+        }
+        if std::fs::create_dir_all(&dest).is_err() {
+            self.notice = Some(t(lang, "move_failed").to_owned());
+            return 0;
+        }
+        let open_is_moving = self
+            .selected
+            .as_ref()
+            .is_some_and(|clip| paths.iter().any(|path| path == &clip.path));
+        let was_playing = self.playing;
+        let resume_at = self.current_position();
+        if open_is_moving {
+            self.stop_playback();
+        }
+        let mut library = self.library.clone();
+        let mut moved = 0_usize;
+        let mut failed = false;
+        for path in &paths {
+            let Some(target) = move_clip_with_sidecar(path, &dest) else {
+                failed = true;
+                continue;
+            };
+            library.replace_path(path, Some(&target));
+            self.apply_moved_path(path, &target);
+            moved += 1;
+        }
+        if !self.store_library(library, lang) {
+            // The in-memory library was already replaced by the fallback in
+            // `store_library`, which keeps the moved clips reachable.
+        }
+        self.groups = group_games(self.groups.clone());
+        apply_category_order(&mut self.groups, &self.library.category_order);
+        self.sort_dirty = true;
+        self.marked.clear();
+        self.mark_anchor = None;
+        if moved > 0 {
+            self.notice = Some(
+                t(lang, "moved_clips")
+                    .replace("{count}", &moved.to_string())
+                    .replace("{folder}", &dest.to_string_lossy()),
+            );
+            self.start_scan();
+        }
+        if failed {
+            self.notice = Some(t(lang, "move_failed").to_owned());
+        }
+        if open_is_moving {
+            let new_path = self
+                .selected
+                .as_ref()
+                .map(|clip| clip.path.clone())
+                .or_else(|| paths.first().cloned());
+            if let Some(path) = new_path {
+                if path.is_file() {
+                    let group = self
+                        .all_clips()
+                        .find(|clip| clip.path == path)
+                        .map(|clip| clip.group.clone())
+                        .unwrap_or_default();
+                    self.open_clip(&Clip {
+                        path,
+                        group,
+                        size: 0,
+                        mtime: 0,
+                    });
+                    if was_playing {
+                        self.play_on_probe = true;
+                    }
+                }
+            }
+            let _ = resume_at;
+        }
+        moved
+    }
+
+    /// Retargets the in-memory gallery after a file was moved to a new
+    /// folder: every path-keyed store follows, the clip's game follows the
+    /// destination folder (unless an explicit override already won), and
+    /// the thumbnail/duration versions are re-read from the moved file so a
+    /// cross-volume copy's fresh `mtime` does not keep a stale cache hit.
+    fn apply_moved_path(&mut self, old: &Path, new: &Path) {
+        let (mtime, size) = std::fs::metadata(new)
+            .map(|meta| {
+                (
+                    meta.modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|dur| dur.as_secs())
+                        .unwrap_or(0),
+                    meta.len(),
+                )
+            })
+            .unwrap_or((0, 0));
+        let folder_game = new
+            .parent()
+            .and_then(Path::file_name)
+            .map(|name| game_icons::game_name(&name.to_string_lossy()).to_owned());
+        let override_game = self
+            .library
+            .game_overrides
+            .get(new)
+            .or_else(|| self.library.game_overrides.get(old))
+            .cloned();
+        let retarget = |clip: &mut Clip| {
+            if clip.path != old {
+                return;
+            }
+            clip.path = new.to_path_buf();
+            clip.mtime = mtime;
+            clip.size = size;
+            if clip.group != OUTPUT_GROUP {
+                if let Some(game) = override_game.clone().or_else(|| folder_game.clone()) {
+                    clip.group = game;
+                }
+            }
+        };
+        for (_, clips) in &mut self.groups {
+            clips.iter_mut().for_each(retarget);
+        }
+        self.imported.iter_mut().for_each(retarget);
+        if let Some(clip) = self.selected.as_mut() {
+            retarget(clip);
+        }
+        if let Some(highlight) = self.highlight.as_mut() {
+            if highlight == old {
+                *highlight = new.to_path_buf();
+            }
+        }
+        if let Some(focused) = self.focused_clip.as_mut() {
+            if focused == old {
+                *focused = new.to_path_buf();
+            }
+        }
+        if let Some(anchor) = self.mark_anchor.as_mut() {
+            if anchor == old {
+                *anchor = new.to_path_buf();
+            }
+        }
+        for marked in &mut self.marked {
+            if marked == old {
+                *marked = new.to_path_buf();
+            }
+        }
+        let old_key = old.to_string_lossy().to_string();
+        let new_key = new.to_string_lossy().to_string();
+        let version = (mtime, size);
+        if self.output_paths.remove(old) {
+            self.output_paths.insert(new.to_path_buf());
+        }
+        self.thumb_versions.remove(&old_key);
+        self.duration_versions.remove(&old_key);
+        if let Some(texture) = self.textures.remove(&old_key) {
+            self.textures.insert(new_key.clone(), texture);
+            if let Some(bytes) = self.texture_sizes.remove(&old_key) {
+                self.texture_sizes.insert(new_key.clone(), bytes);
+            }
+            if let Some(entry) = self.texture_order.iter_mut().find(|key| **key == old_key) {
+                *entry = new_key.clone();
+            } else {
+                self.texture_order.push_back(new_key.clone());
+            }
+        }
+        if let Some(duration) = self.durations.remove(&old_key) {
+            self.durations.insert(new_key.clone(), duration);
+        }
+        if let Some((_, _, duration)) = self.duration_cache.remove(old) {
+            self.duration_cache
+                .insert(new.to_path_buf(), (version.0, version.1, duration));
+            self.mark_duration_cache_dirty();
+        }
+    }
 }
 
 type Bucket<'a, 'b> = (std::borrow::Cow<'a, str>, bool, Option<Icon>, Vec<&'b Clip>);
@@ -2325,6 +2627,8 @@ enum ClipCommand {
     Preview,
     Edit,
     AssignGame,
+    EditTags,
+    MoveTo,
     ShowInFolder,
     CopyPath,
     CopyFile,
@@ -2500,6 +2804,13 @@ fn clip_menu_body(
             None,
         ),
         (
+            ClipCommand::EditTags,
+            Icon::Star,
+            t(lang, "edit_tags"),
+            None,
+        ),
+        (ClipCommand::MoveTo, Icon::Folder, t(lang, "move_to"), None),
+        (
             ClipCommand::ShowInFolder,
             Icon::Folder,
             t(lang, "open_folder"),
@@ -2580,6 +2891,8 @@ impl Gallery {
                 self.edit_request = Some(clip.path.to_string_lossy().into_owned());
             }
             ClipCommand::AssignGame => self.open_assign(clip),
+            ClipCommand::EditTags => self.open_tag_edit(clip),
+            ClipCommand::MoveTo => self.open_move_to(clip),
             ClipCommand::ShowInFolder => {
                 open_folder(&clip.path.to_string_lossy());
             }

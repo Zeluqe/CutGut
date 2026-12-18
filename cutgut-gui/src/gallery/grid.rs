@@ -420,6 +420,7 @@ impl Gallery {
                     .cloned(),
             );
         }
+        let no_matches = sections.is_empty() && total > 0;
         let scroll_output = if sections.is_empty() {
             scroll.show(ui, |ui| {
                 ui.add_space(5.0);
@@ -448,6 +449,29 @@ impl Gallery {
                         .clicked()
                         {
                             self.import_dialog(lang);
+                        }
+                    }
+                    if no_matches {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(t(lang, "no_results"))
+                                .size(13.0)
+                                .color(palette.muted),
+                        );
+                        ui.add_space(4.0);
+                        let clear = widgets::icon_button(
+                            ui,
+                            Icon::Refresh,
+                            t(lang, "clear_filters"),
+                            BtnKind::Secondary,
+                            180.0,
+                        )
+                        .clicked();
+                        if clear {
+                            self.search.clear();
+                            self.tag_filter.clear();
+                            self.filter = Filter::All;
+                            self.reset_scroll = true;
                         }
                     }
                 });
@@ -693,6 +717,8 @@ impl Gallery {
         }
         self.rename_delete_modals(ctx, lang);
         self.assign_modal(ctx, lang);
+        self.tag_edit_modal(ctx, lang);
+        self.move_to_modal(ctx, lang);
     }
 
     fn update_filter_visibility(&mut self, ctx: &egui::Context, offset: f32, wheel: f32) {
@@ -716,6 +742,7 @@ impl Gallery {
     fn filter_bar(&mut self, ui: &mut egui::Ui, lang: Lang, total: usize, favorites: usize) {
         let palette = Palette::get(ui);
         let mut filter = None;
+        let mut tag_toggle: Option<String> = None;
         // Chips wrap onto another line instead of hiding behind a scrollbar, so
         // every category stays one click away.
         ui.horizontal_wrapped(|ui| {
@@ -898,7 +925,35 @@ impl Gallery {
                 }
             }
             self.chip_rects = frame_rects;
+            // Custom tags sit after the game chips: clicking one narrows the
+            // grid to clips carrying every selected tag.
+            let all_tags = self.library.all_tags();
+            if !all_tags.is_empty() {
+                ui.separator();
+                for tag in all_tags {
+                    let selected = self
+                        .tag_filter
+                        .iter()
+                        .any(|active| active.eq_ignore_ascii_case(&tag));
+                    if widgets::tag_pill(ui, &tag, selected).clicked() {
+                        tag_toggle = Some(tag);
+                    }
+                }
+            }
         });
+        if let Some(tag) = tag_toggle {
+            if let Some(existing) = self
+                .tag_filter
+                .iter()
+                .find(|active| active.eq_ignore_ascii_case(&tag))
+                .cloned()
+            {
+                self.tag_filter.remove(&existing);
+            } else {
+                self.tag_filter.insert(tag);
+            }
+            self.reset_scroll = true;
+        }
         if let Some(filter) = filter {
             if self.filter != filter {
                 // Remember where to go back to when a game chip is clicked twice.
@@ -919,6 +974,8 @@ impl Gallery {
         let mut favorite = false;
         let mut copy = false;
         let mut reveal = false;
+        let mut move_marked = false;
+        let mut tag_marked = false;
         let mut delete: Option<Vec<String>> = None;
         egui::Frame::new()
             .fill(
@@ -958,6 +1015,16 @@ impl Gallery {
                         {
                             reveal = true;
                         }
+                        if widgets::icon_square(ui, Icon::Folder, t(lang, "move_to"), 28.0)
+                            .clicked()
+                        {
+                            move_marked = true;
+                        }
+                        if widgets::icon_square(ui, Icon::Star, t(lang, "edit_tags"), 28.0)
+                            .clicked()
+                        {
+                            tag_marked = true;
+                        }
                         if widgets::icon_square(ui, Icon::Copy, t(lang, "copy_path"), 28.0)
                             .clicked()
                         {
@@ -994,6 +1061,12 @@ impl Gallery {
             });
         if clear {
             self.clear_marks();
+        }
+        if move_marked {
+            self.move_marked();
+        }
+        if tag_marked {
+            self.tag_edit = Some((self.marked.clone(), String::new()));
         }
         if favorite {
             let clips = self.marked_clips();
@@ -1220,7 +1293,6 @@ impl Gallery {
     }
     pub(super) fn sections(&self, lang: Lang) -> Vec<Section<'_>> {
         use std::borrow::Cow;
-        let query = self.search.trim().to_lowercase();
         let favorites_only = self.filter == Filter::Favorites;
         let output_only = self.filter == Filter::Output;
         let keep = |clip: &Clip, imported: bool| -> bool {
@@ -1230,9 +1302,14 @@ impl Gallery {
                 Filter::Group(active) => !imported && &clip.group == active,
             };
             allowed
-                && (!favorites_only || self.library.favorites.contains(&clip.path))
+                && clip_matches_filters(
+                    clip,
+                    &self.library,
+                    &self.search,
+                    &self.tag_filter,
+                    favorites_only,
+                )
                 && (!output_only || self.output_paths.contains(&clip.path))
-                && (query.is_empty() || clip.name().to_lowercase().contains(&query))
         };
         // Game order first, so the default grouping keeps the scanner's order.
         let mut entries: Vec<(bool, &Clip)> = Vec::new();

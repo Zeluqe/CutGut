@@ -3392,6 +3392,97 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Keeps the last seconds in a GPU-encoded buffer. The hotkey saves a clip from the past — it lands in the gallery under the game name. Game, Discord and microphone audio are separate tracks: pick what you hear in the preview, and what lands in the file at export. AV1 gives roughly half the clip size at the same quality."
             }
         }
+        "edit_tags" => {
+            if pl {
+                "Tagi klipu"
+            } else {
+                "Clip tags"
+            }
+        }
+        "move_to" => {
+            if pl {
+                "Przenies do..."
+            } else {
+                "Move to..."
+            }
+        }
+        "no_tags_yet" => {
+            if pl {
+                "Brak tagow"
+            } else {
+                "No tags yet"
+            }
+        }
+        "tag_hint" => {
+            if pl {
+                "Nowy tag (np. clutch)"
+            } else {
+                "New tag (e.g. clutch)"
+            }
+        }
+        "add_tag" => {
+            if pl {
+                "Dodaj"
+            } else {
+                "Add"
+            }
+        }
+        "remove_tag" => {
+            if pl {
+                "Usun tag"
+            } else {
+                "Remove tag"
+            }
+        }
+        "no_folders_yet" => {
+            if pl {
+                "Brak podfolderow"
+            } else {
+                "No subfolders yet"
+            }
+        }
+        "new_folder" => {
+            if pl {
+                "Nowy folder"
+            } else {
+                "New folder"
+            }
+        }
+        "folder_name_hint" => {
+            if pl {
+                "Nazwa nowego folderu"
+            } else {
+                "New folder name"
+            }
+        }
+        "create" => {
+            if pl {
+                "Utworz"
+            } else {
+                "Create"
+            }
+        }
+        "moved_clips" => {
+            if pl {
+                "Przeniesiono {count} klip(ow) do {folder}"
+            } else {
+                "Moved {count} clip(s) to {folder}"
+            }
+        }
+        "move_failed" => {
+            if pl {
+                "Nie udalo sie przeniesc klipow"
+            } else {
+                "Could not move the clips"
+            }
+        }
+        "clear_filters" => {
+            if pl {
+                "Wyczysc filtry"
+            } else {
+                "Clear filters"
+            }
+        }
         _ => key,
     }
 }
