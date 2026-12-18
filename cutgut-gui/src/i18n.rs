@@ -1466,16 +1466,16 @@ pub fn t(lang: Lang, key: &str) -> &str {
         }
         "icon_automatic" => {
             if pl {
-                "Automatyczna (Steam lub inicjał)"
+                "Automatyczna (grafika, Steam, ikona aplikacji lub inicjał)"
             } else {
-                "Automatic (Steam or initial)"
+                "Automatic (art, Steam, app icon or initial)"
             }
         }
         "auto_icon_note" => {
             if pl {
-                "Bez własnej ikony CutGut szuka gry na Steam. Jeśli nic nie znajdzie, rysuje pierwszą literę w kolorze wyliczonym z nazwy."
+                "Bez własnej ikony CutGut używa wbudowanej grafiki gry, potem Steam, a następnie ikony aplikacji z Windows. Jeśli nic nie znajdzie, rysuje pierwszą literę w kolorze wyliczonym z nazwy."
             } else {
-                "Without a custom icon, CutGut searches Steam. If it finds nothing, it draws the first letter with a colour derived from the name."
+                "Without a custom icon, CutGut uses built-in game art, then Steam, then the app's Windows icon. If none is found, it draws the first letter in a colour derived from the name."
             }
         }
         "assigned" => {
@@ -1678,6 +1678,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
         "clips_short" => {
             if pl {
                 "klipów"
+            } else {
+                "clips"
+            }
+        }
+        "clips_few" => {
+            if pl {
+                "klipy"
             } else {
                 "clips"
             }
@@ -3492,4 +3499,23 @@ pub fn t(lang: Lang, key: &str) -> &str {
         }
         _ => key,
     }
+}
+
+/// "1 clip", "2 klipy", "5 klipów", "2 clips" - the one place that knows
+/// how the count is inflected in each language.
+pub fn clip_count(lang: Lang, count: usize) -> String {
+    let key = if count == 1 {
+        "clip_one"
+    } else if lang == Lang::Pl {
+        let last = count % 10;
+        let teen = count % 100;
+        if (2..=4).contains(&last) && !(12..=14).contains(&teen) {
+            "clips_few"
+        } else {
+            "clips_short"
+        }
+    } else {
+        "clips_short"
+    };
+    format!("{count} {}", t(lang, key))
 }

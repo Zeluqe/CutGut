@@ -174,41 +174,24 @@ pub fn paint_animated(
             color,
             width,
         ),
-        Icon::Upload => {
-            let up = 0.05 * ease;
-            painter.add(Shape::line(
-                vec![p(0.14, 0.61), p(0.14, 0.84), p(0.86, 0.84), p(0.86, 0.61)],
-                stroke,
-            ));
-            painter.line_segment([p(0.5, 0.15 - up), p(0.5, 0.67 - up)], stroke);
-            painter.add(Shape::line(
-                vec![p(0.30, 0.35 - up), p(0.5, 0.15 - up), p(0.70, 0.35 - up)],
-                stroke,
-            ));
-        }
-        Icon::Fullscreen => {
-            // The frame lets go: brackets step outwards.
-            let out = 0.035 * ease;
-            for (x, y) in [(0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85)] {
-                let dx = if x < 0.5 { -out } else { out };
-                let dy = if y < 0.5 { -out } else { out };
-                let corner = p(x + dx, y + dy);
-                let (arm_x, arm_y) = if x < 0.5 { (0.23, 0.0) } else { (-0.23, 0.0) };
-                let (down_x, down_y) = if y < 0.5 { (0.0, 0.23) } else { (0.0, -0.23) };
-                painter.line_segment([corner, p(x + dx + arm_x, y + dy + arm_y)], stroke);
-                painter.line_segment([corner, p(x + dx + down_x, y + dy + down_y)], stroke);
-            }
-        }
-        Icon::Previous => {
-            painter.add(Shape::line(
-                vec![
-                    p(0.62 - 0.05 * ease, 0.22),
-                    p(0.36 - 0.05 * ease, 0.5),
-                    p(0.62 - 0.05 * ease, 0.78),
-                ],
-                stroke,
-            ));
-        }
+        Icon::Upload => crate::keyline_icons::paint_upload(
+            painter,
+            hover_rect(0.0, -0.04 * ease, 1.0),
+            color,
+            width,
+        ),
+        Icon::Fullscreen => crate::keyline_icons::paint_fullscreen(
+            painter,
+            hover_rect(0.0, 0.0, 1.0 + 0.06 * ease),
+            color,
+            width,
+        ),
+        Icon::Previous => crate::keyline_icons::paint_chevron_left(
+            painter,
+            hover_rect(-0.04 * ease, 0.0, 1.0),
+            color,
+            width,
+        ),
         Icon::External => {
             // A sheet with an arrow leaving it: the arrow steps out on hover.
             let out = 0.05 * ease;
@@ -225,17 +208,18 @@ pub fn paint_animated(
                 stroke,
             ));
         }
-        Icon::Next => {
-            painter.add(Shape::line(
-                vec![
-                    p(0.38 + 0.05 * ease, 0.22),
-                    p(0.64 + 0.05 * ease, 0.5),
-                    p(0.38 + 0.05 * ease, 0.78),
-                ],
-                stroke,
-            ));
-        }
-        Icon::Refresh => refresh(painter, rect, color, width, ease * 0.85),
+        Icon::Next => crate::keyline_icons::paint_chevron_right(
+            painter,
+            hover_rect(0.04 * ease, 0.0, 1.0),
+            color,
+            width,
+        ),
+        Icon::Refresh => crate::keyline_icons::paint_refresh_cw(
+            painter,
+            hover_rect(0.0, 0.0, 1.0 + 0.06 * ease),
+            color,
+            width,
+        ),
         // A chevron and a move-folder lean towards the thing they point at.
         Icon::ChevronRight | Icon::MoveFolder => crate::keyline_icons::paint_move_folder(
             painter,
@@ -345,23 +329,9 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 stroke,
             ));
         }
-        Icon::Fullscreen => {
-            // Wide brackets sitting on the corners, arms pointing inwards.
-            for (x, y) in [(0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85)] {
-                let dx = if x < 0.5 { 0.23 } else { -0.23 };
-                let dy = if y < 0.5 { 0.23 } else { -0.23 };
-                painter.line_segment([p(x, y), p(x + dx, y)], stroke);
-                painter.line_segment([p(x, y), p(x, y + dy)], stroke);
-            }
-        }
+        Icon::Fullscreen => crate::keyline_icons::paint_fullscreen(painter, rect, color, width),
         Icon::FullscreenExit => {
-            // The same brackets folded back in towards the middle.
-            for (x, y) in [(0.34, 0.34), (0.66, 0.34), (0.34, 0.66), (0.66, 0.66)] {
-                let dx = if x < 0.5 { -0.15 } else { 0.15 };
-                let dy = if y < 0.5 { -0.15 } else { 0.15 };
-                painter.line_segment([p(x, y), p(x + dx, y)], stroke);
-                painter.line_segment([p(x, y), p(x, y + dy)], stroke);
-            }
+            crate::keyline_icons::paint_fullscreen_exit(painter, rect, color, width)
         }
         Icon::Calendar => {
             painter.rect_stroke(rr(0.16, 0.24, 0.84, 0.84), cr, stroke, StrokeKind::Inside);
@@ -379,20 +349,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             painter.line_segment([p(0.18, 0.50), p(0.82, 0.50)], stroke);
             painter.line_segment([p(0.18, 0.70), p(0.62, 0.70)], stroke);
         }
-        Icon::Keyboard => {
-            painter.rect_stroke(
-                Rect::from_min_max(p(0.08, 0.22), p(0.92, 0.78)),
-                2,
-                stroke,
-                StrokeKind::Inside,
-            );
-            for y in [0.36, 0.49] {
-                for x in [0.29, 0.43, 0.57, 0.71] {
-                    painter.circle_filled(p(x, y), width * 0.48, color);
-                }
-            }
-            painter.line_segment([p(0.34, 0.63), p(0.66, 0.63)], stroke);
-        }
+        Icon::Keyboard => crate::keyline_icons::paint_keyboard(painter, rect, color, width),
         Icon::Storage => {
             painter.rect_stroke(rr(0.14, 0.30, 0.86, 0.70), cr, stroke, StrokeKind::Inside);
             painter.circle_filled(p(0.74, 0.50), rect.width() * 0.035, color);
@@ -445,17 +402,8 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 stroke,
             ));
         }
-        Icon::Previous | Icon::Next => {
-            let (outer, tip) = if matches!(icon, Icon::Previous) {
-                (0.63, 0.35)
-            } else {
-                (0.37, 0.65)
-            };
-            painter.add(Shape::line(
-                vec![p(outer, 0.22), p(tip, 0.50), p(outer, 0.78)],
-                stroke,
-            ));
-        }
+        Icon::Previous => crate::keyline_icons::paint_chevron_left(painter, rect, color, width),
+        Icon::Next => crate::keyline_icons::paint_chevron_right(painter, rect, color, width),
         Icon::Loop => {
             painter.add(Shape::line(
                 vec![p(0.18, 0.43), p(0.18, 0.34), p(0.28, 0.25), p(0.82, 0.25)],
@@ -474,25 +422,8 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 stroke,
             ));
         }
-        Icon::MarkIn | Icon::MarkOut => {
-            let flip = |x| {
-                if matches!(icon, Icon::MarkIn) {
-                    x
-                } else {
-                    1.0 - x
-                }
-            };
-            let m = |x, y| p(flip(x), y);
-            painter.add(Shape::line(
-                vec![m(0.43, 0.18), m(0.24, 0.18), m(0.24, 0.82), m(0.43, 0.82)],
-                stroke,
-            ));
-            painter.line_segment([m(0.38, 0.50), m(0.80, 0.50)], stroke);
-            painter.add(Shape::line(
-                vec![m(0.64, 0.34), m(0.80, 0.50), m(0.64, 0.66)],
-                stroke,
-            ));
-        }
+        Icon::MarkIn => crate::keyline_icons::paint_log_in(painter, rect, color, width),
+        Icon::MarkOut => crate::keyline_icons::paint_log_out(painter, rect, color, width),
         Icon::Filter => {
             for (y, left, right) in [(0.25, 0.18, 0.82), (0.50, 0.29, 0.71), (0.75, 0.42, 0.58)] {
                 painter.line_segment([p(left, y), p(right, y)], stroke);
@@ -549,7 +480,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             );
         }
         Icon::Folder => crate::keyline_icons::paint_folder(painter, rect, color, width),
-        Icon::Refresh => refresh(painter, rect, color, width, 0.0),
+        Icon::Refresh => crate::keyline_icons::paint_refresh_cw(painter, rect, color, width),
         Icon::Search => {
             painter.circle_stroke(p(0.42, 0.42), rect.width() * 0.24, stroke);
             painter.line_segment([p(0.60, 0.60), p(0.82, 0.82)], stroke);
@@ -576,10 +507,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
         }
         // Handled before the match: the mark is a texture, not a stroke.
         Icon::GitHub => {}
-        Icon::Plus => {
-            painter.line_segment([p(0.50, 0.20), p(0.50, 0.80)], stroke);
-            painter.line_segment([p(0.20, 0.50), p(0.80, 0.50)], stroke);
-        }
+        Icon::Plus => crate::keyline_icons::paint_plus(painter, rect, color, width),
         Icon::Star => {
             let mut points = Vec::new();
             for i in 0..10 {
@@ -715,17 +643,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
         Icon::ChevronRight => {
             crate::keyline_icons::paint_chevron_right(painter, rect, color, width)
         }
-        Icon::Upload => {
-            painter.add(Shape::line(
-                vec![p(0.14, 0.61), p(0.14, 0.84), p(0.86, 0.84), p(0.86, 0.61)],
-                stroke,
-            ));
-            painter.line_segment([p(0.5, 0.15), p(0.5, 0.67)], stroke);
-            painter.add(Shape::line(
-                vec![p(0.30, 0.35), p(0.5, 0.15), p(0.70, 0.35)],
-                stroke,
-            ));
-        }
+        Icon::Upload => crate::keyline_icons::paint_upload(painter, rect, color, width),
         Icon::Gallery => crate::keyline_icons::paint_grid(painter, rect, color, width),
         Icon::EditorTab => {
             painter.circle_stroke(p(0.26, 0.28), rect.width() * 0.10, stroke);
@@ -766,36 +684,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
                 painter.line_segment([p(0.34, y), p(0.66, y)], Stroke::new(width * 0.7, color));
             }
         }
-        Icon::Clapper => {
-            // Clapperboard: a tilted slate with diagonal stripes over
-            // an open board ruled with two rows.
-            let slate_y = |x: f32| 0.34 - (x - 0.14) * 0.10 / 0.74;
-            painter.add(Shape::closed_line(
-                vec![
-                    p(0.14, slate_y(0.14)),
-                    p(0.88, slate_y(0.88)),
-                    p(0.88, slate_y(0.88) + 0.16),
-                    p(0.14, slate_y(0.14) + 0.16),
-                ],
-                stroke,
-            ));
-            for x in [0.32, 0.52, 0.72] {
-                painter.line_segment(
-                    [p(x, slate_y(x)), p(x + 0.10, slate_y(x + 0.10) + 0.16)],
-                    Stroke::new(width * 0.8, color),
-                );
-            }
-            painter.rect_stroke(
-                rr(0.16, 0.56, 0.84, 0.82),
-                egui::CornerRadius::same(cr),
-                stroke,
-                egui::StrokeKind::Inside,
-            );
-            painter.line_segment(
-                [p(0.16, 0.69), p(0.84, 0.69)],
-                Stroke::new(width * 0.7, color),
-            );
-        }
+        Icon::Clapper => crate::keyline_icons::paint_clapperboard(painter, rect, color, width),
         Icon::Settings => {
             let tooth_angle = std::f32::consts::TAU / 8.0;
             let outline = (0..8)
@@ -811,26 +700,7 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             painter.add(Shape::closed_line(outline, stroke));
             painter.circle_stroke(center, rect.width() * 0.15, stroke);
         }
-        Icon::Camera => {
-            painter.add(Shape::closed_line(
-                vec![
-                    p(0.12, 0.36),
-                    p(0.19, 0.29),
-                    p(0.33, 0.29),
-                    p(0.40, 0.18),
-                    p(0.60, 0.18),
-                    p(0.67, 0.29),
-                    p(0.81, 0.29),
-                    p(0.88, 0.36),
-                    p(0.88, 0.74),
-                    p(0.81, 0.81),
-                    p(0.19, 0.81),
-                    p(0.12, 0.74),
-                ],
-                stroke,
-            ));
-            painter.circle_stroke(p(0.5, 0.55), rect.width() * 0.15, stroke);
-        }
+        Icon::Camera => crate::keyline_icons::paint_camera(painter, rect, color, width),
     }
 }
 
@@ -863,32 +733,6 @@ fn fan(painter: &egui::Painter, center: Pos2, points: &[Pos2], color: Color32) {
         mesh.add_triangle(0, i + 1, (i + 1) % points.len() as u32 + 1);
     }
     painter.add(Shape::mesh(mesh));
-}
-
-pub fn refresh(painter: &egui::Painter, rect: Rect, color: Color32, width: f32, progress: f32) {
-    let center = rect.center();
-    let radius = rect.width() * 0.31;
-    let start = 0.15 - progress * std::f32::consts::PI * 1.5;
-    let sweep = std::f32::consts::TAU * 0.83;
-    let on_arc = |angle: f32| center + egui::vec2(angle.cos(), angle.sin()) * radius;
-    let points: Vec<_> = (0..=24)
-        .map(|i| on_arc(start + sweep * i as f32 / 24.0))
-        .collect();
-    let end = start + sweep;
-    let tip = on_arc(end);
-    let tangent = egui::vec2(-end.sin(), end.cos());
-    let radial = egui::vec2(end.cos(), end.sin());
-    let stroke = Stroke::new(width, color);
-    let base = tip - tangent * radius * 0.55;
-    painter.add(Shape::line(points, stroke));
-    painter.add(Shape::line(
-        vec![
-            base + radial * radius * 0.43,
-            tip,
-            base - radial * radius * 0.43,
-        ],
-        stroke,
-    ));
 }
 
 /// How many sound waves the speaker glyph shows for a volume `percent`

@@ -610,12 +610,10 @@ impl CutGutApp {
                 let pill = Rect::from_center_size(center, size);
                 let cut = Rect::intersect(pill, image_rect);
                 if cut.height() > 1.0 {
-                    painter.rect_filled(pill, 6, Color32::from_black_alpha((165.0 * alpha) as u8));
-                    painter.rect_stroke(
+                    painter.rect_filled(
                         pill,
-                        10,
-                        Stroke::new(1.0_f32, Color32::from_white_alpha((34.0 * alpha) as u8)),
-                        egui::StrokeKind::Inside,
+                        theme::modal::RADIUS,
+                        Color32::from_black_alpha((165.0 * alpha) as u8),
                     );
                     painter.galley(pill.center() - galley.size() * 0.5, galley, Color32::WHITE);
                 }
@@ -2209,48 +2207,82 @@ impl CutGutApp {
         let mut close = false;
         let mut copy = false;
         let mut open_logs = false;
+        let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
         let modal = egui::Modal::new(egui::Id::new("export_error"))
-            .frame(theme::dialog(&ctx.style()))
+            .frame(widgets::modal_frame(palette))
             .show(ctx, |ui| {
                 ui.set_width(560.0);
-                let palette = Palette::get(ui);
-                widgets::heading(ui, Icon::Warning, t(lang, "export_failed"));
-                ui.add_space(2.0);
-                let text = RichText::new(t(lang, "export_failed_hint"))
-                    .size(11.5)
-                    .color(palette.muted);
-                ui.label(text);
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical()
-                    .max_height(300.0)
-                    .auto_shrink([true, true])
-                    .show(ui, |ui| {
-                        let combined = format!(
-                            "{error}
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                widgets::modal_header(ui, Icon::Warning, t(lang, "export_failed"), None);
+                widgets::modal_body(ui, |ui| {
+                    let text = RichText::new(t(lang, "export_failed_hint"))
+                        .size(11.5)
+                        .color(palette.muted);
+                    ui.label(text);
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .auto_shrink([true, true])
+                        .show(ui, |ui| {
+                            let combined = format!(
+                                "{error}
 
 {report}"
-                        );
-                        let mut shown = combined.as_str();
-                        ui.add(
-                            egui::TextEdit::multiline(&mut shown)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(f32::INFINITY)
-                                .desired_rows(12)
-                                .code_editor(),
-                        );
-                    });
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(crate::log::directory().display().to_string())
-                        .size(10.5)
-                        .color(palette.muted),
-                );
-                ui.separator();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = ui.button(t(lang, "close")).clicked();
-                    copy = ui.button(t(lang, "copy_report")).clicked();
-                    open_logs = ui.button(t(lang, "open_logs")).clicked();
+                            );
+                            let mut shown = combined.as_str();
+                            ui.scope(|ui| {
+                                let visuals = ui.visuals_mut();
+                                visuals.extreme_bg_color = theme::modal::field(palette);
+                                visuals.text_edit_bg_color = Some(theme::modal::field(palette));
+                                visuals.override_text_color = Some(palette.text);
+                                for widget in [
+                                    &mut visuals.widgets.inactive,
+                                    &mut visuals.widgets.hovered,
+                                    &mut visuals.widgets.active,
+                                    &mut visuals.widgets.open,
+                                ] {
+                                    widget.bg_stroke = Stroke::NONE;
+                                    widget.corner_radius = CornerRadius::ZERO;
+                                }
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut shown)
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(12)
+                                        .code_editor(),
+                                );
+                            });
+                        });
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(crate::log::directory().display().to_string())
+                            .size(10.5)
+                            .color(palette.muted),
+                    );
                 });
+                let clicked = widgets::modal_actions(
+                    ui,
+                    &[
+                        widgets::ModalAction::new(
+                            Icon::Close,
+                            t(lang, "close"),
+                            BtnKind::Secondary,
+                        ),
+                        widgets::ModalAction::new(
+                            Icon::Copy,
+                            t(lang, "copy_report"),
+                            BtnKind::Secondary,
+                        ),
+                        widgets::ModalAction::new(
+                            Icon::Folder,
+                            t(lang, "open_logs"),
+                            BtnKind::Secondary,
+                        ),
+                    ],
+                );
+                close = clicked == Some(0);
+                copy = clicked == Some(1);
+                open_logs = clicked == Some(2);
             });
         if copy {
             ui_copy(
@@ -2284,25 +2316,45 @@ impl CutGutApp {
         let lang = self.lang;
         let mut keep = false;
         let mut recycle = false;
+        let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
         let modal = egui::Modal::new(egui::Id::new("original_cleanup"))
-            .frame(theme::dialog(&ctx.style()))
+            .frame(widgets::modal_frame(palette))
             .show(ctx, |ui| {
                 ui.set_width(365.0);
-                widgets::heading(ui, Icon::Trash, t(lang, "original_cleanup_title"));
-                ui.add(egui::Label::new(RichText::new(filename.as_ref()).strong()).truncate());
-                ui.label(t(lang, "original_cleanup_prompt"));
-                ui.separator();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    keep = ui.button(t(lang, "keep_original")).clicked();
-                    recycle = widgets::icon_button(
-                        ui,
-                        Icon::Trash,
-                        t(lang, "recycle_original"),
-                        BtnKind::Danger,
-                        0.0,
-                    )
-                    .clicked();
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                widgets::modal_header(ui, Icon::Trash, t(lang, "original_cleanup_title"), None);
+                widgets::modal_body(ui, |ui| {
+                    egui::Frame::new()
+                        .fill(theme::modal::field(palette))
+                        .corner_radius(CornerRadius::same(theme::modal::RADIUS))
+                        .inner_margin(egui::Margin::symmetric(10, 8))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.add(
+                                egui::Label::new(RichText::new(filename.as_ref()).strong())
+                                    .truncate(),
+                            );
+                        });
+                    ui.add_space(8.0);
+                    ui.label(t(lang, "original_cleanup_prompt"));
                 });
+                let clicked = widgets::modal_actions(
+                    ui,
+                    &[
+                        widgets::ModalAction::new(
+                            Icon::Trash,
+                            t(lang, "recycle_original"),
+                            BtnKind::Danger,
+                        ),
+                        widgets::ModalAction::new(
+                            Icon::Check,
+                            t(lang, "keep_original"),
+                            BtnKind::Secondary,
+                        ),
+                    ],
+                );
+                recycle = clicked == Some(0);
+                keep = clicked == Some(1);
             });
         if recycle {
             if let Some(Cleanup::Ask(request)) = self.cleanup.take() {
@@ -2338,7 +2390,7 @@ impl CutGutApp {
                 egui::Frame::new()
                     .fill(fill)
                     .stroke(Stroke::NONE)
-                    .corner_radius(10)
+                    .corner_radius(theme::modal::RADIUS)
                     .inner_margin(egui::Margin::symmetric(14, 11))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 8],

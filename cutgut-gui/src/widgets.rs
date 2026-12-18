@@ -24,6 +24,31 @@ pub enum BtnKind {
     Glass,
 }
 
+/// One button in a modal's edge-to-edge action bar.
+#[derive(Clone, Copy)]
+pub struct ModalAction<'a> {
+    pub icon: Icon,
+    pub label: &'a str,
+    pub kind: BtnKind,
+    pub enabled: bool,
+}
+
+impl<'a> ModalAction<'a> {
+    pub fn new(icon: Icon, label: &'a str, kind: BtnKind) -> Self {
+        Self {
+            icon,
+            label,
+            kind,
+            enabled: true,
+        }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
 pub fn heading(ui: &mut Ui, icon: Icon, label: &str) {
     let palette = Palette::get(ui);
     ui.horizontal(|ui| {
@@ -716,54 +741,41 @@ pub fn icon_button_sized(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
     let t = hover(ui, &response);
-    let solid_text = if palette.dark {
-        palette.canvas
-    } else {
-        Color32::WHITE
-    };
-    // From Uiverse.io by ashif_6672 - https://uiverse.io/ashif_6672/rare-bat-7
-    // MIT License, Copyright (c) elijahgummer (Elijah W Gummer), ashif_6672 (Ashif).
-    // The silver bevel is re-tinted with the theme's accent colour.
-    let silver = kind == BtnKind::Primary && response.enabled() && !in_settings;
-    let solid_primary = in_settings && kind == BtnKind::Primary && response.enabled();
-    let (fill, text, border) = match kind {
-        BtnKind::Primary if silver => (
+    // Flat controls everywhere: no bevel and no hairline. The settings page
+    // keeps its glass wash; modals and the rest of the app use the shared
+    // sheet palette.
+    let (fill, text, hover_fill) = match kind {
+        BtnKind::Primary if response.enabled() => (
             palette.control_accent,
-            silver_text(palette.control_accent),
-            Stroke::new(1.0_f32, silver_border(palette.control_accent)),
+            Color32::WHITE,
+            icons::lerp_color(palette.control_accent, Color32::WHITE, 0.08),
         ),
-        BtnKind::Primary if response.enabled() && !in_settings => {
-            (palette.control_accent, solid_text, Stroke::NONE)
-        }
-        BtnKind::Primary if response.enabled() => {
-            let (fill, border) = toolbar_surface(palette, palette.control_accent, TOOLBAR_TINT, t);
-            (fill, palette.accent, Stroke::new(1.0_f32, border))
-        }
+        BtnKind::Primary => (palette.raised, palette.muted, palette.raised),
         BtnKind::Danger => (
-            icons::lerp_color(palette.panel, palette.danger, 0.09),
+            icons::lerp_color(theme::modal::control(palette), palette.danger, 0.18),
             palette.danger,
-            Stroke::new(1.0_f32, palette.line),
+            icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.22),
         ),
-        BtnKind::Ghost => (Color32::TRANSPARENT, palette.muted, Stroke::NONE),
-        BtnKind::Glass => (Color32::from_white_alpha(20), palette.text, Stroke::NONE),
-        _ => (
-            palette.raised,
+        BtnKind::Ghost => (
+            Color32::TRANSPARENT,
+            palette.muted,
+            Color32::from_white_alpha(10),
+        ),
+        BtnKind::Glass => (
+            Color32::from_white_alpha(20),
             palette.text,
-            Stroke::new(1.0_f32, palette.line),
+            Color32::from_white_alpha(30),
         ),
-    };
-    // The settings primary is the only solid control: full accent with white
-    // text, so it outranks the ghost button next to it.
-    let text = if solid_primary { Color32::WHITE } else { text };
-    let hover_fill = match kind {
-        BtnKind::Primary if silver => text,
-        BtnKind::Primary if response.enabled() && !in_settings => solid_text,
-        _ => palette.text,
+        _ => (
+            theme::modal::control(palette),
+            palette.text,
+            theme::modal::control_hover(palette),
+        ),
     };
     let hover_strength = if response.is_pointer_button_down_on() {
-        0.16
+        1.0
     } else {
-        0.08 * t
+        t
     };
     // In the settings dialog every control is glass: a translucent wash and
     // no border at all - except the primary, which is painted solid.
@@ -778,33 +790,12 @@ pub fn icon_button_sized(
         } else {
             settings_glass(palette, lit)
         }
-    } else if silver {
-        fill
     } else {
-        icons::lerp_color(fill, hover_fill, hover_strength)
+        icons::lerp_color(fill, hover_fill, hover_strength * 0.85)
     };
     let painter = ui.painter();
-    let radius = ui.visuals().widgets.inactive.corner_radius.nw;
-    if silver {
-        paint_silver_accent(
-            ui,
-            rect,
-            radius,
-            palette.control_accent,
-            t,
-            response.is_pointer_button_down_on(),
-        );
-    } else if in_settings {
-        painter.rect_filled(rect, radius, fill);
-    } else {
-        painter.rect(
-            rect,
-            radius,
-            fill,
-            button_border(ui, border),
-            StrokeKind::Inside,
-        );
-    }
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    painter.rect_filled(rect, radius, fill);
     let (icon_rect, text_x) = if roomy {
         (
             Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(16.0)),
@@ -834,11 +825,309 @@ pub fn icon_button_sized(
         font,
         text,
     );
-    finish(ui, response, rect, radius)
+    finish_shaped(ui, response, rect, radius)
 }
 
 /// A label-only button, used inside the folder bar where three icons would
 /// shout louder than the path they belong to.
+/// The shared modal sheet: one body tone, one 7 px radius and no border.
+pub fn modal_frame(palette: Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::modal::body(palette))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(theme::modal::RADIUS))
+        .inner_margin(egui::Margin::ZERO)
+        .shadow(egui::Shadow::default())
+}
+
+/// Full-width header strip. Top corners follow the sheet, bottom corners are
+/// square so the strip meets the body without a seam or a hairline.
+pub fn modal_header(ui: &mut Ui, icon: Icon, title: &str, trailing: Option<&str>) {
+    let palette = Palette::get(ui);
+    let width = ui.available_width();
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(width, theme::modal::HEADER_HEIGHT), Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius {
+            nw: theme::modal::RADIUS,
+            ne: theme::modal::RADIUS,
+            sw: 0,
+            se: 0,
+        },
+        theme::modal::header(palette),
+    );
+    let painter = ui.painter();
+    let icon_rect =
+        Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(16.0));
+    icons::paint(painter, icon, icon_rect, palette.accent, 1.5);
+    painter.text(
+        pos2(rect.left() + 38.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        FontId::proportional(13.5),
+        palette.text,
+    );
+    if let Some(trailing) = trailing {
+        painter.text(
+            pos2(rect.right() - theme::modal::PAD as f32, rect.center().y),
+            Align2::RIGHT_CENTER,
+            trailing,
+            FontId::proportional(11.5),
+            palette.muted,
+        );
+    }
+}
+
+/// Padded body under the header. Spacing defaults to 8 px in both axes; a
+/// sheet that needs flush rows overrides it inside the closure.
+pub fn modal_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: theme::modal::PAD,
+            right: theme::modal::PAD,
+            top: 12,
+            bottom: 14,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            add(ui)
+        })
+        .inner
+}
+
+pub fn modal_section(ui: &mut Ui, label: &str) {
+    let palette = Palette::get(ui);
+    ui.label(
+        RichText::new(label)
+            .size(12.5)
+            .color(theme::modal::section(palette)),
+    );
+}
+
+/// Recessed, borderless single-line field. Hover and focus share one slightly
+/// lighter fill; the focus state is remembered for one frame so the fill can be
+/// painted before the text widget is placed.
+pub fn modal_text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
+    let width = ui.available_width();
+    modal_text_field_sized(ui, text, hint, width)
+}
+
+pub fn modal_text_field_sized(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    let palette = Palette::get(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+    let focus_id = ui.make_persistent_id(("modal_field", hint));
+    let focused = ui.data(|data| data.get_temp::<bool>(focus_id).unwrap_or(false));
+    let hovered = ui.rect_contains_pointer(rect);
+    let fill = if hovered || focused {
+        theme::modal::field_hover(palette)
+    } else {
+        theme::modal::field(palette)
+    };
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+    let mut visuals = ui.visuals().clone();
+    visuals.extreme_bg_color = Color32::TRANSPARENT;
+    visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+    visuals.override_text_color = Some(palette.text);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(55, 92, 189, 140);
+    visuals.selection.stroke = Stroke::new(0.0_f32, palette.text);
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.bg_fill = Color32::TRANSPARENT;
+        widget.bg_stroke = Stroke::NONE;
+        widget.corner_radius = CornerRadius::ZERO;
+    }
+    let response = ui
+        .scope(|ui| {
+            *ui.visuals_mut() = visuals;
+            ui.put(
+                rect.shrink2(vec2(9.0, 0.0)),
+                egui::TextEdit::singleline(text)
+                    .frame(false)
+                    .margin(egui::Margin::symmetric(0, 7))
+                    .desired_width(f32::INFINITY)
+                    .hint_text(hint),
+            )
+        })
+        .inner;
+    let focused_now = response.has_focus();
+    if focused_now != focused {
+        ui.data_mut(|data| data.insert_temp(focus_id, focused_now));
+        ui.ctx().request_repaint();
+    }
+    response
+}
+
+/// Flat, borderless button for controls inside the modal body.
+pub fn modal_flat_button(ui: &mut Ui, icon: Icon, label: &str, size: Vec2, kind: BtnKind) -> bool {
+    modal_flat_button_enabled(ui, icon, label, size, kind, true)
+}
+
+pub fn modal_flat_button_enabled(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    size: Vec2,
+    kind: BtnKind,
+    enabled: bool,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    modal_button_impl(
+        ui,
+        rect,
+        response,
+        icon,
+        label,
+        kind,
+        CornerRadius::ZERO,
+        enabled,
+    )
+}
+
+/// Edge-to-edge action bar: equal-width flat buttons, no gaps, top corners
+/// square and only the outer bottom corners rounded to 7 px.
+pub fn modal_actions(ui: &mut Ui, actions: &[ModalAction<'_>]) -> Option<usize> {
+    if actions.is_empty() {
+        return None;
+    }
+    let width = ui.available_width();
+    let (bar, _) = ui.allocate_exact_size(vec2(width, theme::modal::FOOTER_HEIGHT), Sense::hover());
+    let each = bar.width() / actions.len() as f32;
+    let mut clicked = None;
+    for (index, action) in actions.iter().enumerate() {
+        let rect = Rect::from_min_max(
+            pos2(bar.left() + index as f32 * each, bar.top()),
+            pos2(bar.left() + (index + 1) as f32 * each, bar.bottom()),
+        );
+        let radius = CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: if index == 0 { theme::modal::RADIUS } else { 0 },
+            se: if index == actions.len() - 1 {
+                theme::modal::RADIUS
+            } else {
+                0
+            },
+        };
+        let response = ui.interact(
+            rect,
+            ui.make_persistent_id(("modal_action", index, action.label)),
+            Sense::click(),
+        );
+        response
+            .widget_info(|| WidgetInfo::labeled(WidgetType::Button, action.enabled, action.label));
+        if modal_button_impl(
+            ui,
+            rect,
+            response,
+            action.icon,
+            action.label,
+            action.kind,
+            radius,
+            action.enabled,
+        ) {
+            clicked = Some(index);
+        }
+    }
+    clicked
+}
+
+#[allow(clippy::too_many_arguments)]
+fn modal_button_impl(
+    ui: &mut Ui,
+    rect: Rect,
+    response: Response,
+    icon: Icon,
+    label: &str,
+    kind: BtnKind,
+    radius: CornerRadius,
+    enabled: bool,
+) -> bool {
+    let palette = Palette::get(ui);
+    let hover = if enabled {
+        ui.ctx()
+            .animate_bool_responsive(response.id.with("hover"), response.hovered())
+    } else {
+        0.0
+    };
+    let (base, hover_fill, color) = match kind {
+        BtnKind::Primary => (
+            palette.control_accent,
+            icons::lerp_color(palette.control_accent, Color32::WHITE, 0.08),
+            Color32::WHITE,
+        ),
+        BtnKind::Danger => (
+            icons::lerp_color(theme::modal::control(palette), palette.danger, 0.18),
+            icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.22),
+            palette.danger,
+        ),
+        BtnKind::Ghost => (
+            Color32::TRANSPARENT,
+            Color32::from_white_alpha(10),
+            palette.muted,
+        ),
+        _ => (
+            theme::modal::control(palette),
+            theme::modal::control_hover(palette),
+            palette.text,
+        ),
+    };
+    let fill = if enabled {
+        icons::lerp_color(base, hover_fill, hover)
+    } else {
+        icons::lerp_color(base, palette.well, 0.55)
+    };
+    ui.painter().rect_filled(rect, radius, fill);
+    let color = if enabled {
+        color
+    } else {
+        icons::lerp_color(color, palette.muted, 0.8)
+    };
+    paint_centered_button(ui, rect, icon, label, color, 1.5, 13.0);
+    let clicked = enabled && response.clicked();
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    clicked
+}
+
+fn paint_centered_button(
+    ui: &Ui,
+    rect: Rect,
+    icon: Icon,
+    label: &str,
+    color: Color32,
+    icon_width: f32,
+    font_size: f32,
+) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(font_size), color);
+    let icon_size = 15.0;
+    let gap = if label.is_empty() { 0.0 } else { 6.0 };
+    let total = icon_size + gap + galley.size().x;
+    let left = rect.center().x - total * 0.5;
+    let icon_rect = Rect::from_center_size(
+        pos2(left + icon_size * 0.5, rect.center().y),
+        Vec2::splat(icon_size),
+    );
+    icons::paint(ui.painter(), icon, icon_rect, color, icon_width);
+    ui.painter().galley(
+        pos2(
+            left + icon_size + gap,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+}
+
 pub fn bar_text_button(ui: &mut Ui, label: &str, height: f32) -> Response {
     let palette = Palette::get(ui);
     let font = FontId::proportional(12.0);
@@ -1189,125 +1478,6 @@ fn toolbar_surface(palette: Palette, accent: Color32, tint: f32, hover: f32) -> 
         icons::lerp_color(base, accent, tint + hover * 0.12),
         icons::lerp_color(palette.line, accent, tint + hover * 0.22),
     )
-}
-
-/// Text on the beveled accent button: dark, like the "60, 60, 60" of the
-/// original silver button, but carrying the accent's hue.
-fn silver_text(accent: Color32) -> Color32 {
-    icons::lerp_color(accent, Color32::BLACK, 0.62)
-}
-
-/// Edge line of the beveled accent button (the original uses #5c5c5c).
-fn silver_border(accent: Color32) -> Color32 {
-    icons::lerp_color(accent, Color32::BLACK, 0.45)
-}
-
-/// How far a corner circle of `radius` cuts into a row `d` pixels from the
-/// horizontal edge of the button.
-fn corner_inset(radius: f32, d: f32) -> f32 {
-    let d = d.clamp(0.0, radius);
-    radius
-        - (radius * radius - (radius - d) * (radius - d))
-            .sqrt()
-            .max(0.0)
-}
-
-/// The beveled "silver button" from Uiverse.io by ashif_6672
-/// (https://uiverse.io/ashif_6672/rare-bat-7, MIT License, Copyright (c)
-/// elijahgummer (Elijah W Gummer), ashif_6672 (Ashif)), with its silver
-/// gradient re-tinted to the theme's accent colour. The gradient runs
-/// edge-dark -> quarter-light -> centre-bright -> quarter-light -> edge-dark.
-///
-/// One shape only: the base fill, the gradient strips and the outline all
-/// use `rect` and the same `radius` (`expansion = 0.0`). Hover (and press)
-/// never changes the button's size — it only lightens the gradient stops
-/// and the edge line, so no translucent halo sticks out around the button.
-fn paint_silver_accent(
-    ui: &Ui,
-    rect: Rect,
-    radius: u8,
-    accent: Color32,
-    hover: f32,
-    pressed: bool,
-) {
-    let painter = ui.painter();
-
-    // Hover tint only: a held button keeps half of the hover lightening
-    // instead of the old shadow collapsing around a smaller rect.
-    let lit = if pressed { hover * 0.5 } else { hover };
-
-    // Gradient stops, mapped from the silver ramp onto the accent.
-    let edge = icons::lerp_color(accent, Color32::BLACK, 0.42);
-    let quarter = icons::lerp_color(accent, Color32::WHITE, 0.22 + 0.08 * lit);
-    let middle = icons::lerp_color(accent, Color32::WHITE, 0.70 + 0.10 * lit);
-
-    // The one background shape, in exactly the button's rect and radius.
-    painter.rect_filled(rect, radius, edge);
-    let shade = |s: f32| -> Color32 {
-        // 0 at the top edge, 1 in the middle; mirrored for the bottom half.
-        let s = (1.0 - (s - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-        if s < 0.5 {
-            icons::lerp_color(edge, quarter, s * 2.0)
-        } else {
-            icons::lerp_color(quarter, middle, (s - 0.5) * 2.0)
-        }
-    };
-
-    // The gradient is laid down as thin horizontal strips; where a rounded
-    // corner cuts into a strip, the strip is inset to follow the contour, so
-    // the fill stays inside the rounded rect without a clip mask.
-    let r = f32::from(radius).min(rect.height() * 0.5);
-    let step = (rect.height() / 18.0).clamp(2.0, 4.0);
-    let mut y = rect.top();
-    while y < rect.bottom() - 0.5 {
-        let top = y;
-        let bottom = (y + step).min(rect.bottom());
-        y = bottom;
-        let mut inset: f32 = 0.0;
-        if top < rect.top() + r {
-            inset = inset.max(corner_inset(r, top - rect.top()));
-        }
-        if bottom > rect.bottom() - r {
-            inset = inset.max(corner_inset(r, rect.bottom() - bottom));
-        }
-        let s = ((top + bottom) * 0.5 - rect.top()) / rect.height();
-        painter.rect_filled(
-            Rect::from_min_max(
-                pos2(rect.left() + inset, top),
-                pos2(rect.right() - inset, bottom),
-            ),
-            0,
-            shade(s),
-        );
-    }
-
-    // Bezel: an outer edge line, a dark inner shading just above the bottom
-    // edge and a bright hairline at the very bottom (the two inset shadows of
-    // the source element).
-    let border = icons::lerp_color(silver_border(accent), accent, 0.35 * lit);
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-    let inset = r * 0.6 + 1.0;
-    painter.rect_filled(
-        Rect::from_min_max(
-            pos2(rect.left() + inset, rect.bottom() - 4.0),
-            pos2(rect.right() - inset, rect.bottom() - 1.5),
-        ),
-        0,
-        Color32::from_black_alpha(42),
-    );
-    painter.rect_filled(
-        Rect::from_min_max(
-            pos2(rect.left() + inset, rect.bottom() - 1.5),
-            pos2(rect.right() - inset, rect.bottom() - 0.5),
-        ),
-        0,
-        Color32::from_white_alpha(215),
-    );
 }
 
 /// Fill of a control on the glass settings page: a translucent wash with no
@@ -1691,9 +1861,9 @@ pub fn tag_pill(ui: &mut Ui, label: &str, selected: bool) -> Response {
         selected_amount,
     );
     let painter = ui.painter();
-    painter.rect_filled(rect, 5, bg);
+    painter.rect_filled(rect, theme::modal::RADIUS, bg);
     painter.galley(rect.center() - galley.size() * 0.5, galley, color);
-    finish(ui, response, rect, 5)
+    finish(ui, response, rect, theme::modal::RADIUS)
 }
 
 pub fn filter_tab(
@@ -2798,11 +2968,15 @@ fn hover(ui: &Ui, response: &Response) -> f32 {
 }
 
 fn finish(ui: &Ui, response: Response, rect: Rect, radius: u8) -> Response {
+    finish_shaped(ui, response, rect, CornerRadius::same(radius))
+}
+
+fn finish_shaped(ui: &Ui, response: Response, rect: Rect, radius: CornerRadius) -> Response {
     if response.has_focus() {
         let palette = Palette::get(ui);
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(radius),
+            radius,
             Stroke::new(1.5_f32, palette.accent),
             StrokeKind::Outside,
         );

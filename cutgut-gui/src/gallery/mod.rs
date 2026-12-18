@@ -20,7 +20,7 @@ use eframe::egui::{
 };
 
 use crate::game_icons::{self, GameIcons};
-use crate::i18n::{t, Lang};
+use crate::i18n::{clip_count, t, Lang};
 use crate::icons::{self, Icon};
 use crate::keybinds::{Action, Keybinds};
 use crate::library::Library;
@@ -2904,9 +2904,15 @@ fn clip_menu_body(
         ui.allocate_exact_size(egui::vec2(CLIP_MENU_WIDTH, total_h), egui::Sense::hover());
     let bar =
         egui::Rect::from_min_size(menu_rect.min, egui::vec2(CLIP_MENU_WIDTH, CLIP_MENU_BAR_H));
-    // The action bar is a good deal darker than the rows below it, at the
-    // same 90% opacity, so it reads as a toolbar without any border.
-    let bar_bg = Color32::from_rgba_unmultiplied(18, 18, 22, 230);
+    // The action bar is 30% lighter than the rows below it, at the same 90%
+    // opacity, so it reads as a toolbar without any border.
+    let lift = |channel: u8| (channel as f32 * 1.3).round().min(255.0) as u8;
+    let bar_bg = Color32::from_rgba_unmultiplied(
+        lift(palette.panel.r()),
+        lift(palette.panel.g()),
+        lift(palette.panel.b()),
+        230,
+    );
     ui.painter().rect_filled(
         bar,
         egui::CornerRadius {
