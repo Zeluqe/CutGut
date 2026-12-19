@@ -526,6 +526,111 @@ pub fn glass_menu(palette: Palette) -> Color32 {
     }
 }
 
+/// The painted glass surface: translucent fill, a light falloff from the top,
+/// an accent sheen, a darker foot and a one-pixel rim that follows only the top
+/// corners. There is deliberately no full outline.
+pub fn glass_menu_surface(rect: Rect, radius: u8, palette: Palette) -> egui::Shape {
+    glass_menu_surface_with_fill(rect, radius, palette, glass_menu(palette))
+}
+
+/// Same layers as [`glass_menu_surface`], over a caller-supplied base fill.
+/// Used by sheets that need a deeper tint than an ordinary menu.
+pub fn glass_menu_surface_with_fill(
+    rect: Rect,
+    radius: u8,
+    palette: Palette,
+    fill: Color32,
+) -> egui::Shape {
+    let mut shapes = Vec::with_capacity(6);
+    shapes.push(egui::Shape::rect_filled(
+        rect,
+        CornerRadius::same(radius),
+        fill,
+    ));
+    let light = Color32::from_white_alpha(if palette.dark { 16 } else { 40 });
+    let light_reach = (rect.height() * 0.62).clamp(22.0, 120.0).min(rect.height());
+    shapes.push(vertical_gradient(
+        Rect::from_min_size(rect.min, vec2(rect.width(), light_reach)),
+        light,
+        Color32::TRANSPARENT,
+    ));
+    shapes.push(glass_sheen(rect, palette));
+    let shade = Color32::from_black_alpha(if palette.dark { 22 } else { 11 });
+    let shade_reach = (rect.height() * 0.48).clamp(16.0, 92.0).min(rect.height());
+    shapes.push(vertical_gradient(
+        Rect::from_min_max(
+            pos2(rect.left(), rect.bottom() - shade_reach),
+            rect.right_bottom(),
+        ),
+        Color32::TRANSPARENT,
+        shade,
+    ));
+    shapes.push(glass_top_rim(rect, f32::from(radius), palette));
+    egui::Shape::Vec(shapes)
+}
+
+/// Complete glass including its shadow, over a caller-supplied base fill.
+pub fn glass_menu_shape(
+    rect: Rect,
+    radius: u8,
+    palette: Palette,
+    fill: Color32,
+    shadow: egui::epaint::Shadow,
+) -> egui::Shape {
+    let surface = glass_menu_surface_with_fill(rect, radius, palette, fill);
+    if shadow == egui::epaint::Shadow::NONE {
+        return surface;
+    }
+    let mut layers = match surface {
+        egui::Shape::Vec(layers) => layers,
+        other => vec![other],
+    };
+    layers.insert(
+        0,
+        egui::Shape::Rect(shadow.as_shape(rect, CornerRadius::same(radius))),
+    );
+    egui::Shape::Vec(layers)
+}
+
+fn vertical_gradient(rect: Rect, top: Color32, bottom: Color32) -> egui::Shape {
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    egui::Shape::mesh(mesh)
+}
+
+/// A one-pixel highlight along the top edge and the upper half of both corners.
+fn glass_top_rim(rect: Rect, radius: f32, palette: Palette) -> egui::Shape {
+    let rect = rect.shrink(0.5);
+    let radius = (radius - 0.5)
+        .max(0.0)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    let steps = 6;
+    let mut points = Vec::with_capacity(steps * 2 + 2);
+    let left = pos2(rect.left() + radius, rect.top() + radius);
+    for step in 0..=steps {
+        let angle = std::f32::consts::PI + std::f32::consts::FRAC_PI_2 * step as f32 / steps as f32;
+        points.push(left + vec2(angle.cos(), angle.sin()) * radius);
+    }
+    let right = pos2(rect.right() - radius, rect.top() + radius);
+    for step in 0..=steps {
+        let angle =
+            std::f32::consts::PI * 1.5 + std::f32::consts::FRAC_PI_2 * step as f32 / steps as f32;
+        points.push(right + vec2(angle.cos(), angle.sin()) * radius);
+    }
+    let highlight = if palette.dark {
+        Color32::from_white_alpha(52)
+    } else {
+        Color32::from_white_alpha(190)
+    };
+    egui::Shape::line(points, Stroke::new(1.0_f32, highlight))
+}
+
 /// Settings glass: the dialog is a translucent sheet over the blurred gallery,
 /// each layer is only a wash over the one below it.
 pub fn glass_panel(palette: Palette) -> Color32 {
@@ -1287,6 +1392,45 @@ pub fn cover_uv(image: egui::Vec2, area: egui::Vec2) -> Rect {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn menu_glass_has_depth_without_a_full_outline() {
+        let palette = Palette::new(true);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(220.0, 96.0));
+        let egui::Shape::Vec(layers) = glass_menu_surface(rect, 7, palette) else {
+            panic!("the glass surface should be a layer list");
+        };
+        let base = layers
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect) => Some(rect),
+                _ => None,
+            })
+            .expect("glass has a base fill");
+        assert_eq!(base.fill, glass_menu(palette));
+        assert_eq!(base.stroke, Stroke::NONE);
+        assert!(
+            layers
+                .iter()
+                .filter(|shape| matches!(shape, egui::Shape::Mesh(_)))
+                .count()
+                >= 3
+        );
+        let rim = layers
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Path(path) => Some(path),
+                _ => None,
+            })
+            .expect("glass has a top rim");
+        assert_eq!(rim.stroke.width, 1.0);
+        assert!(!rim.closed);
+        assert!(rim.points.iter().all(|point| point.y <= rect.center().y));
+        assert!(layers.iter().all(|shape| !matches!(
+            shape,
+            egui::Shape::Rect(rect) if rect.stroke != Stroke::NONE
+        )));
+    }
 
     #[test]
     fn custom_background_renders_the_photo_cover_cropped() {
