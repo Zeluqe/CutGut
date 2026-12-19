@@ -439,41 +439,25 @@ impl Gallery {
                         }
                     });
                 ui.add_space(9.0);
-                accent_block(ui, t(lang, "new_folder"), palette.good, |ui| {
-                    let height = 40.0;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.0;
-                        let button = 100.0;
-                        let field = (ui.available_width() - button).max(90.0);
-                        let entry = widgets::modal_text_field_sized_height(
-                            ui,
-                            &mut folder_name,
-                            t(lang, "folder_name_hint"),
-                            field,
-                            height,
-                        );
-                        let valid = !folder_name.trim().is_empty() && !name_problem;
-                        create = entry.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                            && valid;
-                        create |= widgets::modal_flat_button_enabled(
-                            ui,
-                            Icon::Plus,
-                            t(lang, "create"),
-                            egui::vec2(button, height),
-                            BtnKind::Primary,
-                            valid,
-                        );
-                    });
-                    if name_problem {
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new(t(lang, "invalid_name"))
-                                .size(11.5)
-                                .color(palette.danger),
-                        );
-                    }
-                });
+                let entry = widgets::modal_labeled_field(
+                    ui,
+                    "new_folder_name",
+                    &mut folder_name,
+                    t(lang, "new_folder"),
+                    ui.available_width(),
+                    40.0,
+                );
+                let valid = !folder_name.trim().is_empty() && !name_problem;
+                let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
+                create |= enter && valid && (entry.has_focus() || entry.lost_focus());
+                if name_problem {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(t(lang, "invalid_name"))
+                            .size(11.5)
+                            .color(palette.danger),
+                    );
+                }
                 ui.add_space(9.0);
                 // Read-only preview: where the clips are now and where the
                 // selected destination will put them. The move itself waits
