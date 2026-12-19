@@ -1293,8 +1293,6 @@ impl CutGutApp {
         }
 
         self.quality_summary(ui);
-        // The bar keeps no margin under it: the actions sit right against it.
-        ui.spacing_mut().item_spacing.y = 0.0;
         self.export_actions(ui);
         if changed {
             self.queue_settings_save();
@@ -1344,8 +1342,10 @@ impl CutGutApp {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.visuals_mut().widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
             // Export, the output folder and Export & copy tile the row edge
-            // to edge: square corners, one shared height, no seams.
-            let folder = widgets::TOOLBAR_HEIGHT;
+            // to edge: square corners, one shared height, no seams. The
+            // folder tile is wider than it is tall so it reads as a proper
+            // button between the two labelled ones.
+            let folder = 52.0;
             let button_width = ((ui.available_width() - folder) / 2.0).max(80.0);
             ui.add_enabled_ui(enabled, |ui| {
                 if widgets::icon_button(
@@ -1360,7 +1360,15 @@ impl CutGutApp {
                     export_clicked = true;
                 }
             });
-            if widgets::icon_square(ui, Icon::Folder, &export_dir, folder).clicked() {
+            if widgets::icon_tile(
+                ui,
+                Icon::Folder,
+                &export_dir,
+                folder,
+                widgets::TOOLBAR_HEIGHT,
+            )
+            .clicked()
+            {
                 let _ = std::process::Command::new("explorer")
                     .arg(&export_dir)
                     .spawn();
@@ -2272,10 +2280,17 @@ impl CutGutApp {
             if palette.dark { 26 } else { 20 },
         );
         ui.add_space(4.0);
+        // The bar keeps no margin under it: the actions sit right against it.
+        ui.spacing_mut().item_spacing.y = 0.0;
         egui::Frame::new()
             .fill(tone)
             .corner_radius(0)
-            .inner_margin(egui::Margin::symmetric(8, 5))
+            .inner_margin(egui::Margin {
+                left: 8,
+                right: 8,
+                top: 5,
+                bottom: 0,
+            })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 3.0);
