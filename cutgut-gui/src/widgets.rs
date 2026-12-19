@@ -396,11 +396,13 @@ pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// capsule's content row so it can pin the trim group to the exact centre and
 /// the frame controls to the right edge while the playback group starts left.
 pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+    // The editor transport is a bare control row: no pill background, no
+    // rounding and no vertical padding, so it sits flush in its 34 px band.
     egui::Frame::new()
-        .fill(capsule_fill())
+        .fill(Color32::TRANSPARENT)
         .stroke(Stroke::NONE)
-        .corner_radius(18)
-        .inner_margin(egui::Margin::symmetric(6, 2))
+        .corner_radius(0)
+        .inner_margin(egui::Margin::symmetric(6, 0))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.set_min_width(ui.available_width());
