@@ -21,6 +21,9 @@ pub enum BtnKind {
     Secondary,
     Ghost,
     Danger,
+    /// Solid danger fill, for destructive actions that carry the same weight
+    /// as the affirmative accent button.
+    DangerSolid,
     /// A clear positive action, painted in the palette's green rather than
     /// borrowing the user's accent.
     Success,
@@ -1077,6 +1080,15 @@ pub fn icon_button_sized(
             palette.danger,
             icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.22),
         ),
+        BtnKind::DangerSolid => (
+            palette.danger,
+            icons::lerp_color(palette.danger, Color32::WHITE, 0.10),
+            if palette.dark {
+                palette.canvas
+            } else {
+                Color32::WHITE
+            },
+        ),
         BtnKind::Ghost => (
             Color32::TRANSPARENT,
             palette.muted,
@@ -1542,6 +1554,15 @@ fn modal_button_impl(
             icons::lerp_color(theme::modal::control(palette), palette.danger, 0.08),
             icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.12),
             palette.danger,
+        ),
+        BtnKind::DangerSolid => (
+            palette.danger,
+            icons::lerp_color(palette.danger, Color32::WHITE, 0.10),
+            if palette.dark {
+                palette.canvas
+            } else {
+                Color32::WHITE
+            },
         ),
         BtnKind::Success => (
             palette.good,

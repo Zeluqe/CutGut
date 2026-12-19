@@ -116,7 +116,7 @@ fn move_folder_row(
     });
     let radius = CornerRadius::same(7);
     let fill = if row.current {
-        icons::lerp_color(palette.canvas, palette.good, 0.14)
+        icons::lerp_color(palette.canvas, palette.accent, 0.14)
     } else if row.selected {
         palette.accent_tint
     } else if response.hovered() {
@@ -133,7 +133,7 @@ fn move_folder_row(
                 sw: 7,
                 se: 0,
             },
-            palette.good,
+            palette.accent,
         );
     }
     if fill != Color32::TRANSPARENT {
@@ -163,7 +163,7 @@ fn move_folder_row(
         Icon::Folder,
         icon_rect,
         if row.current {
-            palette.good
+            palette.accent
         } else {
             palette.muted
         },
@@ -223,7 +223,7 @@ fn move_folder_row(
         let badge_galley = ui.painter().layout_no_wrap(
             t(lang, "current_badge").to_owned(),
             FontId::proportional(8.5),
-            palette.good,
+            palette.accent,
         );
         let badge = Rect::from_min_size(
             Pos2::new(path_end + 5.0, rect.center().y - 8.0),
@@ -232,7 +232,7 @@ fn move_folder_row(
         ui.painter().rect_filled(
             badge,
             CornerRadius::same(3),
-            icons::lerp_color(palette.canvas, palette.good, 0.30),
+            icons::lerp_color(palette.canvas, palette.accent, 0.30),
         );
         ui.painter().galley(
             Pos2::new(
@@ -240,7 +240,7 @@ fn move_folder_row(
                 badge.center().y - badge_galley.size().y * 0.5,
             ),
             badge_galley,
-            palette.good,
+            palette.accent,
         );
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -595,7 +595,7 @@ impl Gallery {
                                 sw: 7,
                                 se: 0,
                             },
-                            Some((Icon::Folder, palette.good)),
+                            Some((Icon::Folder, palette.accent)),
                         );
                         let valid = !folder_name.trim().is_empty() && !name_problem;
                         create = entry.lost_focus()
@@ -647,7 +647,7 @@ impl Gallery {
             if let Some(index) = widgets::modal_actions_sized(
                 ui,
                 &[
-                    widgets::ModalAction::new(Icon::Close, t(lang, "cancel"), BtnKind::Danger),
+                    widgets::ModalAction::new(Icon::Close, t(lang, "cancel"), BtnKind::DangerSolid),
                     widgets::ModalAction::new(Icon::MoveFolder, t(lang, "move"), BtnKind::Accent)
                         .enabled(destination.is_some()),
                 ],
