@@ -420,8 +420,13 @@ pub fn assess_quality(
             color: "#f97316".into(),
             bppf,
             description: String::new(),
+            // The AV1 suggestion is dropped when AV1 is already selected.
             tip: i18n::fill(
-                t("q_low_tip"),
+                t(if codec == VideoCodec::Av1 {
+                    "q_low_tip_av1"
+                } else {
+                    "q_low_tip"
+                }),
                 &[&((dur_s * 0.4) as i32).max(5).to_string()],
             ),
         }

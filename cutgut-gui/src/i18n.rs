@@ -525,11 +525,25 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Brief play/pause icon on preview"
             }
         }
+        "pause_overlay_hint" => {
+            if pl {
+                "Pokaż tymczasową nakładkę po kliknięciu"
+            } else {
+                "Show temporary overlay on click"
+            }
+        }
         "pause_on_minimize" => {
             if pl {
                 "Wstrzymuj odtwarzanie po zminimalizowaniu okna"
             } else {
                 "Pause playback when minimized"
+            }
+        }
+        "pause_on_minimize_hint" => {
+            if pl {
+                "Oszczędza CPU, gdy aplikacja działa w tle"
+            } else {
+                "Saves CPU when app is in background"
             }
         }
         "volume" => {
@@ -838,6 +852,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Ścieżki dźwiękowe"
             } else {
                 "Audio tracks"
+            }
+        }
+        "audio" => {
+            if pl {
+                "Dźwięk"
+            } else {
+                "Audio"
             }
         }
         "audio_none" => {
@@ -1968,6 +1989,34 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Space used by recordings"
             }
         }
+        "storage_used" => {
+            if pl {
+                "zajęte"
+            } else {
+                "used"
+            }
+        }
+        "storage_available" => {
+            if pl {
+                "dostępne"
+            } else {
+                "available"
+            }
+        }
+        "storage_clean_up" => {
+            if pl {
+                "Wyczyść"
+            } else {
+                "Clean up"
+            }
+        }
+        "storage_folder" => {
+            if pl {
+                "Zarządzaj folderem nagrań"
+            } else {
+                "Manage storage folder"
+            }
+        }
         "other" => {
             if pl {
                 "Inne"
@@ -2654,6 +2703,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Tło"
             } else {
                 "Background"
+            }
+        }
+        "background_opacity" => {
+            if pl {
+                "Krycie tła"
+            } else {
+                "Background opacity"
+            }
+        }
+        "background_blur" => {
+            if pl {
+                "Rozmycie"
+            } else {
+                "Blur"
             }
         }
         "settings_accent" => {

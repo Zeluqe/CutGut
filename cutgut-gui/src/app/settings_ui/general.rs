@@ -19,31 +19,49 @@ impl CutGutApp {
         ctx: &egui::Context,
         lang: Lang,
     ) -> bool {
-        // Two compact columns: appearance on the left, playback and file
-        // handling on the right. Storage keeps the full width because its
-        // chart and legend need the room.
+        // Appearance on the left, playback and file handling on the right,
+        // storage across the bottom. The right card is grown to the height the
+        // left one took, so the pair reads as one band.
         let card = settings_card(Palette::get(ui)).corner_radius(7);
         let flash = self.search_flash;
         let mut changed = false;
+        let mut appearance_height = 0.0;
         ui.columns(2, |columns| {
-            changed |= glass_card_key(
-                &mut columns[0],
-                card.inner_margin(egui::Margin::symmetric(12, APPEARANCE_GAP)),
-                "appearance",
-                flash,
-                |ui| self.appearance_settings(ui, ctx, lang),
-            );
+            changed |= glass_card_key(&mut columns[0], card, "appearance", flash, |ui| {
+                let changed = self.appearance_settings(ui, ctx, lang);
+                appearance_height = ui.min_rect().height();
+                changed
+            });
             changed |= glass_card_key(&mut columns[1], card, "playback", flash, |ui| {
-                section_heading(ui, t(lang, "settings_playback_export"));
+                ui.set_min_height(appearance_height);
                 self.playback_settings(ui, lang)
             });
         });
         ui.add_space(CARD_GAP);
-        glass_card_key(ui, card, "storage", flash, |ui| {
-            storage_usage_ui(ui, &self.gallery, lang, &mut self.storage_pie, |ui| {
-                section_heading(ui, t(lang, "storage"));
-            });
+        let limit_gb = self.settings.recorder.clip_storage_limit_gb;
+        let folder = self.settings.recorder.clips_dir.clone();
+        let open_folder = glass_card_key(ui, card, "storage", flash, |ui| {
+            storage_usage_ui(
+                ui,
+                &self.gallery,
+                lang,
+                &mut self.storage_pie,
+                limit_gb,
+                &folder,
+                |ui| {
+                    ui.label(
+                        RichText::new(t(lang, "storage"))
+                            .size(13.5)
+                            .color(Palette::get(ui).text),
+                    );
+                },
+            )
         });
+        if open_folder {
+            if let Some(message) = open_settings_folder(&folder, lang) {
+                self.show_toast_kind(ToastKind::Error, message);
+            }
+        }
         if !ffmpeg::ffmpeg_available()
             && widgets::icon_button(
                 ui,
@@ -63,9 +81,9 @@ impl CutGutApp {
         ui.spacing_mut().item_spacing.y = f32::from(APPEARANCE_GAP);
         ui.spacing_mut().interact_size.y = widgets::SETTINGS_CONTROL_HEIGHT;
         let mut changed = false;
-        section_heading(ui, t(lang, "settings_appearance"));
-        // Three rows, one decision each: the language is a page of its own, the
-        // theme is a single toggle, and the accent is a row of swatches.
+        card_heading(ui, t(lang, "settings_appearance"));
+        // One decision per row: the language is a page of its own, the theme is
+        // a single toggle, and the accent is a row of swatches.
         changed |= settings_row(ui, t(lang, "language"), |ui| {
             widgets::language_picker(ui, &mut self.lang)
         });
@@ -78,6 +96,20 @@ impl CutGutApp {
             accent_picker(ui, lang, &mut self.settings.accent)
         });
         changed |= self.background_settings(ui, ctx, lang);
+        // The two look sliders are the design's, not the app's yet: the values
+        // are drawn but there is nothing behind them to drag.
+        ui.add_space(1.0);
+        ui.horizontal(|ui| {
+            // Own spacing: the row must add up to exactly the width it is
+            // given, or the card keeps asking for more and the sheet breathes
+            // in and out every frame.
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let gap = 16.0;
+            let width = ((ui.available_width() - gap) / 2.0).max(60.0);
+            look_slider(ui, width, t(lang, "background_opacity"), "40%", 0.4);
+            ui.add_space(gap);
+            look_slider(ui, width, t(lang, "background_blur"), "16px", 0.32);
+        });
         changed
     }
 
@@ -246,25 +278,34 @@ impl CutGutApp {
     }
 
     fn playback_settings(&mut self, ui: &mut egui::Ui, lang: Lang) -> bool {
+        let palette = Palette::get(ui);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.spacing_mut().interact_size.y = widgets::SETTINGS_CONTROL_HEIGHT;
         let mut changed = false;
-        changed |= widgets::switch_row(
+        card_heading(ui, t(lang, "settings_playback_export"));
+        changed |= widgets::switch_row_hint(
             ui,
             &mut self.settings.pause_overlay,
             t(lang, "pause_overlay"),
+            t(lang, "pause_overlay_hint"),
         )
         .changed();
-        changed |= widgets::switch_row(
+        row_separator(ui, palette);
+        changed |= widgets::switch_row_hint(
             ui,
             &mut self.settings.pause_on_minimize,
             t(lang, "pause_on_minimize"),
+            t(lang, "pause_on_minimize_hint"),
         )
         .changed();
+        row_separator(ui, palette);
         changed |= widgets::switch_row(
             ui,
             &mut self.settings.gallery_on_startup,
             t(lang, "gallery_startup"),
         )
         .changed();
+        row_separator(ui, palette);
         let launch_before = self.settings.launch_on_startup;
         changed |= widgets::switch_row(
             ui,
@@ -275,6 +316,7 @@ impl CutGutApp {
         if self.settings.launch_on_startup != launch_before {
             crate::app::system::sync_autostart(self.settings.launch_on_startup);
         }
+        row_separator(ui, palette);
         ui.horizontal(|ui| {
             ui.label(t(lang, "original_cleanup"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -370,12 +412,10 @@ impl CutGutApp {
             ui.horizontal(|ui| {
                 section_heading(ui, t(lang, "gallery_dir"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(
+                    if widgets::bar_text_button(
                         ui,
-                        Icon::Plus,
-                        t(lang, "add_watch_folder"),
-                        BtnKind::Ghost,
-                        0.0,
+                        &format!("+ {}", t(lang, "add_watch_folder")),
+                        24.0,
                     )
                     .clicked()
                     {
@@ -504,24 +544,42 @@ impl CutGutApp {
                                         Layout::left_to_right(Align::Center),
                                         |ui| {
                                             ui.spacing_mut().item_spacing.x = 8.0;
+                                            // Widths are measured first so the
+                                            // path elides without pushing the
+                                            // chip or the stats off the row.
+                                            let stats = folder_stats_label(lang, clips, bytes);
+                                            let stats_width = mono_width(ui, &stats, 10.5);
+                                            let pill_width = if index == 0 {
+                                                primary_pill_width(ui, lang)
+                                            } else {
+                                                0.0
+                                            };
+                                            // One gap per neighbour the path has.
+                                            let gaps = if index == 0 { 16.0 } else { 8.0 };
+                                            let path_width = (ui.available_width()
+                                                - stats_width
+                                                - pill_width
+                                                - gaps)
+                                                .max(48.0);
+                                            // The path elides, never pushes: the
+                                            // chip keeps its place right beside
+                                            // whatever of the path is shown.
+                                            ui.scope(|ui| {
+                                                ui.set_max_width(path_width);
+                                                folder_path(ui, path);
+                                            });
+                                            // The chip marks where new recordings
+                                            // land, right of the path it names.
                                             if index == 0 {
                                                 primary_pill(ui, lang, palette);
                                             }
-                                            // The stats sit on the far right, so
-                                            // the path keeps the room it needs.
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     ui.label(
-                                                        theme::mono(folder_stats_label(
-                                                            lang, clips, bytes,
-                                                        ))
-                                                        .size(10.5)
-                                                        .color(palette.muted),
-                                                    );
-                                                    ui.with_layout(
-                                                        Layout::left_to_right(Align::Center),
-                                                        |ui| folder_path(ui, path),
+                                                        theme::mono(stats)
+                                                            .size(10.5)
+                                                            .color(palette.muted),
                                                     );
                                                 },
                                             );
@@ -531,6 +589,11 @@ impl CutGutApp {
                             });
                         });
                 });
+            }
+            // The list closes with its own add row, dashed like a drop target.
+            ui.add_space(6.0);
+            if add_folder_row(ui, lang) {
+                action = Some(FolderAction::Add);
             }
             ui.add_space(5.0);
             ui.separator();
@@ -2043,6 +2106,60 @@ fn format_size_mb(bytes: u64) -> String {
     }
 }
 
+/// Card heading: the section name in tracked-out mono, quiet enough that the
+/// rows below stay the loudest thing on the card.
+fn card_heading(ui: &mut egui::Ui, label: &str) {
+    let palette = Palette::get(ui);
+    ui.label(
+        theme::mono(label.to_uppercase())
+            .size(10.5)
+            .extra_letter_spacing(0.6)
+            .color(palette.muted),
+    );
+    ui.add_space(1.0);
+}
+
+/// Hairline between two rows of the same card.
+fn row_separator(ui: &mut egui::Ui, palette: Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 0, palette.line.gamma_multiply(0.45));
+}
+
+/// A slider that only shows a value: the design's opacity and blur rows, drawn
+/// until there is a setting behind them to drag.
+fn look_slider(ui: &mut egui::Ui, width: f32, label: &str, value: &str, fraction: f32) {
+    let palette = Palette::get(ui);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::hover());
+    let font = FontId::proportional(11.5);
+    let label_galley =
+        ui.painter()
+            .layout_no_wrap(format!("{label}: "), font.clone(), palette.muted);
+    let value_galley = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), font, palette.text);
+    let origin = egui::pos2(rect.left(), rect.top() + 6.0);
+    let label_width = label_galley.size().x;
+    ui.painter().galley(origin, label_galley, palette.muted);
+    ui.painter().galley(
+        origin + Vec2::new(label_width, 0.0),
+        value_galley,
+        palette.text,
+    );
+    let track = egui::Rect::from_center_size(
+        egui::pos2(rect.center().x, rect.bottom() - 9.0),
+        Vec2::new(width, 4.0),
+    );
+    widgets::thin_track(
+        ui.painter(),
+        track,
+        fraction,
+        palette.accent,
+        palette.raised,
+        0.0,
+    );
+}
+
 fn accent_picker(ui: &mut egui::Ui, lang: Lang, current: &mut theme::Accent) -> bool {
     use theme::Accent;
 
@@ -2171,9 +2288,9 @@ pub(super) enum FolderAction {
     Remove(usize),
 }
 
-/// The output folder as one integrated bar: a folder glyph, the path, a dot
-/// that says whether the folder is still there and the three actions that
-/// belong to it. Shaped like an address bar, because that is what it is.
+/// The output folder: an address bar with the folder glyph, the path and a
+/// dot that says whether the folder is still there, then the three actions
+/// that belong to it.
 fn output_bar(ui: &mut egui::Ui, path: &str, palette: Palette, lang: Lang) -> Option<OutputAction> {
     let mut action = None;
     let exists = Path::new(path).is_dir();
@@ -2182,51 +2299,70 @@ fn output_bar(ui: &mut egui::Ui, path: &str, palette: Palette, lang: Lang) -> Op
     } else {
         egui::Color32::from_black_alpha(14)
     };
-    egui::Frame::new()
-        .fill(fill)
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    for (label, command) in [
-                        (t(lang, "folder_reset"), OutputAction::Reset),
-                        (t(lang, "folder_open"), OutputAction::Open),
-                        (t(lang, "folder_browse"), OutputAction::Choose),
-                    ] {
-                        if widgets::bar_text_button(ui, label, 24.0).clicked() {
-                            action = Some(command);
-                        }
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 7.0;
-                        let (glyph, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                        icons::paint(ui.painter(), Icon::Folder, glyph, palette.muted, 1.4);
-                        let (dot, response) =
-                            ui.allocate_exact_size(Vec2::new(7.0, 15.0), Sense::hover());
-                        ui.painter().circle_filled(
-                            dot.center(),
-                            3.4,
-                            if exists { palette.good } else { palette.danger },
-                        );
-                        response.on_hover_text(if exists {
-                            t(lang, "folder_ready")
-                        } else {
-                            t(lang, "folder_missing")
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        // The actions keep their room on the right; the bar takes the rest.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            for (label, command) in [
+                (t(lang, "folder_reset"), OutputAction::Reset),
+                (t(lang, "folder_open"), OutputAction::Open),
+                (t(lang, "folder_browse"), OutputAction::Choose),
+            ] {
+                if widgets::bar_text_button(ui, label, 24.0).clicked() {
+                    action = Some(command);
+                }
+            }
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 24.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    egui::Frame::new()
+                        .fill(fill)
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                let (glyph, _) =
+                                    ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                                icons::paint(ui.painter(), Icon::Folder, glyph, palette.muted, 1.4);
+                                let (dot, response) =
+                                    ui.allocate_exact_size(Vec2::new(7.0, 15.0), Sense::hover());
+                                ui.painter().circle_filled(
+                                    dot.center(),
+                                    3.4,
+                                    if exists { palette.good } else { palette.danger },
+                                );
+                                response.on_hover_text(if exists {
+                                    t(lang, "folder_ready")
+                                } else {
+                                    t(lang, "folder_missing")
+                                });
+                                path_label(ui, path, palette.text);
+                            });
                         });
-                        path_label(ui, path, palette.text);
-                    });
-                });
-            });
+                },
+            );
         });
+    });
     action
 }
 
 /// Accent pill that marks the folder every new recording lands in: a solid
 /// CutGut badge with a star, a lit top edge and ink chosen for contrast
 /// against whatever the accent happens to be.
+fn primary_pill_width(ui: &egui::Ui, lang: Lang) -> f32 {
+    let text = t(lang, "primary_short").to_uppercase();
+    let font = FontId::new(9.5, egui::FontFamily::Name("Geist Mono".into()));
+    ui.painter()
+        .layout_no_wrap(text, font, egui::Color32::WHITE)
+        .size()
+        .x
+        + 26.0
+}
+
 fn primary_pill(ui: &mut egui::Ui, lang: Lang, palette: Palette) {
     let text = t(lang, "primary_short").to_uppercase();
     let accent = palette.accent;
@@ -2241,7 +2377,10 @@ fn primary_pill(ui: &mut egui::Ui, lang: Lang, palette: Palette) {
     };
     let font = FontId::new(9.5, egui::FontFamily::Name("Geist Mono".into()));
     let galley = ui.painter().layout_no_wrap(text, font, ink);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 26.0, 17.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(primary_pill_width(ui, lang), 17.0),
+        Sense::hover(),
+    );
     ui.painter().rect_filled(rect, 8, accent);
     // One bright pixel along the top edge: glass, not a flat sticker.
     let top = egui::Rect::from_min_max(
@@ -2302,6 +2441,60 @@ fn folder_stats_label(lang: Lang, count: usize, bytes: u64) -> String {
 fn folder_path(ui: &mut egui::Ui, path: &str) {
     let palette = Palette::get(ui);
     path_label(ui, path, palette.muted);
+}
+
+/// Width a mono label will take, so a row can reserve room before placing it.
+fn mono_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            FontId::new(size, egui::FontFamily::Monospace),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x
+}
+
+/// Dashed full-width row under the folder list: adds another watch folder.
+fn add_folder_row(ui: &mut egui::Ui, lang: Lang) -> bool {
+    let palette = Palette::get(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            response.enabled(),
+            t(lang, "add_watch_folder"),
+        )
+    });
+    let lit = response.hovered();
+    let stroke = Stroke::new(
+        1.0_f32,
+        icons::lerp_color(palette.line, palette.accent, if lit { 1.0 } else { 0.0 }),
+    );
+    let border = rect.shrink(0.5);
+    let corners = [
+        border.left_top(),
+        border.right_top(),
+        border.right_bottom(),
+        border.left_bottom(),
+        border.left_top(),
+    ];
+    let painter = ui.painter();
+    for edge in corners.windows(2) {
+        painter.extend(egui::Shape::dashed_line(edge, stroke, 4.0, 5.0));
+    }
+    let color = if lit { palette.accent } else { palette.muted };
+    let galley = painter.layout_no_wrap(
+        format!("+ {}", t(lang, "add_watch_folder")),
+        FontId::proportional(12.0),
+        color,
+    );
+    let label_pos = egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5);
+    painter.galley(label_pos, galley, color);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn path_label(ui: &mut egui::Ui, path: &str, color: egui::Color32) {

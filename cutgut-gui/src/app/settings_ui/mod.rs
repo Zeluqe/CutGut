@@ -349,11 +349,23 @@ impl CutGutApp {
                                     ui.set_width(SIDEBAR_WIDTH);
                                     ui.set_min_height(height + 40.0);
                                     ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(t(lang, "settings_title"))
-                                            .size(19.0)
-                                            .strong(),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 7.0;
+                                        let (gear, _) = ui
+                                            .allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                                        icons::paint(
+                                            ui.painter(),
+                                            Icon::Settings,
+                                            gear,
+                                            palette.text,
+                                            1.4,
+                                        );
+                                        ui.label(
+                                            RichText::new(t(lang, "settings_title"))
+                                                .size(19.0)
+                                                .strong(),
+                                        );
+                                    });
                                     ui.add_space(12.0);
                                     settings_search_field(ui, lang, &mut self.settings_search);
                                     ui.add_space(4.0);
@@ -914,7 +926,8 @@ fn search_result_row(ui: &mut egui::Ui, hit: &SearchHit, palette: Palette) -> bo
         .clicked()
 }
 
-/// A plain search box: one soft wash, no outline, text inset from the edge.
+/// A plain search box: one soft wash, no outline, a magnifier and the text
+/// inset from it - the same field the gallery toolbar uses.
 fn settings_search_field(ui: &mut egui::Ui, lang: Lang, query: &mut String) {
     let palette = Palette::get(ui);
     let width = ui.available_width();
@@ -927,9 +940,20 @@ fn settings_search_field(ui: &mut egui::Ui, lang: Lang, query: &mut String) {
         egui::Color32::from_black_alpha(if hover { 10 } else { 7 })
     };
     ui.painter().rect_filled(rect, 8, fill);
+    // The icon keeps its slot whether or not there is a query, so the text
+    // never shifts while typing.
+    let magnifier = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    icons::paint(ui.painter(), Icon::Search, magnifier, palette.muted, 1.45);
+    let text_left = 32.0;
     let mut field = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(10.0, 0.0)))
+            .max_rect(egui::Rect::from_min_max(
+                egui::pos2(rect.left() + text_left, rect.top()),
+                egui::pos2(rect.right() - 10.0, rect.bottom()),
+            ))
             .layout(Layout::left_to_right(Align::Center)),
     );
     let has_text = !query.is_empty();
@@ -944,7 +968,7 @@ fn settings_search_field(ui: &mut egui::Ui, lang: Lang, query: &mut String) {
             )
             .font(egui::TextStyle::Small)
             .margin(egui::Margin::ZERO)
-            .desired_width(rect.width() - 20.0 - inset),
+            .desired_width(rect.width() - text_left - 10.0 - inset),
     );
     let mut cleared = false;
     if has_text {

@@ -464,6 +464,14 @@ fn lookup(pl: bool, key: &str) -> &'static str {
                 "Recommended: shorten clip by ~{}s, select 50 MB or use AV1."
             }
         }
+        // Same advice without the codec switch it would be pointless to make.
+        "q_low_tip_av1" => {
+            if pl {
+                "Zalecane: skróć klip o ~{} s lub wybierz 50 MB."
+            } else {
+                "Recommended: shorten clip by ~{}s or select 50 MB."
+            }
+        }
         "q_very_low_label" => {
             if pl {
                 "Bardzo niska ostrość"
