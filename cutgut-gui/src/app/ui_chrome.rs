@@ -371,7 +371,7 @@ impl CutGutApp {
                     // actions across the bottom. No section titles.
                     theme::surface(ui)
                         .fill(egui::Color32::from_rgba_unmultiplied(14, 16, 22, 230))
-                        .corner_radius(10)
+                        .corner_radius(0)
                         .stroke(egui::Stroke::NONE)
                         .inner_margin(egui::Margin::same(3))
                         .show(ui, |ui| {
@@ -1292,7 +1292,6 @@ impl CutGutApp {
             self.audio_controls(ui);
         }
 
-        ui.add_space(5.0);
         self.quality_summary(ui);
         ui.add_space(5.0);
         self.export_actions(ui);
@@ -1306,7 +1305,6 @@ impl CutGutApp {
     /// under them.
     fn export_fields(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
-        section_caption(ui, t(self.lang, "export"));
         let field_width = ((ui.available_width() - 5.0) / 2.0).max(95.0);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
@@ -1342,10 +1340,12 @@ impl CutGutApp {
         let mut export_clicked = false;
         let mut export_copy_clicked = false;
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            // Two gaps of 4 between the three items, then the folder square.
-            let folder = 28.0;
-            let button_width = ((ui.available_width() - 8.0 - folder) / 2.0).max(80.0);
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.visuals_mut().widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
+            // Export, the output folder and Export & copy tile the row edge
+            // to edge: square corners, one shared height, no seams.
+            let folder = widgets::TOOLBAR_HEIGHT;
+            let button_width = ((ui.available_width() - folder) / 2.0).max(80.0);
             ui.add_enabled_ui(enabled, |ui| {
                 if widgets::icon_button(
                     ui,
@@ -1358,6 +1358,13 @@ impl CutGutApp {
                 {
                     export_clicked = true;
                 }
+            });
+            if widgets::icon_square(ui, Icon::Folder, &export_dir, folder).clicked() {
+                let _ = std::process::Command::new("explorer")
+                    .arg(&export_dir)
+                    .spawn();
+            }
+            ui.add_enabled_ui(enabled, |ui| {
                 // One click export + clipboard: Discord pastes the
                 // file from Ctrl+V straight off the CF_HDROP.
                 if widgets::icon_button(
@@ -1372,11 +1379,6 @@ impl CutGutApp {
                     export_copy_clicked = true;
                 }
             });
-            if widgets::icon_square(ui, Icon::Folder, &export_dir, 28.0).clicked() {
-                let _ = std::process::Command::new("explorer")
-                    .arg(&export_dir)
-                    .spawn();
-            }
         });
         if export_clicked {
             self.start_export();
@@ -1790,7 +1792,6 @@ impl CutGutApp {
     fn audio_controls(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
         let lang = self.lang;
-        section_caption(ui, t(lang, "audio"));
         theme::surface(ui)
             .fill(egui::Color32::TRANSPARENT)
             .corner_radius(0)
@@ -2275,7 +2276,7 @@ impl CutGutApp {
         );
         egui::Frame::new()
             .fill(tone)
-            .corner_radius(8)
+            .corner_radius(0)
             .inner_margin(egui::Margin::symmetric(8, 5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2602,27 +2603,19 @@ pub(super) fn preview_track_mix(
 /// little air before the control.
 fn field_label(ui: &mut egui::Ui, text: &str) {
     let palette = Palette::get(ui);
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .size(11.0)
-            .strong()
-            .color(palette.text),
-    );
+    ui.horizontal(|ui| {
+        // A small inset keeps the label from hugging the control's edge.
+        ui.add_space(7.0);
+        ui.label(
+            RichText::new(text.to_uppercase())
+                .size(11.0)
+                .strong()
+                .color(palette.text),
+        );
+    });
     ui.add_space(4.0);
     // The control sits directly under its label: no seam of empty space.
     ui.spacing_mut().item_spacing.y = 0.0;
-}
-
-/// Light section caption above a column of controls (EXPORT, AUDIO).
-fn section_caption(ui: &mut egui::Ui, text: &str) {
-    let palette = Palette::get(ui);
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .size(10.0)
-            .strong()
-            .color(palette.muted),
-    );
-    ui.add_space(4.0);
 }
 
 /// The quality verdict as a small chip filled with a wash of its own

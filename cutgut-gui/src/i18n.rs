@@ -854,13 +854,6 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Audio tracks"
             }
         }
-        "audio" => {
-            if pl {
-                "Dźwięk"
-            } else {
-                "Audio"
-            }
-        }
         "audio_none" => {
             if pl {
                 "Żadne"
