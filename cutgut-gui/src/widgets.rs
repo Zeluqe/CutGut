@@ -396,13 +396,13 @@ pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// capsule's content row so it can pin the trim group to the exact centre and
 /// the frame controls to the right edge while the playback group starts left.
 pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
-    // The editor transport is a bare control row: no rounding, no vertical
-    // padding, and a deep veil so the controls read as hardware on glass.
+    // The editor transport is a full-bleed bar: the veil covers the whole
+    // band edge to edge, with only a small side inset for the controls.
     egui::Frame::new()
         .fill(Color32::from_rgba_unmultiplied(4, 5, 7, 200))
         .stroke(Stroke::NONE)
         .corner_radius(0)
-        .inner_margin(egui::Margin::symmetric(6, 0))
+        .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.set_min_width(ui.available_width());
@@ -2010,7 +2010,13 @@ fn paint_update_arrow(painter: &egui::Painter, center: egui::Pos2, radius: f32, 
 }
 
 pub fn icon_square(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    icon_tile(ui, icon, label, size, size)
+}
+
+/// Icon-only tile with independent width and height, e.g. the folder shortcut
+/// that sits between two export buttons and reads wider than it is tall.
+pub fn icon_tile(ui: &mut Ui, icon: Icon, label: &str, width: f32, height: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     square_at(ui, rect, response, icon, label)
 }
 
