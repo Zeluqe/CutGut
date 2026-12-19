@@ -397,17 +397,24 @@ pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// the frame controls to the right edge while the playback group starts left.
 pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
     // The editor transport is a full-bleed bar: the veil covers the whole
-    // band edge to edge, with only a small side inset for the controls.
+    // band edge to edge, top to bottom, with only a small side inset for the
+    // controls. No vertical margin: the controls themselves are the full
+    // height of the band.
     egui::Frame::new()
         .fill(Color32::from_rgba_unmultiplied(4, 5, 7, 200))
         .stroke(Stroke::NONE)
         .corner_radius(0)
-        .inner_margin(egui::Margin::symmetric(6, 2))
+        .inner_margin(egui::Margin {
+            left: 6,
+            right: 6,
+            top: 0,
+            bottom: 0,
+        })
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.set_min_width(ui.available_width());
             let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
             let mut row = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(rect)
@@ -523,7 +530,7 @@ pub fn capsule_label_button(
         ui.painter()
             .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), palette.text);
     let width = capsule_label_button_width(ui, label);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
     let fill = if active {
         palette.accent_tint
@@ -600,7 +607,7 @@ pub fn capsule_trim_point(
         .size()
         .x;
     let width = capsule_trim_point_width(ui, label, time);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
     response.widget_info(|| {
         WidgetInfo::labeled(
             WidgetType::Button,
@@ -1154,14 +1161,77 @@ pub fn icon_button_sized(
         action_color(icon, palette)
     };
     icons::paint_animated(painter, icon, icon_rect, icon_color, 1.6, t);
-    painter.text(
-        pos2(text_x, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
-        text,
-    );
+    match kind {
+        // Action labels read as lit signage: not flat white, but an accent
+        // that warms to white down the cap height, a touch bolder and with
+        // a little tracking.
+        BtnKind::Primary | BtnKind::Accent | BtnKind::Secondary => gradient_text(
+            painter,
+            pos2(text_x, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            (palette.accent, Color32::WHITE),
+            1.5,
+        ),
+        _ => {
+            painter.text(
+                pos2(text_x, rect.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                font,
+                text,
+            );
+        }
+    };
     finish_shaped(ui, response, rect, radius)
+}
+
+/// Paints text with a vertical gradient, a hair of faux bold and extra
+/// tracking. egui has no gradient text, so the galley is painted band by band
+/// under a matching clip; the double pass fakes the weight the single Geist
+/// face cannot provide.
+pub fn gradient_text(
+    painter: &egui::Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    font: FontId,
+    fade: (Color32, Color32),
+    tracking: f32,
+) {
+    let (from, to) = fade;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            color: Color32::PLACEHOLDER,
+            extra_letter_spacing: tracking,
+            ..Default::default()
+        },
+    );
+    let galley = painter.layout_job(job);
+    let rect = align.anchor_size(pos, galley.size());
+    let height = galley.size().y.max(1.0);
+    let bands = (height.round() as usize).clamp(2, 16);
+    for band in 0..bands {
+        let t0 = band as f32 / bands as f32;
+        let t1 = (band + 1) as f32 / bands as f32;
+        let strip = Rect::from_min_max(
+            pos2(rect.left() - 1.0, rect.top() + height * t0),
+            pos2(rect.right() + 1.0, rect.top() + height * t1),
+        );
+        let clip = painter.clip_rect().intersect(strip);
+        if clip.width() <= 0.0 || clip.height() <= 0.0 {
+            continue;
+        }
+        let color = icons::lerp_color(from, to, (t0 + t1) * 0.5);
+        let band_painter = painter.with_clip_rect(clip);
+        band_painter.galley(rect.min, galley.clone(), color);
+        band_painter.galley(rect.min + vec2(0.4, 0.0), galley.clone(), color);
+    }
 }
 
 /// A label-only button, used inside the folder bar where three icons would
