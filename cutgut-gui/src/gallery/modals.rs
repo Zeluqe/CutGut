@@ -64,8 +64,12 @@ impl Gallery {
             widgets::modal_header(ui, Icon::Gamepad, t(lang, "assign_game"), Some(&count_text));
             widgets::modal_body(ui, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                widgets::modal_section(ui, t(lang, "game_name"));
-                ui.add_space(4.0);
+                widgets::modal_field_label(
+                    ui,
+                    t(lang, "game_name"),
+                    theme::modal::section(palette),
+                    25.0,
+                );
 
                 // Read these keys before the text field: while the list is
                 // open, Enter and the arrows belong to the suggestions.
@@ -326,8 +330,12 @@ impl Gallery {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                 widgets::modal_header(ui, Icon::Pencil, t(lang, "rename"), None);
                 widgets::modal_body(ui, |ui| {
-                    widgets::modal_section(ui, t(lang, "new_name"));
-                    ui.add_space(4.0);
+                    widgets::modal_field_label(
+                        ui,
+                        t(lang, "new_name"),
+                        theme::modal::section(palette),
+                        25.0,
+                    );
                     let entry = widgets::modal_text_field(ui, buffer, "");
                     confirm =
                         entry.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));

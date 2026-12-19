@@ -1283,19 +1283,24 @@ pub fn modal_section(ui: &mut Ui, label: &str) {
     );
 }
 
-/// A section title that reads as a subheading rather than a quiet caption:
-/// full-strength text at a slightly larger size. It reserves only the painted
-/// glyph height, so whatever follows sits flush against it.
-pub fn modal_subheading(ui: &mut Ui, label: &str) {
-    let palette = Palette::get(ui);
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_owned(), FontId::proportional(13.5), palette.text);
+/// A field label that reads as a subheading rather than a quiet caption.
+/// It lines up with the text inside a modal field (9 px inset), reserves only
+/// the painted glyph height, and leaves exactly one pixel before the field.
+pub fn modal_field_label(ui: &mut Ui, label: &str, color: Color32, size: f32) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(size), color);
     let bounds = galley.mesh_bounds;
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), bounds.height()), Sense::hover());
-    ui.painter()
-        .galley(rect.min - bounds.min.to_vec2(), galley, palette.text);
+    ui.painter().galley(
+        rect.min + vec2(9.0, 0.0) - bounds.min.to_vec2(),
+        galley,
+        color,
+    );
+    // The surrounding layout adds its item spacing before the next widget, so
+    // cancel it and add the one pixel the label is supposed to leave.
+    ui.add_space(1.0 - ui.spacing().item_spacing.y);
 }
 
 /// Recessed, borderless single-line field. Hover and focus share one slightly
