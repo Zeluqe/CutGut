@@ -1361,6 +1361,93 @@ pub fn modal_text_field_sized_height(
     response
 }
 
+// From Uiverse.io by Alanav29 - https://uiverse.io/Alanav29/tough-ape-65
+// MIT License, Copyright (c) Alanav29 (Alan Navarro)
+/// Accent-outlined field with a caption sitting on its top border, adapted
+/// from the Uiverse input. The caption lifts and grows on focus; the border
+/// keeps the user's accent colour in both states.
+pub fn modal_labeled_field(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    text: &mut String,
+    label: &str,
+    width: f32,
+    height: f32,
+) -> Response {
+    let palette = Palette::get(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let id = ui.make_persistent_id(id_salt);
+    let hovered = ui.rect_contains_pointer(rect);
+    let fill = if hovered {
+        theme::modal::field_hover(palette)
+    } else {
+        theme::modal::field(palette)
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::ZERO, fill);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(2.0_f32, palette.accent),
+        StrokeKind::Inside,
+    );
+
+    let mut visuals = ui.visuals().clone();
+    visuals.extreme_bg_color = Color32::TRANSPARENT;
+    visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+    visuals.override_text_color = Some(palette.text);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(55, 92, 189, 140);
+    visuals.selection.stroke = Stroke::new(0.0_f32, palette.text);
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.bg_fill = Color32::TRANSPARENT;
+        widget.bg_stroke = Stroke::NONE;
+        widget.corner_radius = CornerRadius::ZERO;
+    }
+    let margin = (((height - 22.0) * 0.5).max(4.0)) as i8;
+    let response = ui
+        .scope(|ui| {
+            *ui.visuals_mut() = visuals;
+            ui.put(
+                rect.shrink(2.0),
+                egui::TextEdit::singleline(text)
+                    .id(id)
+                    .frame(false)
+                    .margin(egui::Margin::symmetric(8, margin))
+                    .desired_width(f32::INFINITY),
+            )
+        })
+        .inner;
+
+    let focus = ui
+        .ctx()
+        .animate_bool_responsive(id.with("label_focus"), response.has_focus());
+    let size = 11.5 + 1.7 * focus;
+    let color = icons::lerp_color(palette.text, palette.accent, focus);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(size), color);
+    let pos = pos2(
+        rect.left() + 12.0 + 4.0 * focus,
+        rect.top() - galley.size().y * 0.5,
+    );
+    let label_rect = Rect::from_min_size(pos, galley.size()).expand2(vec2(4.0, 1.0));
+    ui.painter()
+        .rect_filled(label_rect, CornerRadius::ZERO, theme::modal::body(palette));
+    ui.painter().galley(pos, galley, color);
+    if ui
+        .interact(label_rect, id.with("label"), Sense::click())
+        .clicked()
+    {
+        response.request_focus();
+    }
+    response
+}
+
 /// Flat, borderless button for controls inside the modal body.
 pub fn modal_flat_button(ui: &mut Ui, icon: Icon, label: &str, size: Vec2, kind: BtnKind) -> bool {
     modal_flat_button_enabled(ui, icon, label, size, kind, true)
@@ -1467,8 +1554,8 @@ fn modal_button_impl(
             Color32::WHITE,
         ),
         BtnKind::Danger => (
-            icons::lerp_color(theme::modal::control(palette), palette.danger, 0.18),
-            icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.22),
+            icons::lerp_color(theme::modal::control(palette), palette.danger, 0.08),
+            icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.12),
             palette.danger,
         ),
         BtnKind::Success => (
