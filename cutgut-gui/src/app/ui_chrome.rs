@@ -1137,7 +1137,7 @@ impl CutGutApp {
                         ui,
                         format_time(self.position),
                         format_time(self.duration()),
-                        Palette::get(ui).muted,
+                        Palette::get(ui).text,
                     );
                     widgets::capsule_separator(ui);
                     let mut rate = self.playback_rate;
@@ -1293,7 +1293,8 @@ impl CutGutApp {
         }
 
         self.quality_summary(ui);
-        ui.add_space(5.0);
+        // The bar keeps no margin under it: the actions sit right against it.
+        ui.spacing_mut().item_spacing.y = 0.0;
         self.export_actions(ui);
         if changed {
             self.queue_settings_save();
@@ -1476,8 +1477,7 @@ impl CutGutApp {
                         changed |= select_value(ui, &mut self.settings.export.crop, index, label);
                     }
                 },
-            )
-            .on_hover_text(options[self.settings.export.crop]);
+            );
         });
         changed
     }
@@ -1635,8 +1635,7 @@ impl CutGutApp {
                 for (index, label) in options.iter().enumerate() {
                     select_value(ui, &mut value, index, label);
                 }
-            })
-            .on_hover_text(options[selected]);
+            });
             if value != selected {
                 self.settings.export.codec = match value {
                     1 => VideoCodec::Hevc,
@@ -1671,8 +1670,7 @@ impl CutGutApp {
                         changed |= select_value(ui, &mut self.settings.export.engine, index, label);
                     }
                 },
-            )
-            .on_hover_text(options[self.settings.export.engine]);
+            );
         });
         changed
     }
@@ -1700,8 +1698,7 @@ impl CutGutApp {
                         changed |= select_value(ui, &mut self.settings.export.format, index, label);
                     }
                 },
-            )
-            .on_hover_text(labels[self.settings.export.format]);
+            );
         });
         changed
     }
@@ -2274,6 +2271,7 @@ impl CutGutApp {
             verdict_color.b(),
             if palette.dark { 26 } else { 20 },
         );
+        ui.add_space(4.0);
         egui::Frame::new()
             .fill(tone)
             .corner_radius(0)
@@ -2613,7 +2611,6 @@ fn field_label(ui: &mut egui::Ui, text: &str) {
                 .color(palette.text),
         );
     });
-    ui.add_space(4.0);
     // The control sits directly under its label: no seam of empty space.
     ui.spacing_mut().item_spacing.y = 0.0;
 }
