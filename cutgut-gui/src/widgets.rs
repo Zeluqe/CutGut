@@ -21,6 +21,9 @@ pub enum BtnKind {
     Secondary,
     Ghost,
     Danger,
+    /// A clear positive action, painted in the palette's green rather than
+    /// borrowing the user's accent.
+    Success,
     /// Borderless glass button: a faint white wash that brightens on
     /// hover (used by the audio popover header).
     Glass,
@@ -1463,6 +1466,15 @@ fn modal_button_impl(
             icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.22),
             palette.danger,
         ),
+        BtnKind::Success => (
+            palette.good,
+            icons::lerp_color(palette.good, Color32::WHITE, 0.10),
+            if palette.dark {
+                palette.canvas
+            } else {
+                Color32::WHITE
+            },
+        ),
         BtnKind::Ghost => (
             Color32::TRANSPARENT,
             Color32::from_white_alpha(10),
@@ -1480,6 +1492,7 @@ fn modal_button_impl(
         icons::lerp_color(base, palette.well, 0.55)
     };
     ui.painter().rect_filled(rect, radius, fill);
+    ui.painter().add(theme::glass_gloss(rect, radius, palette));
     let color = if enabled {
         color
     } else {
@@ -2785,6 +2798,16 @@ pub fn segmented(
 /// Settings row: the label sits on the left and the switch is pushed to the right
 /// edge, so every control in the dialog ends on the same vertical line.
 pub fn switch_row(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
+    switch_row_impl(ui, value, label, None)
+}
+
+/// A switch row whose label carries a pinned `(i)` explainer. The hint lives
+/// behind the icon instead of under the row, so the page stays scannable.
+pub fn switch_row_info(ui: &mut Ui, value: &mut bool, label: &str, tip: &str) -> Response {
+    switch_row_impl(ui, value, label, Some(tip))
+}
+
+fn switch_row_impl(ui: &mut Ui, value: &mut bool, label: &str, tip: Option<&str>) -> Response {
     // The row lights up as one surface on hover: a quiet separator instead of
     // a rule under every line.
     let palette = Palette::get(ui);
@@ -2794,6 +2817,9 @@ pub fn switch_row(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
     let inner = ui
         .horizontal(|ui| {
             ui.label(label);
+            if let Some(tip) = tip {
+                info_button(ui, &palette, palette.accent, 20.0, tip);
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 switch_impl(ui, value, label)
             })
@@ -2822,6 +2848,122 @@ pub fn switch_row(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
         );
     }
     inner
+}
+
+/// Circled `i` with a pinned explainer: clicking the icon opens the hint,
+/// clicking it again (or anywhere outside) closes it. Unlike a hover tooltip it
+/// survives the pointer leaving the icon, so a long paragraph can be read.
+pub fn info_button(
+    ui: &mut Ui,
+    palette: &Palette,
+    hover: Color32,
+    height: f32,
+    text: &str,
+) -> Response {
+    let pin_key = egui::Id::new("pinned_info_tooltip");
+    let (rect, response) = ui.allocate_exact_size(vec2(22.0, height), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Info"));
+
+    let pinned = ui
+        .ctx()
+        .data(|data| data.get_temp::<Option<egui::Id>>(pin_key))
+        .flatten();
+    if response.clicked() {
+        let next = if pinned == Some(response.id) {
+            None
+        } else {
+            Some(response.id)
+        };
+        ui.ctx().data_mut(|data| data.insert_temp(pin_key, next));
+    }
+    let is_pinned = ui
+        .ctx()
+        .data(|data| data.get_temp::<Option<egui::Id>>(pin_key))
+        .flatten()
+        == Some(response.id);
+    let ink = if response.hovered() || is_pinned {
+        hover
+    } else {
+        palette.muted
+    };
+    ui.painter()
+        .circle_stroke(rect.center(), 6.25, egui::Stroke::new(1.2_f32, ink));
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "i",
+        egui::FontId::proportional(11.0),
+        ink,
+    );
+
+    if is_pinned {
+        let tip_rect = pinned_info_tooltip(ui, &response, palette, text);
+        let clicked = ui.input(|input| input.pointer.any_click());
+        let outside = clicked
+            && ui
+                .input(|input| input.pointer.interact_pos())
+                .is_some_and(|pos| !response.rect.contains(pos) && !tip_rect.contains(pos));
+        if outside || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            ui.ctx()
+                .data_mut(|data| data.remove_temp::<Option<egui::Id>>(pin_key));
+        }
+    }
+    response
+}
+
+fn pinned_info_tooltip(ui: &Ui, response: &Response, palette: &Palette, text: &str) -> Rect {
+    const MAX_WIDTH: f32 = 292.0;
+    const PAD_X: f32 = 12.0;
+    const PAD_TOP: f32 = 10.0;
+    const PAD_BOTTOM: f32 = 9.0;
+    const ARROW_H: f32 = 5.0;
+    let galley = ui.painter().layout(
+        text.to_owned(),
+        egui::FontId::proportional(12.0),
+        palette.text,
+        MAX_WIDTH - PAD_X * 2.0,
+    );
+    let text_size = galley.size();
+    let width = (text_size.x + PAD_X * 2.0).clamp(140.0, MAX_WIDTH);
+    let mut tooltip = egui::Tooltip::for_widget(response);
+    tooltip.popup = tooltip
+        .popup
+        .align(egui::RectAlign::TOP)
+        .align_alternatives(&[])
+        .gap(8.0)
+        .width(width)
+        .frame(egui::Frame::NONE);
+    tooltip
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(width, PAD_TOP + text_size.y + PAD_BOTTOM + ARROW_H),
+                Sense::hover(),
+            );
+            let bubble = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - ARROW_H));
+            ui.painter()
+                .add(theme::glass_menu_surface(bubble, 7, *palette));
+            ui.painter().galley(
+                pos2(rect.left() + PAD_X, rect.top() + PAD_TOP),
+                galley,
+                palette.text,
+            );
+            let cx = rect.center().x;
+            let base = bubble.bottom() - 1.0;
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(cx - 4.0, base),
+                    pos2(cx + 4.0, base),
+                    pos2(cx, rect.bottom()),
+                ],
+                theme::glass_menu(*palette),
+                egui::Stroke::NONE,
+            ));
+            rect
+        })
+        .map(|shown| shown.inner)
+        .unwrap_or(Rect::NOTHING)
 }
 
 fn switch_impl(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
@@ -3497,7 +3639,7 @@ mod tests {
         let _ = frame(click(pos2(35.0, 20.0), true));
         let _ = frame(click(pos2(35.0, 20.0), false));
         let rendered = frame(vec![]);
-        let glass = Color32::from_rgba_unmultiplied(19, 19, 23, 214);
+        let glass = theme::glass_menu(theme::Palette::for_context(&ctx, true));
         assert!(rendered.shapes.iter().any(|shape| match &shape.shape {
             Shape::Rect(rect) => rect.fill == glass,
             Shape::Vec(shapes) => shapes

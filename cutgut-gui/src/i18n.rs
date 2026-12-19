@@ -2959,13 +2959,6 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Discord (separate track)"
             }
         }
-        "recorder_discord_on_always" => {
-            if pl {
-                "Discord jest już na liście „Zawsze nagrywaj” powyżej, więc ten przełącznik nie jest potrzebny."
-            } else {
-                "Discord is already on the Always capture list above, so this switch is not needed."
-            }
-        }
         "recorder_discord_on_never" => {
             if pl {
                 "Discord jest na liście „Nigdy nie nagrywaj”, więc osobny utwór dla niego nie powstanie."
@@ -3428,6 +3421,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Przenies do..."
             } else {
                 "Move to..."
+            }
+        }
+        "move" => {
+            if pl {
+                "Przenieś"
+            } else {
+                "Move"
             }
         }
         "current_folder" => {

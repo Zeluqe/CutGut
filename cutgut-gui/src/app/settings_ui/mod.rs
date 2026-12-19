@@ -504,7 +504,10 @@ impl CutGutApp {
                 );
                 // Both washes are queued behind the content: the sheet reads as a
                 // material, while the text on it stays exactly as crisp.
-                ui.painter().set(sheen, theme::glass_sheen(full, palette));
+                ui.painter().set(
+                    sheen,
+                    theme::glass_sheen(full, theme::modal::RADIUS, palette),
+                );
                 ui.painter()
                     .set(grain, theme::glass_grain(ui.ctx(), full, palette));
                 let band = egui::Rect::from_min_max(full.min, egui::pos2(split_x, full.max.y));
@@ -755,41 +758,9 @@ fn section_heading(ui: &mut egui::Ui, label: &str) -> egui::Response {
     )
 }
 
-/// Circled-i explainer button: one treatment everywhere (encoder
-/// picker, audio list editors) — muted at rest, accent on hover.
-/// `height` only sizes the hit area; the circle itself never changes.
-/// Returns true when clicked.
-fn circled_info_button(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    hover: egui::Color32,
-    height: f32,
-) -> bool {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, height), egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let ink = if response.hovered() {
-        hover
-    } else {
-        palette.muted
-    };
-    // Kept small (12.5 px across) so the badge sits at the same visual
-    // weight as the other iconography instead of shouting over it; the
-    // 22 px hit area above stays generous.
-    ui.painter()
-        .circle_stroke(rect.center(), 6.25, egui::Stroke::new(1.2_f32, ink));
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "i",
-        egui::FontId::proportional(11.0),
-        ink,
-    );
-    response.clicked()
-}
-
-/// A subheading that separates a group of settings: an accent tick, the
-/// group name in tracked-out mono, and a hairline running to the card edge,
-/// so Buffer / Audio / Video read as chapter titles, not just labels.
+/// A subheading that separates a group of settings: an accent tick and the
+/// group name in tracked-out mono, so Buffer / Audio / Video read as chapter
+/// titles, not just labels. No hairline: the tick carries the hierarchy.
 fn group_heading(ui: &mut egui::Ui, label: &str) {
     let palette = Palette::get(ui);
     ui.horizontal(|ui| {
@@ -797,20 +768,11 @@ fn group_heading(ui: &mut egui::Ui, label: &str) {
         let (tick, _) = ui.allocate_exact_size(egui::vec2(14.0, 16.0), egui::Sense::hover());
         let bar = egui::Rect::from_center_size(tick.center(), egui::vec2(14.0, 3.0));
         ui.painter().rect_filled(bar, 1, palette.accent);
-        let response = ui.label(
+        ui.label(
             theme::mono(label.to_uppercase())
                 .size(11.5)
                 .extra_letter_spacing(0.35)
                 .color(palette.text),
-        );
-        let (line, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width().max(0.0), 16.0),
-            egui::Sense::hover(),
-        );
-        ui.painter().hline(
-            line.x_range(),
-            response.rect.center().y,
-            egui::Stroke::new(1.0_f32, palette.line),
         );
     });
 }
@@ -822,6 +784,24 @@ fn group_heading(ui: &mut egui::Ui, label: &str) {
 fn settings_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.label(label);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui))
+            .inner
+    })
+    .inner
+}
+
+/// A settings row whose label carries a pinned `(i)` explainer. The hint is
+/// read on demand instead of taking a line under every control.
+fn settings_row_info<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    tip: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let palette = Palette::get(ui);
+    ui.horizontal(|ui| {
+        ui.label(label);
+        widgets::info_button(ui, &palette, palette.accent, 20.0, tip);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui))
             .inner
     })

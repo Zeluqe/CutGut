@@ -646,17 +646,18 @@ impl CutGutApp {
                 }
             };
             ui.label(RichText::new(status).size(12.0).color(palette.muted));
-            ui.label(
-                RichText::new(t(lang, "recorder_hint"))
-                    .size(12.0)
-                    .color(palette.muted),
-            );
             ui.add_space(4.0);
             // The master switch owns the process lifecycle directly:
             // on spawns the recorder, off terminates it (see
             // `CutGutApp::set_recorder_enabled`).
             let mut enabled = self.settings.recorder.enabled;
-            if widgets::switch_row(ui, &mut enabled, t(lang, "recorder_enable")).changed()
+            if widgets::switch_row_info(
+                ui,
+                &mut enabled,
+                t(lang, "recorder_enable"),
+                t(lang, "recorder_hint"),
+            )
+            .changed()
                 && enabled != self.settings.recorder.enabled
             {
                 self.set_recorder_enabled(enabled);
@@ -816,20 +817,17 @@ impl CutGutApp {
                     // start; on, capture moves to the focused window's
                     // monitor (see the hint).
                     let mut follow = self.settings.recorder.monitor_follow_focus;
-                    if widgets::switch_row(ui, &mut follow, t(lang, "recorder_monitor_follow"))
-                        .changed()
+                    if widgets::switch_row_info(
+                        ui,
+                        &mut follow,
+                        t(lang, "recorder_monitor_follow"),
+                        t(lang, "recorder_monitor_auto_hint"),
+                    )
+                    .changed()
                     {
                         self.settings.recorder.monitor_follow_focus = follow;
                         changed = true;
                         restart = true;
-                    }
-                    if self.settings.recorder.monitor_follow_focus {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_monitor_auto_hint"))
-                                .size(11.0)
-                                .color(palette.muted),
-                        );
-                        ui.add_space(2.0);
                     }
                 }
                 // Games-only mode: while the bare desktop is focused the
@@ -837,24 +835,17 @@ impl CutGutApp {
                 // it begins automatically when a game/app is focused.
                 {
                     let mut only_in_games = self.settings.recorder.only_in_games;
-                    if widgets::switch_row(
+                    if widgets::switch_row_info(
                         ui,
                         &mut only_in_games,
                         t(lang, "recorder_only_in_games"),
+                        t(lang, "recorder_only_in_games_hint"),
                     )
                     .changed()
                     {
                         self.settings.recorder.only_in_games = only_in_games;
                         changed = true;
                         restart = true;
-                    }
-                    if self.settings.recorder.only_in_games {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_only_in_games_hint"))
-                                .size(11.0)
-                                .color(palette.muted),
-                        );
-                        ui.add_space(2.0);
                     }
                 }
                 // Smart Idle Pause: after 15 s without input or audible
@@ -863,10 +854,11 @@ impl CutGutApp {
                 // is kept across the pause.
                 {
                     let mut pause_on_idle = self.settings.recorder.pause_on_idle;
-                    if widgets::switch_row(
+                    if widgets::switch_row_info(
                         ui,
                         &mut pause_on_idle,
                         t(lang, "recorder_pause_on_idle"),
+                        t(lang, "recorder_pause_on_idle_hint"),
                     )
                     .changed()
                     {
@@ -874,81 +866,68 @@ impl CutGutApp {
                         changed = true;
                         restart = true;
                     }
-                    if self.settings.recorder.pause_on_idle {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_pause_on_idle_hint"))
-                                .size(11.0)
-                                .color(palette.muted),
-                        );
-                        ui.add_space(2.0);
-                    }
                 }
                 ui.add_space(14.0);
                 group_heading(ui, t(lang, "recorder_group_audio"));
                 ui.add_space(6.0);
-                settings_row(ui, t(lang, "recorder_audio"), |ui| {
-                    let current = t(
-                        lang,
-                        match self.settings.recorder.audio_mode {
-                            1 => "recorder_audio_system",
-                            2 => "recorder_audio_apps",
-                            _ => "recorder_audio_both",
-                        },
-                    );
-                    widgets::settings_combo(ui, "recorder_audio_mode", current, 198.0, |ui| {
-                        for (mode, label) in [
-                            (0u8, "recorder_audio_both"),
-                            (2u8, "recorder_audio_apps"),
-                            (1u8, "recorder_audio_system"),
-                        ] {
-                            let selected = self.settings.recorder.audio_mode == mode;
-                            if widgets::menu_row_sized(
-                                ui,
-                                None,
-                                t(lang, label),
-                                selected,
-                                None,
-                                22.0,
-                                7.0,
-                            )
-                            .clicked()
-                                && !selected
-                            {
-                                self.settings.recorder.audio_mode = mode;
-                                changed = true;
-                                restart = true;
+                settings_row_info(
+                    ui,
+                    t(lang, "recorder_audio"),
+                    t(lang, "recorder_audio_both_hint"),
+                    |ui| {
+                        let current = t(
+                            lang,
+                            match self.settings.recorder.audio_mode {
+                                1 => "recorder_audio_system",
+                                2 => "recorder_audio_apps",
+                                _ => "recorder_audio_both",
+                            },
+                        );
+                        widgets::settings_combo(ui, "recorder_audio_mode", current, 198.0, |ui| {
+                            for (mode, label) in [
+                                (0u8, "recorder_audio_both"),
+                                (2u8, "recorder_audio_apps"),
+                                (1u8, "recorder_audio_system"),
+                            ] {
+                                let selected = self.settings.recorder.audio_mode == mode;
+                                if widgets::menu_row_sized(
+                                    ui,
+                                    None,
+                                    t(lang, label),
+                                    selected,
+                                    None,
+                                    22.0,
+                                    7.0,
+                                )
+                                .clicked()
+                                    && !selected
+                                {
+                                    self.settings.recorder.audio_mode = mode;
+                                    changed = true;
+                                    restart = true;
+                                }
                             }
-                        }
-                    });
-                });
-                if self.settings.recorder.audio_mode == 0 {
-                    ui.label(
-                        RichText::new(t(lang, "recorder_audio_both_hint"))
-                            .size(11.0)
-                            .color(palette.muted),
-                    );
-                    ui.add_space(2.0);
-                }
+                        });
+                    },
+                );
                 if self.settings.recorder.audio_mode != 1 {
                     let mut auto = self.settings.recorder.audio_auto_detect;
-                    if widgets::switch_row(ui, &mut auto, t(lang, "recorder_audio_auto")).changed()
+                    if widgets::switch_row_info(
+                        ui,
+                        &mut auto,
+                        t(lang, "recorder_audio_auto"),
+                        t(lang, "recorder_audio_auto_hint"),
+                    )
+                    .changed()
                         && auto != self.settings.recorder.audio_auto_detect
                     {
                         self.settings.recorder.audio_auto_detect = auto;
                         changed = true;
                         restart = true;
                     }
-                    if self.settings.recorder.audio_auto_detect {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_audio_auto_hint"))
-                                .size(11.0)
-                                .color(palette.muted),
-                        );
-                        ui.add_space(2.0);
-                    }
                     // Threshold + app lists sit under Auto-detect as a
-                    // subordinate group: indented, with a hairline down
-                    // the left edge like a tree branch.
+                    // subordinate group: indented like a tree branch, with
+                    // no rule to keep the surface borderless.
                     let threshold_db = &mut self.settings.recorder.audio_threshold_db;
                     let include_input = &mut self.audio_include_input;
                     let exclude_input = &mut self.audio_exclude_input;
@@ -959,54 +938,55 @@ impl CutGutApp {
                         ui.add_space(14.0);
                         let resp = ui.allocate_ui(egui::vec2(group_w, 0.0), |ui| {
                             let resp = ui.vertical(|ui| {
-                                settings_row(ui, t(lang, "recorder_audio_threshold"), |ui| {
-                                    // Peak gate (dBFS): apps quieter than this count
-                                    // as silent and earn no track of their own.
-                                    let previous = *threshold_db;
-                                    let (label_rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(92.0, widgets::SETTINGS_CONTROL_HEIGHT),
-                                        egui::Sense::hover(),
-                                    );
-                                    ui.painter().text(
-                                        label_rect.right_center(),
-                                        egui::Align2::RIGHT_CENTER,
-                                        format!("{} dB", previous.round() as i32),
-                                        egui::FontId::proportional(12.5),
-                                        palette.text,
-                                    );
-                                    let mut db = previous;
-                                    let slider = widgets::thin_slider(
-                                        ui,
-                                        &mut db,
-                                        -60.0,
-                                        0.0,
-                                        96.0,
-                                        palette.control_accent,
-                                    );
-                                    let db = db.round().clamp(-60.0, 0.0);
-                                    if slider.changed() && db != previous {
-                                        *threshold_db = db;
-                                    }
-                                    if slider.changed()
-                                        && db != previous
-                                        && (slider.drag_stopped() || !slider.dragged())
-                                    {
-                                        changed = true;
-                                        restart = true;
-                                    }
-                                });
-                                ui.label(
-                                    RichText::new(t(lang, "recorder_audio_threshold_hint"))
-                                        .size(11.0)
-                                        .color(palette.muted),
+                                settings_row_info(
+                                    ui,
+                                    t(lang, "recorder_audio_threshold"),
+                                    t(lang, "recorder_audio_threshold_hint"),
+                                    |ui| {
+                                        // Peak gate (dBFS): apps quieter than this count
+                                        // as silent and earn no track of their own.
+                                        let previous = *threshold_db;
+                                        let (label_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(92.0, widgets::SETTINGS_CONTROL_HEIGHT),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().text(
+                                            label_rect.right_center(),
+                                            egui::Align2::RIGHT_CENTER,
+                                            format!("{} dB", previous.round() as i32),
+                                            egui::FontId::proportional(12.5),
+                                            palette.text,
+                                        );
+                                        let mut db = previous;
+                                        let slider = widgets::thin_slider(
+                                            ui,
+                                            &mut db,
+                                            -60.0,
+                                            0.0,
+                                            96.0,
+                                            palette.control_accent,
+                                        );
+                                        let db = db.round().clamp(-60.0, 0.0);
+                                        if slider.changed() && db != previous {
+                                            *threshold_db = db;
+                                        }
+                                        if slider.changed()
+                                            && db != previous
+                                            && (slider.drag_stopped() || !slider.dragged())
+                                        {
+                                            changed = true;
+                                            restart = true;
+                                        }
+                                    },
                                 );
                                 ui.add_space(8.0);
                                 let picker_was_open = self.audio_include_picker_open
                                     || self.audio_exclude_picker_open;
                                 // Always-capture (left, green) and never-capture
-                                // (right, red) side by side, split by a hairline.
-                                // The content column is a fixed 520 px, so each
-                                // editor gets ~252 px — enough for name + dB + add.
+                                // (right, red) side by side, separated by a plain
+                                // gap. The content column is a fixed 520 px, so
+                                // each editor gets ~252 px — enough for name +
+                                // dB + add.
                                 // Bindings are pre-taken so the editor closures can
                                 // capture plain locals instead of `self` fields.
                                 let include_list = &mut self.settings.recorder.audio_include_apps;
@@ -1019,19 +999,14 @@ impl CutGutApp {
                                 // Both tag boxes stretch to the taller one's height
                                 // (measured last frame) so their bottoms align.
                                 let tag_box_target = (*include_box_h).max(*exclude_box_h);
-                                let list_info = &mut self.audio_list_info;
                                 let qa_scroll = self.audio_lists_qa_scroll;
                                 let apps_cache = &mut self.audio_apps_cache;
                                 let app_icons = self.gallery.game_icons();
-                                let col_w = (ui.available_width() - 17.0) / 2.0;
-                                let mut sep_x = 0.0f32;
-                                let mut cols_top = 0.0f32;
-                                let mut cols_bottom = 0.0f32;
+                                let col_w = (ui.available_width() - 16.0) / 2.0;
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
                                     // `allocate_ui` inherits the horizontal layout,
-                                    // so each column re-declares a vertical one and
-                                    // reports its real rect for the separator line.
+                                    // so each column re-declares a vertical one.
                                     let left = ui.allocate_ui(egui::vec2(col_w, 0.0), |ui| {
                                         let resp = ui.vertical(|ui| {
                                             app_list_editor(
@@ -1047,25 +1022,16 @@ impl CutGutApp {
                                                 tag_box_target,
                                                 &mut *include_box_h,
                                                 palette.good,
-                                                list_info,
                                                 qa_scroll,
                                             )
                                         });
-                                        (resp.inner, resp.response.rect)
+                                        resp.inner
                                     });
-                                    if left.inner.0 {
+                                    if left.inner {
                                         changed = true;
                                         restart = true;
                                     }
-                                    cols_top = left.inner.1.top();
-                                    cols_bottom = left.inner.1.bottom();
-                                    ui.add_space(8.0);
-                                    let (sep_slot, _) = ui.allocate_exact_size(
-                                        egui::vec2(1.0, 0.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    sep_x = sep_slot.center().x;
-                                    ui.add_space(8.0);
+                                    ui.add_space(16.0);
                                     let right = ui.allocate_ui(egui::vec2(col_w, 0.0), |ui| {
                                         let resp = ui.vertical(|ui| {
                                             app_list_editor(
@@ -1081,26 +1047,16 @@ impl CutGutApp {
                                                 tag_box_target,
                                                 &mut *exclude_box_h,
                                                 palette.danger,
-                                                list_info,
                                                 false,
                                             )
                                         });
-                                        (resp.inner, resp.response.rect)
+                                        resp.inner
                                     });
-                                    if right.inner.0 {
+                                    if right.inner {
                                         changed = true;
                                         restart = true;
                                     }
-                                    cols_bottom = cols_bottom.max(right.inner.1.bottom());
                                 });
-                                ui.painter().rect_filled(
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(sep_x, cols_top),
-                                        egui::pos2(sep_x + 1.0, cols_bottom),
-                                    ),
-                                    0,
-                                    palette.line,
-                                );
                                 if *include_picker && !picker_was_open {
                                     *apps_cache = crate::recorder_engine::list_audio_session_apps();
                                 }
@@ -1237,11 +1193,7 @@ impl CutGutApp {
                         list.iter().any(|stem| stem.eq_ignore_ascii_case("discord"))
                     };
                     if discord_listed(&self.settings.recorder.audio_include_apps) {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_discord_on_always"))
-                                .size(11.5)
-                                .color(palette.muted),
-                        );
+                        // Already visible as a chip in the Always list above.
                     } else if discord_listed(&self.settings.recorder.audio_exclude_apps) {
                         ui.label(
                             RichText::new(t(lang, "recorder_discord_on_never"))
@@ -1301,17 +1253,23 @@ impl CutGutApp {
                             }
                         }
                     });
-                    // Circled-i explainer next to the encoder picker:
-                    // clicking it opens a centered dialog spelling out
-                    // what each choice costs (see `encoder_info_window`).
-                    if circled_info_button(
+                    // Circled-i explainer next to the encoder picker. It
+                    // pins a tooltip instead of covering the page with a
+                    // dialog, so the settings stay visible while reading.
+                    let info = format!(
+                        "{}: {}\n\nNVENC · AMF · QSV: {}\n\nCPU: {}",
+                        t(lang, "recorder_encoder_auto"),
+                        t(lang, "recorder_encoder_info_auto"),
+                        t(lang, "recorder_encoder_info_hw"),
+                        t(lang, "recorder_encoder_info_cpu"),
+                    );
+                    widgets::info_button(
                         ui,
                         &palette,
                         palette.accent,
                         widgets::SETTINGS_CONTROL_HEIGHT,
-                    ) {
-                        self.encoder_info_open = !self.encoder_info_open;
-                    }
+                        &info,
+                    );
                 });
                 settings_row(ui, t(lang, "recorder_format"), |ui| {
                     let current = t(
@@ -1445,19 +1403,19 @@ impl CutGutApp {
                 // NVIDIA-style layout: clips land in a subfolder named
                 // after the game/app inside the clips folder.
                 let mut organize = self.settings.recorder.organize_by_app;
-                if widgets::switch_row(ui, &mut organize, t(lang, "recorder_organize_by_app"))
-                    .changed()
+                if widgets::switch_row_info(
+                    ui,
+                    &mut organize,
+                    t(lang, "recorder_organize_by_app"),
+                    t(lang, "recorder_organize_by_app_hint"),
+                )
+                .changed()
                     && organize != self.settings.recorder.organize_by_app
                 {
                     self.settings.recorder.organize_by_app = organize;
                     changed = true;
                     restart = true;
                 }
-                ui.label(
-                    RichText::new(t(lang, "recorder_organize_by_app_hint"))
-                        .size(11.0)
-                        .color(palette.muted),
-                );
                 ui.add_space(4.0);
                 // Storage budget for this very folder and what happens
                 // when a clip pushes it over (GUI-side enforcement, so
@@ -1518,56 +1476,7 @@ impl CutGutApp {
         if restart_now || restart {
             self.restart_recorder();
         }
-        if self.encoder_info_open {
-            self.encoder_info_window(ui, lang);
-        }
-        if self.audio_list_info.is_some() {
-            self.audio_list_info_window(ui, lang);
-        }
         changed
-    }
-
-    /// Centered encoder explainer, opened by the circled-i button.
-    /// A modal, not a hover tooltip: it sits in the middle of the
-    /// window, fully opaque, with bold lead-ins per choice, and
-    /// closes on backdrop click, Esc, or the Close button — so it
-    /// never overlaps the settings rows behind it.
-    fn encoder_info_window(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        let palette = Palette::get(ui);
-        let mut close = false;
-        let modal = widgets::modal("recorder_encoder_info", palette).show(ui.ctx(), |ui| {
-            ui.set_width(380.0);
-            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            widgets::modal_header(ui, Icon::Clapper, t(lang, "recorder_encoder"), None);
-            widgets::modal_body(ui, |ui| {
-                for (lead, body) in [
-                    (
-                        t(lang, "recorder_encoder_auto"),
-                        t(lang, "recorder_encoder_info_auto"),
-                    ),
-                    (
-                        "NVENC \u{b7} AMF \u{b7} QSV",
-                        t(lang, "recorder_encoder_info_hw"),
-                    ),
-                    ("CPU", t(lang, "recorder_encoder_info_cpu")),
-                ] {
-                    ui.label(RichText::new(lead).strong().size(13.0).color(palette.text));
-                    ui.label(RichText::new(body).size(12.5).color(palette.muted));
-                    ui.add_space(6.0);
-                }
-            });
-            close = widgets::modal_actions(
-                ui,
-                &[widgets::ModalAction::new(
-                    Icon::Close,
-                    t(lang, "close"),
-                    BtnKind::Secondary,
-                )],
-            ) == Some(0);
-        });
-        if close || modal.should_close() {
-            self.encoder_info_open = false;
-        }
     }
 
     pub(super) fn update_settings(&mut self, ui: &mut egui::Ui, lang: Lang) -> bool {

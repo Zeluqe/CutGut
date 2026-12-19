@@ -221,9 +221,6 @@ pub struct CutGutApp {
     github_mark: Option<TextureHandle>,
     /// Storage section shows a pie chart instead of the bar.
     storage_pie: bool,
-    /// Encoder explainer (the circled-i by the encoder picker): a
-    /// click toggles a centered modal; it is not a hover tooltip.
-    encoder_info_open: bool,
     /// Small textures of the background themes, decoded the first time the picker
     /// is opened and reused afterwards.
     theme_thumbs: std::collections::HashMap<&'static str, egui::TextureHandle>,
@@ -273,9 +270,6 @@ pub struct CutGutApp {
     /// Screenshot-QA hook (`CUTGUT_AUDIO_PICKERS`): keep the include
     /// list editor scrolled to the top of the settings page.
     audio_lists_qa_scroll: bool,
-    /// Which audio list editor's explainer modal is open (title +
-    /// hint i18n keys), opened by its circled-i button.
-    audio_list_info: Option<(&'static str, &'static str)>,
     /// Per-track export toggles for multi-track clips (recorder clips carry
     /// one track per application plus the microphone). `None` for ordinary
     /// single-track sources.
@@ -425,7 +419,6 @@ impl CutGutApp {
             ribbon_paper: None,
             github_mark: None,
             storage_pie: false,
-            encoder_info_open: false,
             theme_thumbs: std::collections::HashMap::new(),
             gallery,
             recorder: RecorderService::new(),
@@ -448,7 +441,6 @@ impl CutGutApp {
             audio_include_box_height: 0.0,
             audio_exclude_box_height: 0.0,
             audio_lists_qa_scroll: false,
-            audio_list_info: None,
             audio_exclude_picker_open: false,
             audio_track_selection: None,
             audio_track_gains: None,
@@ -530,10 +522,6 @@ impl CutGutApp {
             }
             if args.iter().any(|arg| arg == "--clips") {
                 app.settings_page = SettingsPage::Clips;
-                // Screenshot hook: open the encoder explainer dialog.
-                if qa_env("CUTGUT_ENCODER_INFO").is_some() {
-                    app.encoder_info_open = true;
-                }
                 // Screenshot hook: open both audio app pickers and
                 // scroll the include editor into view.
                 if qa_env("CUTGUT_AUDIO_PICKERS").is_some() {
@@ -541,10 +529,6 @@ impl CutGutApp {
                     app.audio_exclude_picker_open = true;
                     app.audio_apps_cache = crate::recorder_engine::list_audio_session_apps();
                     app.audio_lists_qa_scroll = true;
-                }
-                if qa_env("CUTGUT_AUDIO_INFO").is_some() {
-                    app.audio_list_info =
-                        Some(("recorder_audio_include", "recorder_audio_include_hint"));
                 }
             }
             if args.get(3).map(|s| s.as_str()) == Some("--gallery") {
