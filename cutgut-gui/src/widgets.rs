@@ -396,10 +396,10 @@ pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// capsule's content row so it can pin the trim group to the exact centre and
 /// the frame controls to the right edge while the playback group starts left.
 pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
-    // The editor transport is a bare control row: no pill background, no
-    // rounding and no vertical padding, so it sits flush in its 34 px band.
+    // The editor transport is a bare control row: no rounding, no vertical
+    // padding, and a deep veil so the controls read as hardware on glass.
     egui::Frame::new()
-        .fill(Color32::TRANSPARENT)
+        .fill(Color32::from_rgba_unmultiplied(4, 5, 7, 200))
         .stroke(Stroke::NONE)
         .corner_radius(0)
         .inner_margin(egui::Margin::symmetric(6, 0))
@@ -407,7 +407,7 @@ pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) ->
             ui.spacing_mut().item_spacing.x = 5.0;
             ui.set_min_width(ui.available_width());
             let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+                ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
             let mut row = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(rect)
@@ -523,14 +523,21 @@ pub fn capsule_label_button(
         ui.painter()
             .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), palette.text);
     let width = capsule_label_button_width(ui, label);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
     let fill = if active {
         palette.accent_tint
     } else {
+        // Hover adds to the resting wash instead of replacing it, so the
+        // raised button visibly brightens under the pointer.
         let wash = capsule_wash(ui, &response);
         if wash.a() > 0 {
-            wash
+            Color32::from_rgba_unmultiplied(
+                wash.r(),
+                wash.g(),
+                wash.b(),
+                (wash.a() as u16 + rest_fill.a() as u16).min(255) as u8,
+            )
         } else {
             rest_fill
         }
@@ -593,7 +600,7 @@ pub fn capsule_trim_point(
         .size()
         .x;
     let width = capsule_trim_point_width(ui, label, time);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
     response.widget_info(|| {
         WidgetInfo::labeled(
             WidgetType::Button,
