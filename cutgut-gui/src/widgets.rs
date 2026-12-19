@@ -12,6 +12,9 @@ pub const TOOLBAR_HEIGHT: f32 = 34.0;
 pub(crate) const SETTINGS_CONTROL_HEIGHT: f32 = 28.0;
 pub(crate) const SETTINGS_CONTROLS_TAG: &str = "settings_controls";
 const TOOLBAR_TINT: f32 = 0.065;
+/// Solid destructive fill (the move sheet's Cancel): a deep red with white
+/// text, the same in both themes.
+const DANGER_SOLID: Color32 = Color32::from_rgb(196, 83, 83);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnKind {
@@ -24,9 +27,6 @@ pub enum BtnKind {
     /// Solid danger fill, for destructive actions that carry the same weight
     /// as the affirmative accent button.
     DangerSolid,
-    /// A clear positive action, painted in the palette's green rather than
-    /// borrowing the user's accent.
-    Success,
     /// Borderless glass button: a faint white wash that brightens on
     /// hover (used by the audio popover header).
     Glass,
@@ -55,15 +55,6 @@ impl<'a> ModalAction<'a> {
         self.enabled = enabled;
         self
     }
-}
-
-pub fn heading(ui: &mut Ui, icon: Icon, label: &str) {
-    let palette = Palette::get(ui);
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::hover());
-        icons::paint(ui.painter(), icon, rect, palette.accent, 1.55);
-        ui.label(RichText::new(label).size(16.0).strong());
-    });
 }
 
 fn action_color(icon: Icon, palette: Palette) -> Color32 {
@@ -514,14 +505,16 @@ pub fn capsule_label_button_width(ui: &Ui, label: &str) -> f32 {
     10.0 + 15.0 + 5.0 + galley.size().x + 10.0
 }
 
-/// Icon plus text, still transparent at rest: the editor's trim-playback
-/// control inside the same capsule.
+/// Icon plus text: the editor's trim-playback control inside the same
+/// capsule. `rest_fill` is the background painted while the button is idle
+/// (transparent for a fully flat control, a faint wash for a raised one).
 pub fn capsule_label_button(
     ui: &mut Ui,
     icon: Icon,
     label: &str,
     active: bool,
     radius: CornerRadius,
+    rest_fill: Color32,
 ) -> Response {
     let palette = Palette::get(ui);
     let galley =
@@ -533,7 +526,12 @@ pub fn capsule_label_button(
     let fill = if active {
         palette.accent_tint
     } else {
-        capsule_wash(ui, &response)
+        let wash = capsule_wash(ui, &response);
+        if wash.a() > 0 {
+            wash
+        } else {
+            rest_fill
+        }
     };
     if active || fill.a() > 0 {
         ui.painter().rect_filled(rect, radius, fill);
@@ -1081,13 +1079,9 @@ pub fn icon_button_sized(
             icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.22),
         ),
         BtnKind::DangerSolid => (
-            palette.danger,
-            icons::lerp_color(palette.danger, Color32::WHITE, 0.10),
-            if palette.dark {
-                palette.canvas
-            } else {
-                Color32::WHITE
-            },
+            DANGER_SOLID,
+            Color32::WHITE,
+            icons::lerp_color(DANGER_SOLID, Color32::WHITE, 0.10),
         ),
         BtnKind::Ghost => (
             Color32::TRANSPARENT,
@@ -1195,12 +1189,28 @@ struct PendingHeader {
     icon: Icon,
     title: String,
     trailing: Option<String>,
+    /// Draw the trailing text as a count pill instead of plain right-aligned
+    /// text.
+    pill: bool,
 }
 
 /// Full-width header strip. Top corners follow the sheet, bottom corners are
 /// square so the strip meets the body without a seam or a hairline.
 pub fn modal_header(ui: &mut Ui, icon: Icon, title: &str, trailing: Option<&str>) {
     modal_header_sized(ui, icon, title, trailing, theme::modal::HEADER_HEIGHT);
+}
+
+/// Header whose trailing text sits in a rounded count pill rather than as
+/// plain right-aligned text.
+pub fn modal_header_pill(ui: &mut Ui, icon: Icon, title: &str, trailing: &str) {
+    modal_header_impl(
+        ui,
+        icon,
+        title,
+        Some(trailing),
+        theme::modal::HEADER_HEIGHT,
+        true,
+    );
 }
 
 /// Header strip with an explicit height, for sheets that need a taller band
@@ -1211,6 +1221,17 @@ pub fn modal_header_sized(
     title: &str,
     trailing: Option<&str>,
     height: f32,
+) {
+    modal_header_impl(ui, icon, title, trailing, height, false);
+}
+
+fn modal_header_impl(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    trailing: Option<&str>,
+    height: f32,
+    pill: bool,
 ) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let shape = ui.painter().add(egui::Shape::Noop);
@@ -1224,6 +1245,7 @@ pub fn modal_header_sized(
                 icon,
                 title: title.to_owned(),
                 trailing: trailing.map(str::to_owned),
+                pill,
             }),
         );
     });
@@ -1267,13 +1289,32 @@ fn flush_modal_header(ui: &mut Ui) {
         palette.text,
     );
     if let Some(trailing) = pending.trailing {
-        painter.text(
-            pos2(rect.right() - theme::modal::PAD as f32, rect.center().y),
-            Align2::RIGHT_CENTER,
-            trailing,
-            FontId::proportional(11.5),
-            palette.muted,
-        );
+        if pending.pill {
+            let galley =
+                painter.layout_no_wrap(trailing, FontId::proportional(11.0), palette.muted);
+            let size = vec2(galley.size().x + 16.0, 21.0);
+            let pill = Rect::from_center_size(
+                pos2(
+                    rect.right() - theme::modal::PAD as f32 - size.x * 0.5,
+                    rect.center().y,
+                ),
+                size,
+            );
+            painter.rect_filled(
+                pill,
+                CornerRadius::same((size.y * 0.5) as u8),
+                icons::lerp_color(theme::modal::header(palette), palette.accent, 0.10),
+            );
+            painter.galley(pill.center() - galley.size() * 0.5, galley, palette.muted);
+        } else {
+            painter.text(
+                pos2(rect.right() - theme::modal::PAD as f32, rect.center().y),
+                Align2::RIGHT_CENTER,
+                trailing,
+                FontId::proportional(11.5),
+                palette.muted,
+            );
+        }
     }
 }
 
@@ -1556,22 +1597,9 @@ fn modal_button_impl(
             palette.danger,
         ),
         BtnKind::DangerSolid => (
-            palette.danger,
-            icons::lerp_color(palette.danger, Color32::WHITE, 0.10),
-            if palette.dark {
-                palette.canvas
-            } else {
-                Color32::WHITE
-            },
-        ),
-        BtnKind::Success => (
-            palette.good,
-            icons::lerp_color(palette.good, Color32::WHITE, 0.10),
-            if palette.dark {
-                palette.canvas
-            } else {
-                Color32::WHITE
-            },
+            DANGER_SOLID,
+            icons::lerp_color(DANGER_SOLID, Color32::WHITE, 0.10),
+            Color32::WHITE,
         ),
         BtnKind::Ghost => (
             Color32::TRANSPARENT,
@@ -2840,9 +2868,19 @@ pub fn segmented(
     options: &[&str],
     selected: Option<usize>,
 ) -> (Option<usize>, egui::Response) {
+    segmented_sized(ui, options, selected, 26.0)
+}
+
+/// [`segmented`] at an explicit height, for rows that line up with a taller
+/// custom field beside them.
+pub fn segmented_sized(
+    ui: &mut Ui,
+    options: &[&str],
+    selected: Option<usize>,
+    height: f32,
+) -> (Option<usize>, egui::Response) {
     let palette = Palette::get(ui);
     let width = ui.available_width();
-    let height = 26.0;
     if options.is_empty() {
         let (_rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         return (None, response);
@@ -2905,25 +2943,38 @@ pub fn switch_row_info(ui: &mut Ui, value: &mut bool, label: &str, tip: &str) ->
     switch_row_impl(ui, value, label, Some(tip))
 }
 
+/// A switch row with an explainer pinned beside the label: the hint lives
+/// behind the `(i)` icon and opens on hover instead of taking a line.
+pub fn switch_row_hint(ui: &mut Ui, value: &mut bool, label: &str, hint: &str) -> Response {
+    switch_row_impl(ui, value, label, Some(hint))
+}
+
 fn switch_row_impl(ui: &mut Ui, value: &mut bool, label: &str, tip: Option<&str>) -> Response {
-    // The row lights up as one surface on hover: a quiet separator instead of
-    // a rule under every line.
-    let palette = Palette::get(ui);
-    let bg = ui.painter().add(egui::Shape::Noop);
-    let start = ui.cursor().top();
-    let area = ui.available_rect_before_wrap();
-    let inner = ui
-        .horizontal(|ui| {
+    switch_row_frame(ui, label, |ui| {
+        ui.horizontal(|ui| {
             ui.label(label);
             if let Some(tip) = tip {
-                info_button(ui, &palette, palette.accent, 20.0, tip);
+                info_button(ui, &Palette::get(ui), Palette::get(ui).accent, 20.0, tip);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 switch_impl(ui, value, label)
             })
             .inner
         })
-        .inner;
+        .inner
+    })
+}
+
+/// The shared chrome of a switch row: the hover wash behind it, sized to the
+/// row the content actually took.
+fn switch_row_frame(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> Response) -> Response {
+    // The row lights up as one surface on hover: a quiet separator instead of
+    // a rule under every line.
+    let palette = Palette::get(ui);
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let start = ui.cursor().top();
+    let area = ui.available_rect_before_wrap();
+    let inner = add(ui);
     let bottom = ui.cursor().top() - ui.spacing().item_spacing.y;
     let rect = Rect::from_min_max(
         pos2(area.left() - 6.0, start - 3.0),

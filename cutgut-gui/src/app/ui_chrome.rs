@@ -366,10 +366,9 @@ impl CutGutApp {
                 // No clip, no export controls: the empty editor is the drop
                 // zone alone, stretched over the whole available height.
                 if self.video.is_some() {
-                    // Export (carrying its quality summary) and audio tracks
-                    // share one continuous sheet below the player: no black
-                    // seam, no two floating cards. Narrower windows stack
-                    // the two sections inside the same sheet.
+                    // One flat band under the player: fields, limit and audio
+                    // controls on top, the quality line and the export
+                    // actions across the bottom. No section titles.
                     theme::surface(ui)
                         .fill(egui::Color32::from_rgba_unmultiplied(14, 16, 22, 230))
                         .corner_radius(10)
@@ -377,42 +376,7 @@ impl CutGutApp {
                         .inner_margin(egui::Margin::same(3))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
-                            let inner = ui.available_width();
-                            if width >= 860.0 {
-                                let column = inner / 2.0;
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 0.0;
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(column, 0.0),
-                                        Layout::top_down(Align::Min),
-                                        |ui| {
-                                            self.export_card(ui);
-                                        },
-                                    );
-                                    ui.allocate_ui_with_layout(
-                                        Vec2::new(inner - column, 0.0),
-                                        Layout::top_down(Align::Min),
-                                        |ui| {
-                                            self.audio_tracks_card(ui);
-                                        },
-                                    );
-                                });
-                            } else {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(inner, 0.0),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        self.export_card(ui);
-                                    },
-                                );
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(inner, 0.0),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        self.audio_tracks_card(ui);
-                                    },
-                                );
-                            }
+                            self.export_sheet(ui, width >= 860.0);
                         });
                 }
                 ui.add_space(gap);
@@ -1236,6 +1200,7 @@ impl CutGutApp {
                             preview,
                             trim,
                             CornerRadius::ZERO,
+                            Color32::from_white_alpha(10),
                         )
                         .clicked()
                     };
@@ -1279,6 +1244,7 @@ impl CutGutApp {
                                 "PNG",
                                 false,
                                 CornerRadius::same(7),
+                                Color32::TRANSPARENT,
                             )
                             .on_hover_text(snapshot)
                             .clicked()
@@ -1292,168 +1258,198 @@ impl CutGutApp {
         );
     }
 
-    fn export_card(&mut self, ui: &mut egui::Ui) {
+    /// The export band: a flat sheet with the fields, size limit and audio
+    /// controls on top, the quality line under them and the export actions
+    /// across the bottom. No section titles.
+    fn export_sheet(&mut self, ui: &mut egui::Ui, two_columns: bool) {
+        widgets::borderless_controls(ui);
+        ui.set_width(ui.available_width());
+        let mut changed = false;
+        if two_columns {
+            let inner = ui.available_width();
+            let gap = 12.0;
+            let audio_width = (inner * 0.42).clamp(300.0, 520.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner - audio_width - gap, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        changed |= self.export_fields(ui);
+                    },
+                );
+                ui.allocate_ui_with_layout(
+                    Vec2::new(audio_width, 0.0),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        self.audio_controls(ui);
+                    },
+                );
+            });
+        } else {
+            changed |= self.export_fields(ui);
+            ui.add_space(8.0);
+            self.audio_controls(ui);
+        }
+
+        ui.add_space(5.0);
+        self.quality_summary(ui);
+        ui.add_space(5.0);
+        self.export_actions(ui);
+        if changed {
+            self.queue_settings_save();
+            self.request_plan();
+        }
+    }
+
+    /// Framing, format, codec and engine in a 2x2 grid, the size limit
+    /// under them.
+    fn export_fields(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        section_caption(ui, t(self.lang, "export"));
+        let field_width = ((ui.available_width() - 5.0) / 2.0).max(95.0);
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            ui.columns(2, |columns| {
+                columns[0].vertical(|ui| {
+                    changed |= self.crop_field(ui, field_width);
+                    ui.add_space(5.0);
+                    changed |= self.codec_field(ui, field_width);
+                });
+                columns[1].vertical(|ui| {
+                    changed |= self.format_field(ui, field_width);
+                    ui.add_space(5.0);
+                    changed |= self.engine_field(ui, field_width);
+                });
+            });
+        });
+        ui.add_space(5.0);
+        changed |= self.limit_field(ui);
+        changed
+    }
+    /// Export, Export & copy, the output folder and the encoding progress.
+    fn export_actions(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
-        theme::surface(ui)
-            .fill(egui::Color32::TRANSPARENT)
-            .corner_radius(0)
-            .stroke(egui::Stroke::NONE)
-            .show(ui, |ui| {
-                widgets::borderless_controls(ui);
-                ui.set_width(ui.available_width());
-                let export_dir = self
-                    .video
-                    .as_ref()
-                    .map(|video| self.export_dir_for(std::path::Path::new(&video.path)))
-                    .unwrap_or_else(|| self.settings.output_dir.clone());
-                ui.horizontal(|ui| {
-                    widgets::heading(ui, Icon::Upload, t(self.lang, "export"));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if widgets::icon_square(ui, Icon::Folder, &export_dir, 28.0).clicked() {
-                            let _ = std::process::Command::new("explorer")
-                                .arg(&export_dir)
-                                .spawn();
-                        }
-                    });
-                });
-                ui.add_space(5.0);
-
-                let mut changed = false;
-                let field_width = ((ui.available_width() - 5.0) / 2.0).max(95.0);
-                ui.scope(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.columns(2, |columns| {
-                        columns[0].vertical(|ui| {
-                            changed |= self.crop_field(ui, field_width);
-                            ui.add_space(5.0);
-                            changed |= self.format_field(ui, field_width);
-                            ui.add_space(5.0);
-                            changed |= self.codec_field(ui, field_width);
-                        });
-                        columns[1].vertical(|ui| {
-                            changed |= self.limit_field(ui, field_width);
-                            ui.add_space(5.0);
-                            changed |= self.engine_field(ui, field_width);
-                        });
-                    });
-                });
-
-                ui.add_space(3.0);
-                self.quality_summary(ui);
-                ui.add_space(3.0);
-                ui.vertical(|ui| {
-                    let enabled = self.video.is_some()
-                        && self.encoding.is_none()
-                        && self.pending_video.is_none()
-                        && self.cleanup.is_none();
-                    let mut export_clicked = false;
-                    let mut export_copy_clicked = false;
-                    ui.add_enabled_ui(enabled, |ui| {
-                        let button_width = ((ui.available_width() - 4.0) / 2.0).max(80.0);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if widgets::icon_button(
-                                ui,
-                                Icon::Scissors,
-                                t(self.lang, "export_btn"),
-                                BtnKind::Primary,
-                                button_width,
-                            )
-                            .clicked()
-                            {
-                                export_clicked = true;
-                            }
-                            // One click export + clipboard: Discord pastes the
-                            // file from Ctrl+V straight off the CF_HDROP.
-                            if widgets::icon_button(
-                                ui,
-                                Icon::Copy,
-                                t(self.lang, "export_copy"),
-                                BtnKind::Secondary,
-                                button_width,
-                            )
-                            .clicked()
-                            {
-                                export_copy_clicked = true;
-                            }
-                        });
-                    });
-                    if export_clicked {
-                        self.start_export();
-                    } else if export_copy_clicked {
-                        self.start_export_with(true);
-                    }
-                    if let Some(output) = self.last_output.clone() {
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Folder,
-                            t(self.lang, "open_output"),
-                            BtnKind::Secondary,
-                            170.0,
-                        )
-                        .clicked()
-                        {
-                            if let Some(parent) = output.parent() {
-                                let _ = std::process::Command::new("explorer").arg(parent).spawn();
-                            }
-                        }
-                        ui.add_space(4.0);
-                        if widgets::icon_button(
-                            ui,
-                            Icon::Copy,
-                            t(self.lang, "copy_file"),
-                            BtnKind::Secondary,
-                            170.0,
-                        )
-                        .clicked()
-                        {
-                            if crate::drag_out::copy_file_to_clipboard(&output) {
-                                self.show_toast_kind(
-                                    ToastKind::Success,
-                                    t(self.lang, "copied_ready_paste"),
-                                );
-                            } else {
-                                self.show_toast_kind(ToastKind::Error, t(self.lang, "copy_failed"));
-                            }
-                        }
-                    }
-                });
-
-                ui.add_space(5.0);
-                if let Some(state) = &self.encoding {
-                    ui.add(
-                        egui::ProgressBar::new((self.progress / 100.0).clamp(0.0, 1.0))
-                            .fill(palette.accent_tint)
-                            .desired_width(ui.available_width())
-                            .show_percentage(),
-                    );
-                    let mut cancel = false;
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&self.stage).size(10.5).color(palette.muted));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if widgets::icon_button(
-                                ui,
-                                Icon::Close,
-                                t(self.lang, "cancel"),
-                                BtnKind::Danger,
-                                96.0,
-                            )
-                            .clicked()
-                            {
-                                cancel = true;
-                            }
-                        });
-                    });
-                    if cancel {
-                        state.cancel.cancel();
-                    }
+        let export_dir = self
+            .video
+            .as_ref()
+            .map(|video| self.export_dir_for(std::path::Path::new(&video.path)))
+            .unwrap_or_else(|| self.settings.output_dir.clone());
+        let enabled = self.video.is_some()
+            && self.encoding.is_none()
+            && self.pending_video.is_none()
+            && self.cleanup.is_none();
+        let mut export_clicked = false;
+        let mut export_copy_clicked = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // Two gaps of 4 between the three items, then the folder square.
+            let folder = 28.0;
+            let button_width = ((ui.available_width() - 8.0 - folder) / 2.0).max(80.0);
+            ui.add_enabled_ui(enabled, |ui| {
+                if widgets::icon_button(
+                    ui,
+                    Icon::Scissors,
+                    t(self.lang, "export_btn"),
+                    BtnKind::Primary,
+                    button_width,
+                )
+                .clicked()
+                {
+                    export_clicked = true;
                 }
-
-                if changed {
-                    self.queue_settings_save();
-                    self.request_plan();
+                // One click export + clipboard: Discord pastes the
+                // file from Ctrl+V straight off the CF_HDROP.
+                if widgets::icon_button(
+                    ui,
+                    Icon::Copy,
+                    t(self.lang, "export_copy"),
+                    BtnKind::Secondary,
+                    button_width,
+                )
+                .clicked()
+                {
+                    export_copy_clicked = true;
                 }
             });
+            if widgets::icon_square(ui, Icon::Folder, &export_dir, 28.0).clicked() {
+                let _ = std::process::Command::new("explorer")
+                    .arg(&export_dir)
+                    .spawn();
+            }
+        });
+        if export_clicked {
+            self.start_export();
+        } else if export_copy_clicked {
+            self.start_export_with(true);
+        }
+        if let Some(output) = self.last_output.clone() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                if widgets::icon_button(
+                    ui,
+                    Icon::Folder,
+                    t(self.lang, "open_output"),
+                    BtnKind::Secondary,
+                    170.0,
+                )
+                .clicked()
+                {
+                    if let Some(parent) = output.parent() {
+                        let _ = std::process::Command::new("explorer").arg(parent).spawn();
+                    }
+                }
+                if widgets::icon_button(
+                    ui,
+                    Icon::Copy,
+                    t(self.lang, "copy_file"),
+                    BtnKind::Secondary,
+                    170.0,
+                )
+                .clicked()
+                {
+                    if crate::drag_out::copy_file_to_clipboard(&output) {
+                        self.show_toast_kind(
+                            ToastKind::Success,
+                            t(self.lang, "copied_ready_paste"),
+                        );
+                    } else {
+                        self.show_toast_kind(ToastKind::Error, t(self.lang, "copy_failed"));
+                    }
+                }
+            });
+        }
+
+        if let Some(state) = &self.encoding {
+            ui.add_space(5.0);
+            ui.add(
+                egui::ProgressBar::new((self.progress / 100.0).clamp(0.0, 1.0))
+                    .fill(palette.accent_tint)
+                    .desired_width(ui.available_width())
+                    .show_percentage(),
+            );
+            let mut cancel = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(&self.stage).size(10.5).color(palette.muted));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Close,
+                        t(self.lang, "cancel"),
+                        BtnKind::Danger,
+                        96.0,
+                    )
+                    .clicked()
+                    {
+                        cancel = true;
+                    }
+                });
+            });
+            if cancel {
+                state.cancel.cancel();
+            }
+        }
     }
 
     fn crop_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
@@ -1484,12 +1480,13 @@ impl CutGutApp {
         changed
     }
 
-    fn limit_field(&mut self, ui: &mut egui::Ui, _width: f32) -> bool {
-        let palette = Palette::get(ui);
+    /// Row height shared by the presets and the typed field beside them.
+    const LIMIT_ROW_HEIGHT: f32 = 34.0;
+
+    fn limit_field(&mut self, ui: &mut egui::Ui) -> bool {
         let mut changed = false;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            field_label(ui, t(self.lang, "limit"));
             // Quick-pick bar in the segmented style: the three everyday
             // caps plus no limit at all (settings index 5, resolved to
             // an infinite target by `target_mb`). A typed custom value
@@ -1501,55 +1498,122 @@ impl CutGutApp {
                 5 => Some(3),
                 _ => None,
             };
-            let (picked, _response) = widgets::segmented(
-                ui,
-                &["10 MB", "20 MB", "50 MB", t(self.lang, "no_limit")],
-                selected,
-            );
-            if let Some(index) = picked {
-                let value = [0, 1, 2, 5][index];
-                if value != self.settings.export.limit {
-                    self.settings.export.limit = value;
-                    changed = true;
-                }
-            }
             let active = self.settings.export.limit == 4;
-            ui.add_space(3.0);
-            egui::Frame::new()
-                .fill(if active {
-                    palette.accent_tint
-                } else {
-                    palette.raised.gamma_multiply(0.45)
-                })
-                .corner_radius(7)
-                .inner_margin(egui::Margin::symmetric(8, 3))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new("MB").size(10.5).color(if active {
-                            palette.accent
-                        } else {
-                            palette.muted
-                        }));
-                        let ink = if active { palette.accent } else { palette.text };
-                        ui.scope(|ui| {
-                            ui.visuals_mut().override_text_color = Some(ink);
-                            let response = ui.add_sized(
-                                [ui.available_width(), 22.0],
-                                egui::DragValue::new(&mut self.settings.export.custom_mb)
-                                    .range(1.0..=2000.0)
-                                    .speed(1.0)
-                                    .max_decimals(0),
-                            );
-                            if response.changed() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                // The presets take the row, the typed value rides at its
+                // end instead of stretching under it.
+                let mb_width = 104.0;
+                let bar_width = (ui.available_width() - mb_width - 5.0).max(160.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(bar_width, Self::LIMIT_ROW_HEIGHT),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        let (picked, _response) = widgets::segmented_sized(
+                            ui,
+                            &["10 MB", "20 MB", "50 MB", t(self.lang, "no_limit")],
+                            selected,
+                            Self::LIMIT_ROW_HEIGHT,
+                        );
+                        if let Some(index) = picked {
+                            let value = [0, 1, 2, 5][index];
+                            if value != self.settings.export.limit {
+                                self.settings.export.limit = value;
+                                changed = true;
+                            }
+                        }
+                    },
+                );
+                changed |= self.mb_field(ui, mb_width, active);
+            });
+        });
+        changed
+    }
+
+    /// The typed size cap: one square `[ 480 MB ]` field, the suffix inside
+    /// on the right. The number is a clipped text edit, so a long entry can
+    /// never widen the row, and focusing it selects everything for an
+    /// instant overwrite. Only digits get through.
+    fn mb_field(&mut self, ui: &mut egui::Ui, width: f32, active: bool) -> bool {
+        let palette = Palette::get(ui);
+        let ink = if active { palette.accent } else { palette.text };
+        let id = ui.make_persistent_id("mb_limit_edit");
+        let value = self.settings.export.custom_mb.round() as i64;
+        let mut text = ui
+            .data(|data| data.get_temp::<String>(id))
+            .unwrap_or_else(|| value.to_string());
+        let mut changed = false;
+        egui::Frame::new()
+            .fill(if active {
+                palette.accent_tint
+            } else {
+                palette.raised.gamma_multiply(0.45)
+            })
+            // Square: the number + suffix is a bare field, not a pill.
+            .corner_radius(0)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width(width - 16.0);
+                ui.set_height(Self::LIMIT_ROW_HEIGHT - 8.0);
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    let suffix = RichText::new("MB").size(10.5).color(if active {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    });
+                    let suffix_width = ui
+                        .painter()
+                        .layout_no_wrap("MB".to_owned(), FontId::proportional(10.5), palette.muted)
+                        .size()
+                        .x;
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .id(id)
+                            .frame(false)
+                            .clip_text(true)
+                            .char_limit(4)
+                            .margin(egui::Margin::ZERO)
+                            .horizontal_align(Align::RIGHT)
+                            .text_color(ink)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(ui.available_width() - suffix_width - 4.0),
+                    );
+                    ui.label(suffix);
+                    if response.gained_focus() {
+                        let mut state =
+                            egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::two(
+                                egui::text::CCursor::default(),
+                                egui::text::CCursor::new(text.chars().count()),
+                            )));
+                        state.store(ui.ctx(), response.id);
+                    }
+                    if response.changed() {
+                        text.retain(|c| c.is_ascii_digit());
+                        if let Ok(parsed) = text.parse::<u32>() {
+                            let clamped = f64::from(parsed.clamp(1, 2000));
+                            if (self.settings.export.custom_mb - clamped).abs() > 0.01 {
+                                self.settings.export.custom_mb = clamped;
+                                changed = true;
+                            }
+                            // Any typed value is the custom cap, even when it
+                            // repeats the number that was already stored.
+                            if self.settings.export.limit != 4 {
                                 self.settings.export.limit = 4;
                                 changed = true;
                             }
-                        });
-                    });
+                        }
+                    }
+                    // Unfocused, the field mirrors the stored value again.
+                    if !response.has_focus() {
+                        text = value.to_string();
+                    }
                 });
-        });
+            });
+        ui.data_mut(|data| data.insert_temp(id, text));
         changed
     }
 
@@ -1718,14 +1782,15 @@ impl CutGutApp {
         }
     }
 
-    /// The audio tracks card: a peer of the Export and Quality cards (same
-    /// surface, same icon-and-title heading), with the per-track toggles
-    /// for multi-track clips. Single-track clips get one compact line and
-    /// clips without audio a single muted note, so the card never shouts
+    /// The audio controls beside the export fields: a compact info line
+    /// (selection, bitrate, layout) with the per-track toggles for
+    /// multi-track clips. Single-track clips get one compact line and
+    /// clips without audio a single muted note, so the band never shouts
     /// about controls that do not apply.
-    fn audio_tracks_card(&mut self, ui: &mut egui::Ui) {
+    fn audio_controls(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
         let lang = self.lang;
+        section_caption(ui, t(lang, "audio"));
         theme::surface(ui)
             .fill(egui::Color32::TRANSPARENT)
             .corner_radius(0)
@@ -1783,15 +1848,34 @@ impl CutGutApp {
                 let mut select_all = false;
                 let mut select_none = false;
                 let mut reset_gains = false;
+                if streams.is_empty() {
+                    ui.label(
+                        RichText::new(t(lang, "audio_no_track"))
+                            .size(11.5)
+                            .color(palette.muted),
+                    );
+                    return;
+                }
+
+                // No title: the line states what the export will carry, so
+                // the band stays flat like the fields beside it.
+                let mode_text = match self.effective_audio_mode() {
+                    AudioTrackMode::Mix => t(lang, "audio_mix_one"),
+                    AudioTrackMode::Separate => t(lang, "audio_keep_separate"),
+                };
+                let mut info = String::new();
+                if multi {
+                    info.push_str(&format!("{}/{} \u{00b7} ", selected_count, streams.len()));
+                }
+                if let Some(bitrate) = &bitrate_text {
+                    info.push_str(&format!("{bitrate} \u{00b7} "));
+                }
+                info.push_str(mode_text);
                 ui.horizontal(|ui| {
-                    widgets::heading(ui, Icon::Audio, t(lang, "audio_tracks"));
-                    if let Some(bitrate) = &bitrate_text {
-                        ui.label(
-                            RichText::new(format!("\u{00b7} {bitrate}"))
-                                .size(11.0)
-                                .color(palette.muted),
-                        );
-                    }
+                    ui.add(
+                        egui::Label::new(RichText::new(info).size(11.5).color(palette.text))
+                            .truncate(),
+                    );
                     if multi {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             // Right-to-left: `None` lands on the right edge,
@@ -1823,15 +1907,6 @@ impl CutGutApp {
                     }
                 });
                 ui.add_space(4.0);
-
-                if streams.is_empty() {
-                    ui.label(
-                        RichText::new(t(lang, "audio_no_track"))
-                            .size(11.5)
-                            .color(palette.muted),
-                    );
-                    return;
-                }
 
                 if !multi {
                     ui.horizontal(|ui| {
@@ -2160,18 +2235,6 @@ impl CutGutApp {
                 plan.quality.bppf
             )
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(summary).size(11.5).color(palette.text));
-            ui.label(
-                RichText::new(&plan.quality.label)
-                    .size(11.5)
-                    .strong()
-                    .color(verdict_color),
-            );
-            if self.plan_rx.is_some() {
-                ui.spinner();
-            }
-        });
         // One hint line at most, most important first.
         let hint: Option<(String, Color32)> =
             if let Some(reason) = plan.fallback_reason.as_ref().filter(|_| plan.is_fallback) {
@@ -2202,9 +2265,39 @@ impl CutGutApp {
             } else {
                 None
             };
-        if let Some((text, color)) = hint {
-            ui.add(egui::Label::new(RichText::new(text).size(10.5).color(color)).truncate());
-        }
+        // Summary, verdict and hint share one bar tinted with the verdict
+        // colour, so the state reads at a glance without a heading.
+        let tone = Color32::from_rgba_unmultiplied(
+            verdict_color.r(),
+            verdict_color.g(),
+            verdict_color.b(),
+            if palette.dark { 26 } else { 20 },
+        );
+        egui::Frame::new()
+            .fill(tone)
+            .corner_radius(8)
+            .inner_margin(egui::Margin::symmetric(8, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 3.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    verdict_badge(ui, &plan.quality.label, verdict_color);
+                    if self.plan_rx.is_some() {
+                        ui.spinner();
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(summary).size(11.5).color(palette.text))
+                                .truncate(),
+                        );
+                    });
+                });
+                if let Some((text, color)) = hint {
+                    ui.add(
+                        egui::Label::new(RichText::new(text).size(10.5).color(color)).truncate(),
+                    );
+                }
+            });
     }
 
     pub(super) fn error_window(&mut self, ctx: &egui::Context) {
@@ -2505,17 +2598,47 @@ pub(super) fn preview_track_mix(
     )
 }
 
+/// Field caption: uppercase, a size up from the old tick label, with a
+/// little air before the control.
 fn field_label(ui: &mut egui::Ui, text: &str) {
     let palette = Palette::get(ui);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        let (tick, _) = ui.allocate_exact_size(Vec2::new(2.0, 9.0), Sense::hover());
-        ui.painter()
-            .rect_filled(tick, 1, palette.accent.gamma_multiply(0.7));
-        ui.label(RichText::new(text).size(10.5).strong().color(palette.text));
-    });
+    ui.label(
+        RichText::new(text.to_uppercase())
+            .size(11.0)
+            .strong()
+            .color(palette.text),
+    );
+    ui.add_space(4.0);
     // The control sits directly under its label: no seam of empty space.
     ui.spacing_mut().item_spacing.y = 0.0;
+}
+
+/// Light section caption above a column of controls (EXPORT, AUDIO).
+fn section_caption(ui: &mut egui::Ui, text: &str) {
+    let palette = Palette::get(ui);
+    ui.label(
+        RichText::new(text.to_uppercase())
+            .size(10.0)
+            .strong()
+            .color(palette.muted),
+    );
+    ui.add_space(4.0);
+}
+
+/// The quality verdict as a small chip filled with a wash of its own
+/// colour, so it reads as a state badge and never touches the summary.
+fn verdict_badge(ui: &mut egui::Ui, label: &str, tone: Color32) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(10.5), tone);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 14.0, 17.0), Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::same(9),
+        Color32::from_rgba_unmultiplied(tone.r(), tone.g(), tone.b(), 48),
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() * 0.5, galley, tone);
 }
 
 /// Puts text on the system clipboard (egui keeps no state for this).
@@ -2568,29 +2691,45 @@ pub(super) fn storage_usage_ui(
     gallery: &Gallery,
     lang: Lang,
     pie: &mut bool,
+    limit_gb: u32,
+    folder: &str,
     heading: impl FnOnce(&mut egui::Ui),
-) {
+) -> bool {
     let palette = Palette::get(ui);
     let usage = gallery.usage(lang);
     let total: u64 = usage.iter().map(|item| item.size).sum();
+    // The header carries the figures and the actions; the title block on the
+    // left is the caller's, since only it knows what the card is about.
+    let mut open_folder = false;
     ui.horizontal(|ui| {
         heading(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(
-                theme::mono(format_size(total))
-                    .size(15.0)
-                    .strong()
-                    .color(palette.text),
-            );
-            ui.add_space(6.0);
             if total > 0 {
                 widgets::chart_toggle(ui, pie, lang);
+                ui.add_space(6.0);
             }
+            widgets::bar_text_button(ui, t(lang, "storage_clean_up"), 22.0);
+            ui.add_space(2.0);
+            storage_figures(ui, lang, total, limit_gb);
+            ui.add_space(8.0);
+            let (rect, response) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+            let lit = response.hovered();
+            icons::paint(
+                ui.painter(),
+                Icon::Folder,
+                rect.shrink(3.0),
+                if lit { palette.text } else { palette.muted },
+                1.4,
+            );
+            open_folder = response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("{}\n{folder}", t(lang, "storage_folder")))
+                .clicked();
         });
     });
 
     if total == 0 {
-        return;
+        return open_folder;
     }
 
     // Hairline categories would be unreadable and unclickable on the strip, so
@@ -2626,7 +2765,6 @@ pub(super) fn storage_usage_ui(
         .unwrap_or(0);
     if *pie {
         if let Some(picked) = storage_pie_ui(ui, &shown, total, selected, state_id, gallery, lang) {
-            selected = picked;
             ui.data_mut(|data| data.insert_temp(state_id, shown[picked].name.clone()));
         }
     } else {
@@ -2733,92 +2871,37 @@ pub(super) fn storage_usage_ui(
         }
     }
 
-    // The legend lists exactly what was painted, so no slice can be missing a
-    // name and no name can point at a slice that is not there.
-    ui.add_space(8.0);
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
-        for (index, item) in shown.iter().enumerate() {
-            if storage_legend_entry(ui, item, total, selected == index, lang).clicked() {
-                picked = Some(index);
-            }
-        }
-    });
-    if let Some(index) = picked {
-        ui.data_mut(|data| data.insert_temp(state_id, shown[index].name.clone()));
-    }
+    open_folder
 }
 
-/// One clickable legend chip: swatch, name and size, with the exact share in
-/// its tooltip. Selecting it also selects the matching strip segment.
-fn storage_legend_entry(
-    ui: &mut egui::Ui,
-    item: &crate::gallery::CategoryUsage,
-    total: u64,
-    selected: bool,
-    lang: Lang,
-) -> egui::Response {
+/// The pill beside the title: what the chart adds up to against the storage
+/// budget kept in the recorder settings.
+fn storage_figures(ui: &mut egui::Ui, lang: Lang, used: u64, limit_gb: u32) {
     let palette = Palette::get(ui);
-    let label = format!("{}  {}", item.name, format_size(item.size));
-    let font = egui::FontId::proportional(11.5);
-    let measured = ui
+    let limit = u64::from(limit_gb) * 1_000_000_000;
+    let free = limit.saturating_sub(used);
+    let label = format!(
+        "{} {} / {} {}",
+        format_size(used),
+        t(lang, "storage_used"),
+        format_size(free),
+        t(lang, "storage_available")
+    );
+    let font = FontId::proportional(11.0);
+    let width = ui
         .painter()
-        .layout_no_wrap(label.clone(), font.clone(), palette.muted);
-    let width = 7.0 + 6.0 + measured.size().x + 10.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 22.0), Sense::click());
-    let hovered = response.hovered();
-    if selected || hovered {
-        ui.painter().rect_filled(
-            rect,
-            4,
-            if selected {
-                palette.accent_tint
-            } else if palette.dark {
-                egui::Color32::from_white_alpha(10)
-            } else {
-                egui::Color32::from_black_alpha(8)
-            },
-        );
-    }
-    let dot = egui::pos2(rect.left() + 7.0, rect.center().y);
-    ui.painter().circle_filled(
-        dot,
-        3.0,
-        if selected {
-            item.color
-        } else {
-            muted_share(item.color)
-        },
+        .layout_no_wrap(label.clone(), font.clone(), palette.muted)
+        .size()
+        .x;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width + 20.0, 19.0), Sense::hover());
+    ui.painter().rect_filled(rect, 9, palette.raised);
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        palette.text,
     );
-    let text = if selected || hovered {
-        palette.text
-    } else {
-        palette.muted
-    };
-    let galley = ui.painter().layout_no_wrap(label, font, text);
-    ui.painter().galley(
-        egui::pos2(rect.left() + 13.0, rect.center().y - galley.size().y * 0.5),
-        galley,
-        text,
-    );
-    let share = item.size as f64 / total as f64 * 100.0;
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::WidgetType::SelectableLabel,
-            response.enabled(),
-            selected,
-            format!("{} · {}", item.name, format_size(item.size)),
-        )
-    });
-    response.on_hover_text(format!(
-        "{}\n{} · {:.1}% · {} {}",
-        item.name,
-        format_size(item.size),
-        share,
-        item.count,
-        t(lang, "clips_short")
-    ))
 }
 
 /// Pulls a game's brand colour towards its own grey.

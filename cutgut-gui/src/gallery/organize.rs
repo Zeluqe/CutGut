@@ -359,70 +359,107 @@ impl Gallery {
         let mut add = false;
         let mut remove: Option<String> = None;
         let modal = widgets::modal("edit_tags", palette).show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(380.0);
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            widgets::modal_header(ui, Icon::Tag, t(lang, "edit_tags"), Some(&count_text));
+            widgets::modal_header_pill(ui, Icon::Tag, t(lang, "edit_tags"), &count_text);
             widgets::modal_body(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
                 // A long tag list scrolls inside the body, so the Done
                 // button never falls off the bottom of the sheet.
-                let body_height = (ctx.content_rect().height() * 0.55).clamp(160.0, 420.0);
+                let body_height = (ctx.content_rect().height() * 0.55).clamp(120.0, 420.0);
                 egui::ScrollArea::vertical()
                     .id_salt("edit_tags_body")
                     .max_height(body_height)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        if known.is_empty() {
-                            ui.label(
-                                RichText::new(t(lang, "no_tags_yet"))
-                                    .size(12.0)
-                                    .color(palette.muted),
-                            );
-                        } else {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-                                for tag in &known {
-                                    let all_have =
-                                        paths.iter().all(|path| self.library.has_tag(path, tag));
-                                    let any_have =
-                                        paths.iter().any(|path| self.library.has_tag(path, tag));
-                                    let (pill, removed) =
-                                        widgets::tag_pill_editable(ui, tag, all_have, any_have);
-                                    if removed {
-                                        remove = Some(tag.clone());
-                                    } else if pill.clicked() {
-                                        toggles.push((tag.clone(), !all_have));
-                                    }
+                        // The tagged field: pills when the clips carry tags,
+                        // one centered line when there are none yet.
+                        egui::Frame::new()
+                            .fill(theme::modal::field(palette))
+                            .corner_radius(CornerRadius::same(theme::modal::RADIUS))
+                            .inner_margin(egui::Margin::symmetric(7, 6))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if known.is_empty() {
+                                    let (rect, _) = ui.allocate_exact_size(
+                                        egui::vec2(ui.available_width(), 24.0),
+                                        Sense::hover(),
+                                    );
+                                    ui.painter().text(
+                                        rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        t(lang, "no_tags_yet"),
+                                        FontId::proportional(12.0),
+                                        palette.muted,
+                                    );
+                                } else {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+                                        for tag in &known {
+                                            let all_have = paths
+                                                .iter()
+                                                .all(|path| self.library.has_tag(path, tag));
+                                            let any_have = paths
+                                                .iter()
+                                                .any(|path| self.library.has_tag(path, tag));
+                                            let (pill, removed) = widgets::tag_pill_editable(
+                                                ui, tag, all_have, any_have,
+                                            );
+                                            if removed {
+                                                remove = Some(tag.clone());
+                                            } else if pill.clicked() {
+                                                toggles.push((tag.clone(), !all_have));
+                                            }
+                                        }
+                                    });
                                 }
                             });
-                        }
-                        ui.add_space(9.0);
-                        ui.horizontal(|ui| {
-                            let field = (ui.available_width() - 94.0).max(80.0);
-                            let entry = widgets::modal_text_field_sized(
-                                ui,
-                                &mut buffer,
-                                t(lang, "tag_hint"),
-                                field,
-                            );
-                            add = entry.lost_focus()
-                                && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                            add |= widgets::modal_flat_button(
-                                ui,
-                                Icon::Plus,
-                                t(lang, "add_tag"),
-                                egui::vec2(86.0, 30.0),
-                                BtnKind::Primary,
-                            );
-                        });
                     });
+                ui.add_space(9.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let button = 63.0;
+                    let height = 36.0;
+                    let field = (ui.available_width() - button).max(80.0);
+                    let entry = widgets::modal_text_field_styled(
+                        ui,
+                        &mut buffer,
+                        t(lang, "tag_hint"),
+                        field,
+                        height,
+                        CornerRadius {
+                            nw: 7,
+                            ne: 0,
+                            sw: 7,
+                            se: 0,
+                        },
+                        None,
+                    );
+                    add =
+                        entry.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                    add |= widgets::modal_flat_button_radius(
+                        ui,
+                        Icon::Plus,
+                        t(lang, "add_tag"),
+                        egui::vec2(button, height),
+                        BtnKind::Secondary,
+                        CornerRadius {
+                            nw: 0,
+                            ne: 7,
+                            sw: 0,
+                            se: 7,
+                        },
+                        true,
+                    );
+                });
             });
             if widgets::modal_actions(
                 ui,
                 &[widgets::ModalAction::new(
                     Icon::Check,
                     t(lang, "done"),
-                    BtnKind::Success,
+                    BtnKind::Accent,
                 )],
             ) == Some(0)
             {
