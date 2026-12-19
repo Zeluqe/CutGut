@@ -1188,10 +1188,19 @@ struct PendingHeader {
 /// Full-width header strip. Top corners follow the sheet, bottom corners are
 /// square so the strip meets the body without a seam or a hairline.
 pub fn modal_header(ui: &mut Ui, icon: Icon, title: &str, trailing: Option<&str>) {
-    let (rect, _) = ui.allocate_exact_size(
-        vec2(ui.available_width(), theme::modal::HEADER_HEIGHT),
-        Sense::hover(),
-    );
+    modal_header_sized(ui, icon, title, trailing, theme::modal::HEADER_HEIGHT);
+}
+
+/// Header strip with an explicit height, for sheets that need a taller band
+/// than the shared modal chrome.
+pub fn modal_header_sized(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    trailing: Option<&str>,
+    height: f32,
+) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let shape = ui.painter().add(egui::Shape::Noop);
     let id = ui.id().with("modal_header");
     ui.data_mut(|data| {
@@ -1323,6 +1332,21 @@ pub fn modal_text_field_sized_height(
     width: f32,
     height: f32,
 ) -> Response {
+    modal_text_field_styled(ui, text, hint, width, height, CornerRadius::ZERO, None)
+}
+
+/// Recessed field with per-corner rounding and an optional leading icon. The
+/// icon sits 17 px from the left edge and pushes the text inset to 36 px, the
+/// same geometry as the destination sheet's new-folder row.
+pub fn modal_text_field_styled(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    height: f32,
+    radius: CornerRadius,
+    leading: Option<(Icon, Color32)>,
+) -> Response {
     let palette = Palette::get(ui);
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let focus_id = ui.make_persistent_id(("modal_field", hint));
@@ -1333,7 +1357,12 @@ pub fn modal_text_field_sized_height(
     } else {
         theme::modal::field(palette)
     };
-    ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+    ui.painter().rect_filled(rect, radius, fill);
+    if let Some((icon, color)) = leading {
+        let icon_rect =
+            Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(13.0));
+        icons::paint(ui.painter(), icon, icon_rect, color, 1.45);
+    }
     let mut visuals = ui.visuals().clone();
     visuals.extreme_bg_color = Color32::TRANSPARENT;
     visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
@@ -1350,12 +1379,17 @@ pub fn modal_text_field_sized_height(
         widget.bg_stroke = Stroke::NONE;
         widget.corner_radius = CornerRadius::ZERO;
     }
+    let inset = if leading.is_some() { 36.0 } else { 9.0 };
+    let text_rect = Rect::from_min_max(
+        pos2(rect.left() + inset, rect.top()),
+        pos2(rect.right() - 9.0, rect.bottom()),
+    );
     let response = ui
         .scope(|ui| {
             *ui.visuals_mut() = visuals;
             let margin = (((height - 18.0) * 0.5).max(4.0)) as i8;
             ui.put(
-                rect.shrink2(vec2(9.0, 0.0)),
+                text_rect,
                 egui::TextEdit::singleline(text)
                     .frame(false)
                     .margin(egui::Margin::symmetric(0, margin))
@@ -1374,8 +1408,16 @@ pub fn modal_text_field_sized_height(
             egui::pos2(rect.left(), rect.bottom() - 2.0),
             rect.right_bottom(),
         );
-        ui.painter()
-            .rect_filled(underline, CornerRadius::ZERO, palette.accent);
+        ui.painter().rect_filled(
+            underline,
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: radius.sw,
+                se: radius.se,
+            },
+            palette.accent,
+        );
     }
     response
 }
@@ -1393,29 +1435,40 @@ pub fn modal_flat_button_enabled(
     kind: BtnKind,
     enabled: bool,
 ) -> bool {
+    modal_flat_button_radius(ui, icon, label, size, kind, CornerRadius::ZERO, enabled)
+}
+
+/// Flat button with caller-chosen corner rounding, for controls that cap one
+/// end of a joined row.
+pub fn modal_flat_button_radius(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    size: Vec2,
+    kind: BtnKind,
+    radius: CornerRadius,
+    enabled: bool,
+) -> bool {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
-    modal_button_impl(
-        ui,
-        rect,
-        response,
-        icon,
-        label,
-        kind,
-        CornerRadius::ZERO,
-        enabled,
-    )
+    modal_button_impl(ui, rect, response, icon, label, kind, radius, enabled)
 }
 
 /// Edge-to-edge action bar: equal-width flat buttons, no gaps, top corners
 /// square and only the outer bottom corners rounded to 7 px.
 pub fn modal_actions(ui: &mut Ui, actions: &[ModalAction<'_>]) -> Option<usize> {
+    modal_actions_sized(ui, actions, theme::modal::FOOTER_HEIGHT)
+}
+
+/// Action bar with an explicit height, for sheets whose footer is taller than
+/// the shared modal chrome.
+pub fn modal_actions_sized(ui: &mut Ui, actions: &[ModalAction<'_>], height: f32) -> Option<usize> {
     if actions.is_empty() {
         return None;
     }
     flush_modal_header(ui);
     let width = ui.min_rect().width().max(ui.available_width());
-    let (bar, _) = ui.allocate_exact_size(vec2(width, theme::modal::FOOTER_HEIGHT), Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let each = bar.width() / actions.len() as f32;
     let mut clicked = None;
     for (index, action) in actions.iter().enumerate() {

@@ -3437,6 +3437,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Current folder"
             }
         }
+        "current_badge" => {
+            if pl {
+                "BIEŻĄCY"
+            } else {
+                "CURRENT"
+            }
+        }
+        "select_destination" => {
+            if pl {
+                "Wybierz miejsce docelowe"
+            } else {
+                "Select destination"
+            }
+        }
         "no_tags_yet" => {
             if pl {
                 "Brak tagow"

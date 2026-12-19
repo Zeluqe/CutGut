@@ -58,114 +58,281 @@ fn relative_label(path: &Path, base: &Path) -> String {
         .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }
 
-/// A destination row with its clip count and weight on the right.
-fn destination_row(
-    ui: &mut egui::Ui,
-    label: &str,
-    detail: &str,
-    palette: &Palette,
+/// Two-part label for a destination: the shared root name and the path under
+/// it, so a long list keeps one stable left column.
+fn move_labels(folder: &Path, base: Option<&Path>) -> (String, String) {
+    let Some(base) = base else {
+        return (
+            folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| folder.to_string_lossy().into_owned()),
+            String::new(),
+        );
+    };
+    let group = base
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| base.to_string_lossy().into_owned());
+    (group, relative_label(folder, base))
+}
+
+fn move_label(folder: &Path, base: Option<&Path>) -> String {
+    let (group, path) = move_labels(folder, base);
+    if path.is_empty() {
+        group
+    } else {
+        format!("{group} {path}")
+    }
+}
+
+struct MoveRow<'a> {
+    group: &'a str,
+    path: &'a str,
+    count: Option<String>,
+    size: Option<String>,
+    current: bool,
     selected: bool,
+}
+
+/// One destination line: folder glyph, stable group column, path, and the
+/// current folder's count and weight. The current row gets a 3 px success rail
+/// and an inline badge; every other row stays flat until hover.
+fn move_folder_row(
+    ui: &mut egui::Ui,
+    row: MoveRow<'_>,
+    palette: &Palette,
+    lang: Lang,
 ) -> egui::Response {
     let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
-    let radius = CornerRadius::same(7);
-    if selected {
-        ui.painter().rect_filled(rect, radius, palette.accent_tint);
-        let bar = Rect::from_min_max(
-            Pos2::new(rect.left() + 4.0, rect.top() + 7.0),
-            Pos2::new(rect.left() + 7.0, rect.bottom() - 7.0),
-        );
-        ui.painter().rect_filled(bar, 1.5, palette.accent);
-    } else if response.hovered() {
-        ui.painter().rect_filled(rect, radius, palette.raised);
-    }
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 20.0, rect.center().y),
-        Vec2::splat(15.0),
-    );
-    let ink = if selected {
-        palette.accent
-    } else {
-        palette.muted
-    };
-    icons::paint(ui.painter(), Icon::Folder, icon_rect, ink, 1.45);
-    let detail_galley =
-        ui.painter()
-            .layout_no_wrap(detail.to_owned(), FontId::proportional(11.0), palette.muted);
-    let detail_x = rect.right() - 10.0 - detail_galley.size().x;
-    ui.painter().galley(
-        Pos2::new(detail_x, rect.center().y - detail_galley.size().y * 0.5),
-        detail_galley,
-        palette.muted,
-    );
-    let room = (detail_x - rect.left() - 36.0).max(12.0);
-    let max_chars = (room / 6.6).max(4.0) as usize;
-    let label = truncate_middle(label, max_chars);
-    ui.painter().text(
-        Pos2::new(rect.left() + 34.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        &label,
-        FontId::proportional(12.5),
-        palette.text,
-    );
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
             response.enabled(),
-            selected,
-            format!("{label} · {detail}"),
+            row.current || row.selected,
+            format!("{} {}", row.group, row.path),
         )
     });
-    response
-}
-
-/// Section caption with a short vertical accent bar, so the three parts of
-/// the move sheet read as distinct bands instead of one long form.
-fn accent_section(ui: &mut egui::Ui, label: &str, color: Color32) {
-    ui.horizontal(|ui| {
-        let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
-        ui.painter().rect_filled(bar, 1.5, color);
-        ui.add_space(6.0);
-        widgets::modal_section(ui, label);
-    });
-}
-
-/// A section whose accent rail runs the full height of both its caption and
-/// its field, instead of stopping at the caption. The rail is painted in the
-/// reserved left margin after the content, so it always matches the real
-/// height without measuring the widgets first.
-fn accent_block<R>(
-    ui: &mut egui::Ui,
-    label: &str,
-    color: Color32,
-    emphasized: bool,
-    add: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_space(10.0);
-        let inner = ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            if emphasized {
-                widgets::modal_field_label(ui, label, Palette::get(ui).text, 15.0);
-            } else {
-                widgets::modal_section(ui, label);
-                ui.add_space(2.0);
-            }
-            add(ui)
-        });
-        let rect = inner.response.rect;
+    let radius = CornerRadius::same(7);
+    let fill = if row.current {
+        icons::lerp_color(palette.canvas, palette.good, 0.14)
+    } else if row.selected {
+        palette.accent_tint
+    } else if response.hovered() {
+        palette.raised
+    } else {
+        Color32::TRANSPARENT
+    };
+    if row.current {
         ui.painter().rect_filled(
-            Rect::from_min_size(
-                Pos2::new(rect.left() - 10.0, rect.top()),
-                Vec2::new(4.0, rect.height()),
-            ),
-            CornerRadius::ZERO,
-            color,
+            Rect::from_min_max(rect.min, Pos2::new(rect.left() + 3.0, rect.bottom())),
+            CornerRadius {
+                nw: 7,
+                ne: 0,
+                sw: 7,
+                se: 0,
+            },
+            palette.good,
         );
-        inner.inner
-    })
-    .inner
+    }
+    if fill != Color32::TRANSPARENT {
+        let body = if row.current {
+            Rect::from_min_max(Pos2::new(rect.left() + 3.0, rect.top()), rect.max)
+        } else {
+            rect
+        };
+        let body_radius = if row.current {
+            CornerRadius {
+                nw: 0,
+                ne: 7,
+                sw: 0,
+                se: 7,
+            }
+        } else {
+            radius
+        };
+        ui.painter().rect_filled(body, body_radius, fill);
+    }
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(13.0),
+    );
+    icons::paint(
+        ui.painter(),
+        Icon::Folder,
+        icon_rect,
+        if row.current {
+            palette.good
+        } else {
+            palette.muted
+        },
+        1.45,
+    );
+    let group = truncate_middle(row.group, 6);
+    let group_galley = ui
+        .painter()
+        .layout_no_wrap(group, FontId::proportional(12.5), palette.text);
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + 33.0,
+            rect.center().y - group_galley.size().y * 0.5,
+        ),
+        group_galley,
+        palette.text,
+    );
+    let mut right = rect.right() - 10.0;
+    if let Some(size) = &row.size {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(size.clone(), FontId::proportional(10.5), palette.muted);
+        right -= galley.size().x;
+        ui.painter().galley(
+            Pos2::new(right, rect.center().y - galley.size().y * 0.5),
+            galley,
+            palette.muted,
+        );
+        right -= 16.0;
+    }
+    if let Some(count) = &row.count {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(count.clone(), FontId::proportional(10.5), palette.muted);
+        right -= galley.size().x;
+        ui.painter().galley(
+            Pos2::new(right, rect.center().y - galley.size().y * 0.5),
+            galley,
+            palette.muted,
+        );
+        right -= 12.0;
+    }
+    let path_x = rect.left() + 76.0;
+    let badge_room = if row.current { 64.0 } else { 0.0 };
+    let path_room = (right - path_x - badge_room).max(24.0);
+    let path = truncate_middle(row.path, ((path_room / 6.0).max(4.0)) as usize);
+    let path_galley = ui
+        .painter()
+        .layout_no_wrap(path, FontId::proportional(12.0), palette.text);
+    let path_end = path_x + path_galley.size().x;
+    ui.painter().galley(
+        Pos2::new(path_x, rect.center().y - path_galley.size().y * 0.5),
+        path_galley,
+        palette.text,
+    );
+    if row.current {
+        let badge_galley = ui.painter().layout_no_wrap(
+            t(lang, "current_badge").to_owned(),
+            FontId::proportional(8.5),
+            palette.good,
+        );
+        let badge = Rect::from_min_size(
+            Pos2::new(path_end + 5.0, rect.center().y - 8.0),
+            Vec2::new(badge_galley.size().x + 12.0, 16.0),
+        );
+        ui.painter().rect_filled(
+            badge,
+            CornerRadius::same(3),
+            icons::lerp_color(palette.canvas, palette.good, 0.30),
+        );
+        ui.painter().galley(
+            Pos2::new(
+                badge.center().x - badge_galley.size().x * 0.5,
+                badge.center().y - badge_galley.size().y * 0.5,
+            ),
+            badge_galley,
+            palette.good,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Quiet line under the header: what the list changes, with the current
+/// absolute folder tucked against the right edge.
+fn move_subtitle(ui: &mut egui::Ui, palette: &Palette, lang: Lang, here: Option<&Path>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 4.0, rect.center().y),
+        Vec2::splat(9.0),
+    );
+    icons::paint(ui.painter(), Icon::Folder, icon_rect, palette.muted, 1.4);
+    ui.painter().text(
+        Pos2::new(rect.left() + 11.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        t(lang, "choose_folder"),
+        FontId::proportional(11.5),
+        palette.muted,
+    );
+    if let Some(here) = here {
+        let text = here.to_string_lossy();
+        let room = rect.width() * 0.58;
+        let label = truncate_middle(&text, ((room / 5.8).max(8.0)) as usize);
+        ui.painter().text(
+            Pos2::new(rect.right(), rect.center().y),
+            Align2::RIGHT_CENTER,
+            label,
+            FontId::proportional(10.5),
+            palette.muted,
+        );
+    }
+}
+
+/// Read-only path strip: where the clips are now and where the selection will
+/// put them. The arrow is the only accent so the two paths stay legible.
+fn move_breadcrumb(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    lang: Lang,
+    source: &str,
+    destination: Option<&str>,
+) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(7), theme::modal::field(*palette));
+    let font = FontId::proportional(10.5);
+    let inner = rect.shrink2(Vec2::new(10.0, 0.0));
+    let has_destination = destination.is_some();
+    let destination_text = destination.unwrap_or_else(|| t(lang, "select_destination"));
+    let arrow = 12.0;
+    let gap = 6.0;
+    let source_room = (inner.width() - arrow - gap * 2.0) * 0.52;
+    let source = truncate_middle(source, ((source_room / 5.8).max(6.0)) as usize);
+    let source_galley = ui
+        .painter()
+        .layout_no_wrap(source, font.clone(), palette.muted);
+    let source_end = inner.left() + source_galley.size().x;
+    ui.painter().galley(
+        Pos2::new(inner.left(), rect.center().y - source_galley.size().y * 0.5),
+        source_galley,
+        palette.muted,
+    );
+    let arrow_rect = Rect::from_center_size(
+        Pos2::new(source_end + gap + arrow * 0.5, rect.center().y),
+        Vec2::splat(arrow),
+    );
+    icons::paint(
+        ui.painter(),
+        Icon::ChevronRight,
+        arrow_rect,
+        palette.accent,
+        1.4,
+    );
+    let destination_x = arrow_rect.right() + gap;
+    let destination_room = (inner.right() - destination_x).max(12.0);
+    let destination_text = truncate_middle(
+        destination_text,
+        ((destination_room / 5.8).max(4.0)) as usize,
+    );
+    ui.painter().text(
+        Pos2::new(destination_x, rect.center().y),
+        Align2::LEFT_CENTER,
+        destination_text,
+        font,
+        if has_destination {
+            palette.text
+        } else {
+            palette.muted
+        },
+    );
 }
 
 impl Gallery {
@@ -324,7 +491,7 @@ impl Gallery {
         if !self.storage_clips_dir.trim().is_empty() {
             roots.push(PathBuf::from(&self.storage_clips_dir));
         }
-        let folders = destination_folders(&roots);
+        let mut folders = destination_folders(&roots);
         // One base for every row: the common ancestor of the watched roots
         // when they share one, otherwise the primary root. Folders outside it
         // keep their absolute path instead of pretending to be nested.
@@ -332,142 +499,120 @@ impl Gallery {
             .filter(|base| base.components().count() >= 2)
             .or_else(|| roots.first().cloned());
         let here = current_folder(&paths);
-        let source_label = here
-            .as_ref()
-            .map(|here| relative_label(here, base.as_deref().unwrap_or(here)))
-            .unwrap_or_else(|| clip_count(lang, paths.len()));
         let here_stats = here
             .as_ref()
             .map(|folder| self.folder_stats(&folder.to_string_lossy()))
             .unwrap_or((0, 0));
+        if let Some(here) = &here {
+            if !folders.contains(here) {
+                folders.push(here.clone());
+            }
+        }
+        folders.sort_by_key(|path| path.to_string_lossy().to_lowercase());
+        // The current folder is the anchor of the sheet: keep it first so it
+        // stays visible with its badge and weight even when the list is long.
+        if let Some(here) = &here {
+            if let Some(index) = folders.iter().position(|folder| folder == here) {
+                let current = folders.remove(index);
+                folders.insert(0, current);
+            }
+        }
         let mut create = false;
         let mut close = false;
         let mut confirm = false;
         let name_problem = !folder_name.trim().is_empty()
             && cutgut::media::check_file_name(folder_name.trim()).is_err();
-        let count_text = clip_count(lang, paths.len());
         let modal = widgets::modal("move_to", palette).show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(440.0);
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-            widgets::modal_header(ui, Icon::MoveFolder, t(lang, "move_to"), Some(&count_text));
-            widgets::modal_body(ui, |ui| {
-                if let Some(here) = &here {
-                    accent_block(ui, t(lang, "current_folder"), palette.muted, false, |ui| {
-                        egui::Frame::new()
-                            .fill(theme::glass_track(palette))
-                            .corner_radius(7)
-                            .inner_margin(egui::Margin::symmetric(10, 5))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.set_height(30.0);
-                                ui.horizontal(|ui| {
-                                    let (icon, _) =
-                                        ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                                    icons::paint(
-                                        ui.painter(),
-                                        Icon::Folder,
-                                        icon,
-                                        palette.muted,
-                                        1.45,
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            egui::RichText::new(relative_label(
-                                                here,
-                                                base.as_deref().unwrap_or(here),
-                                            ))
-                                            .monospace()
-                                            .size(11.5),
-                                        )
-                                        .truncate(),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(
-                                                egui::RichText::new(format!(
-                                                    "{} · {}",
-                                                    clip_count(lang, here_stats.0),
-                                                    super::usage::format_bytes(here_stats.1)
-                                                ))
-                                                .size(11.0)
-                                                .color(palette.muted),
-                                            );
-                                        },
-                                    );
-                                });
-                            });
-                    });
-                    ui.add_space(9.0);
-                }
-                accent_section(ui, t(lang, "choose_folder"), palette.accent);
-                if let Some(base) = &base {
-                    ui.add_space(2.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(base.to_string_lossy())
-                                .monospace()
-                                .size(10.5)
-                                .color(palette.muted),
-                        )
-                        .truncate(),
-                    );
-                }
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("move_to_folders")
-                    .max_height(190.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        if folders.is_empty() {
-                            ui.label(
-                                egui::RichText::new(t(lang, "no_folders_yet"))
-                                    .size(12.0)
-                                    .color(palette.muted),
-                            );
-                        }
-                        for folder in &folders {
-                            let (count, size) = self.folder_stats(&folder.to_string_lossy());
-                            let label = base
-                                .as_deref()
-                                .map(|base| relative_label(folder, base))
-                                .unwrap_or_else(|| folder.to_string_lossy().into_owned());
-                            let detail = format!(
-                                "{} · {}",
-                                clip_count(lang, count),
-                                super::usage::format_bytes(size)
-                            );
-                            let selected = destination.as_deref() == Some(folder.as_path());
-                            if destination_row(ui, &label, &detail, &palette, selected).clicked() {
-                                destination = Some(folder.clone());
+            widgets::modal_header_sized(ui, Icon::MoveFolder, t(lang, "move_to"), None, 44.0);
+            egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: 17,
+                    right: 17,
+                    top: 8,
+                    bottom: 0,
+                })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    move_subtitle(ui, &palette, lang, here.as_deref());
+                    ui.add_space(8.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt("move_to_folders")
+                        .max_height(182.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if folders.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(t(lang, "no_folders_yet"))
+                                        .size(12.0)
+                                        .color(palette.muted),
+                                );
                             }
-                        }
-                    });
-                ui.add_space(9.0);
-                accent_block(ui, t(lang, "new_folder"), palette.good, true, |ui| {
-                    let height = 40.0;
+                            for folder in &folders {
+                                let current = here.as_deref() == Some(folder.as_path());
+                                let selected = destination.as_deref() == Some(folder.as_path());
+                                let (group, path) = move_labels(folder, base.as_deref());
+                                let (count, size) = if current {
+                                    (
+                                        Some(clip_count(lang, here_stats.0)),
+                                        Some(super::usage::format_bytes(here_stats.1)),
+                                    )
+                                } else {
+                                    (None, None)
+                                };
+                                let row = MoveRow {
+                                    group: &group,
+                                    path: &path,
+                                    count,
+                                    size,
+                                    current,
+                                    selected,
+                                };
+                                if move_folder_row(ui, row, &palette, lang).clicked() {
+                                    destination = Some(folder.clone());
+                                }
+                                ui.add_space(3.0);
+                            }
+                        });
+                    ui.add_space(13.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
-                        let button = 100.0;
+                        let button = 78.0;
+                        let height = 38.0;
                         let field = (ui.available_width() - button).max(90.0);
-                        let entry = widgets::modal_text_field_sized_height(
+                        let entry = widgets::modal_text_field_styled(
                             ui,
                             &mut folder_name,
                             t(lang, "folder_name_hint"),
                             field,
                             height,
+                            CornerRadius {
+                                nw: 7,
+                                ne: 0,
+                                sw: 7,
+                                se: 0,
+                            },
+                            Some((Icon::Folder, palette.good)),
                         );
                         let valid = !folder_name.trim().is_empty() && !name_problem;
                         create = entry.lost_focus()
                             && ui.input(|input| input.key_pressed(egui::Key::Enter))
                             && valid;
-                        create |= widgets::modal_flat_button_enabled(
+                        create |= widgets::modal_flat_button_radius(
                             ui,
                             Icon::Plus,
                             t(lang, "create"),
                             egui::vec2(button, height),
                             BtnKind::Primary,
+                            CornerRadius {
+                                nw: 0,
+                                ne: 7,
+                                sw: 0,
+                                se: 7,
+                            },
                             valid,
                         );
                     });
@@ -475,66 +620,38 @@ impl Gallery {
                         ui.add_space(4.0);
                         ui.label(
                             egui::RichText::new(t(lang, "invalid_name"))
-                                .size(11.5)
+                                .size(11.0)
                                 .color(palette.danger),
                         );
                     }
+                    ui.add_space(13.0);
+                    // Read-only preview: where the clips are now and where the
+                    // selected destination will put them. The move itself waits
+                    // for the footer action, so a stray folder click is harmless.
+                    let destination_label = destination
+                        .as_ref()
+                        .map(|destination| move_label(destination, base.as_deref()));
+                    let source_label = here
+                        .as_ref()
+                        .map(|here| move_label(here, base.as_deref()))
+                        .unwrap_or_else(|| clip_count(lang, paths.len()));
+                    move_breadcrumb(
+                        ui,
+                        &palette,
+                        lang,
+                        &source_label,
+                        destination_label.as_deref(),
+                    );
+                    ui.add_space(13.0);
                 });
-                ui.add_space(9.0);
-                // Read-only preview: where the clips are now and where the
-                // selected destination will put them. The move itself waits
-                // for the footer action, so a stray folder click is harmless.
-                let destination_label = destination
-                    .as_ref()
-                    .map(|destination| {
-                        relative_label(destination, base.as_deref().unwrap_or(destination))
-                    })
-                    .unwrap_or_else(|| t(lang, "choose_folder").to_string());
-                let max_chars = ((ui.available_width() - 18.0) / 6.2).max(12.0) as usize;
-                egui::Frame::new()
-                    .fill(theme::glass_track(palette))
-                    .corner_radius(7)
-                    .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(truncate_middle(&source_label, max_chars / 2))
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(palette.muted),
-                            );
-                            let (arrow, _) = ui
-                                .allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
-                            icons::paint(
-                                ui.painter(),
-                                Icon::ChevronRight,
-                                arrow,
-                                palette.accent,
-                                1.45,
-                            );
-                            ui.label(
-                                egui::RichText::new(truncate_middle(
-                                    &destination_label,
-                                    max_chars / 2,
-                                ))
-                                .monospace()
-                                .size(11.0)
-                                .color(if destination.is_some() {
-                                    palette.text
-                                } else {
-                                    palette.muted
-                                }),
-                            );
-                        });
-                    });
-            });
-            if let Some(index) = widgets::modal_actions(
+            if let Some(index) = widgets::modal_actions_sized(
                 ui,
                 &[
                     widgets::ModalAction::new(Icon::Close, t(lang, "cancel"), BtnKind::Danger),
                     widgets::ModalAction::new(Icon::MoveFolder, t(lang, "move"), BtnKind::Accent)
                         .enabled(destination.is_some()),
                 ],
+                44.0,
             ) {
                 if index == 0 {
                     close = true;
