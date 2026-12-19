@@ -138,13 +138,18 @@ fn accent_block<R>(
     ui: &mut egui::Ui,
     label: &str,
     color: Color32,
+    emphasized: bool,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space(10.0);
         let inner = ui.vertical(|ui| {
-            widgets::modal_section(ui, label);
+            if emphasized {
+                widgets::modal_subheading(ui, label);
+            } else {
+                widgets::modal_section(ui, label);
+            }
             ui.add_space(2.0);
             add(ui)
         });
@@ -346,7 +351,7 @@ impl Gallery {
             widgets::modal_header(ui, Icon::MoveFolder, t(lang, "move_to"), Some(&count_text));
             widgets::modal_body(ui, |ui| {
                 if let Some(here) = &here {
-                    accent_block(ui, t(lang, "current_folder"), palette.muted, |ui| {
+                    accent_block(ui, t(lang, "current_folder"), palette.muted, false, |ui| {
                         egui::Frame::new()
                             .fill(theme::glass_track(palette))
                             .corner_radius(7)
@@ -439,34 +444,41 @@ impl Gallery {
                         }
                     });
                 ui.add_space(9.0);
-                let entry = ui
-                    .scope(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(
-                            egui::RichText::new(t(lang, "new_folder"))
-                                .size(11.5)
-                                .color(palette.muted),
-                        );
-                        widgets::modal_text_field_sized_height(
+                accent_block(ui, t(lang, "new_folder"), palette.good, true, |ui| {
+                    let height = 40.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let button = 100.0;
+                        let field = (ui.available_width() - button).max(90.0);
+                        let entry = widgets::modal_text_field_sized_height(
                             ui,
                             &mut folder_name,
-                            "",
-                            ui.available_width(),
-                            40.0,
-                        )
-                    })
-                    .inner;
-                let valid = !folder_name.trim().is_empty() && !name_problem;
-                let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
-                create |= enter && valid && (entry.has_focus() || entry.lost_focus());
-                if name_problem {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(t(lang, "invalid_name"))
-                            .size(11.5)
-                            .color(palette.danger),
-                    );
-                }
+                            t(lang, "folder_name_hint"),
+                            field,
+                            height,
+                        );
+                        let valid = !folder_name.trim().is_empty() && !name_problem;
+                        create = entry.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                            && valid;
+                        create |= widgets::modal_flat_button_enabled(
+                            ui,
+                            Icon::Plus,
+                            t(lang, "create"),
+                            egui::vec2(button, height),
+                            BtnKind::Primary,
+                            valid,
+                        );
+                    });
+                    if name_problem {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(t(lang, "invalid_name"))
+                                .size(11.5)
+                                .color(palette.danger),
+                        );
+                    }
+                });
                 ui.add_space(9.0);
                 // Read-only preview: where the clips are now and where the
                 // selected destination will put them. The move itself waits
