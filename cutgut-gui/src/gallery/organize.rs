@@ -439,14 +439,23 @@ impl Gallery {
                         }
                     });
                 ui.add_space(9.0);
-                let entry = widgets::modal_labeled_field(
-                    ui,
-                    "new_folder_name",
-                    &mut folder_name,
-                    t(lang, "new_folder"),
-                    ui.available_width(),
-                    40.0,
-                );
+                let entry = ui
+                    .scope(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.label(
+                            egui::RichText::new(t(lang, "new_folder"))
+                                .size(11.5)
+                                .color(palette.muted),
+                        );
+                        widgets::modal_text_field_sized_height(
+                            ui,
+                            &mut folder_name,
+                            "",
+                            ui.available_width(),
+                            40.0,
+                        )
+                    })
+                    .inner;
                 let valid = !folder_name.trim().is_empty() && !name_problem;
                 let enter = ui.input(|input| input.key_pressed(egui::Key::Enter));
                 create |= enter && valid && (entry.has_focus() || entry.lost_focus());
