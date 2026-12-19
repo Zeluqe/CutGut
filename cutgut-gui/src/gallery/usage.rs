@@ -205,7 +205,7 @@ pub(super) fn usage_menu(
         Color32::BLACK,
         if palette.dark { 0.34 } else { 0.0 },
     );
-    let fill = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 238);
+    let fill = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 218);
     let frame = egui::Frame::popup(&response.ctx.style())
         .fill(fill)
         .inner_margin(egui::Margin::same(6))

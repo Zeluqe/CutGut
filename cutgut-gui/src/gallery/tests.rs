@@ -929,3 +929,54 @@ fn storage_limit_protects_favorites_loaded_from_clip_meta() {
     let plan = auto_delete_plan(candidates, 90, 50);
     assert_eq!(plan, vec![PathBuf::from("C:/Clips/new.mp4")]);
 }
+
+fn text_pos(shape: &egui::Shape, needle: &str) -> Option<egui::Pos2> {
+    match shape {
+        egui::Shape::Text(text) if text.galley.text() == needle => Some(text.pos),
+        egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| text_pos(shape, needle)),
+        _ => None,
+    }
+}
+
+fn output_text_pos(output: &egui::FullOutput, needle: &str) -> Option<egui::Pos2> {
+    output
+        .shapes
+        .iter()
+        .find_map(|clipped| text_pos(&clipped.shape, needle))
+}
+
+#[test]
+fn clip_menu_hint_waits_for_hover_then_appears_above_the_icon() {
+    let ctx = egui::Context::default();
+    let cell = egui::Rect::from_min_size(egui::pos2(10.0, 80.0), egui::vec2(44.0, 36.0));
+    let run = |time: f64| {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(300.0, 200.0),
+            )),
+            time: Some(time),
+            events: vec![egui::Event::PointerMoved(cell.center())],
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| {
+            egui::Area::new(egui::Id::new("clip_menu_hint_test")).show(ctx, |ui| {
+                let response = ui.interact(cell, ui.id().with("cell"), egui::Sense::click());
+                clip_menu_tooltip(ui, &response, "Copy file");
+            });
+        })
+    };
+
+    assert!(output_text_pos(&run(0.0), "Copy file").is_none());
+    assert!(output_text_pos(&run(0.2), "Copy file").is_none());
+    // Egui only reports the hover on the following frame, which starts the
+    // delay; nothing appears yet at 0.8 s.
+    assert!(output_text_pos(&run(0.5), "Copy file").is_none());
+    assert!(output_text_pos(&run(0.8), "Copy file").is_none());
+    // The tooltip is first shown at 1.0 s (opaque only on the next frame,
+    // after its fade-in).
+    assert!(output_text_pos(&run(1.0), "Copy file").is_none());
+    let shown =
+        output_text_pos(&run(1.1), "Copy file").expect("the hint should appear after the delay");
+    assert!(shown.y < cell.top(), "the hint should sit above the icon");
+}

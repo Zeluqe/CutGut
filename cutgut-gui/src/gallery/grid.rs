@@ -1172,7 +1172,7 @@ impl Gallery {
             widgets::TOOLBAR_HEIGHT,
         );
         let previous = (self.sort_by, self.descending);
-        widgets::opaque_menu(egui::Popup::menu(&button).width(220.0), |ui| {
+        widgets::glass_menu(egui::Popup::menu(&button).width(220.0), |ui| {
             widgets::animate_menu(ui);
             ui.set_min_width(204.0);
             ui.set_max_width(214.0);
@@ -1224,7 +1224,7 @@ impl Gallery {
             widgets::TOOLBAR_HEIGHT,
         );
         let previous = (self.group_by, self.card_size);
-        widgets::opaque_menu(egui::Popup::menu(&button).width(220.0), |ui| {
+        widgets::glass_menu(egui::Popup::menu(&button).width(220.0), |ui| {
             widgets::animate_menu(ui);
             ui.set_min_width(204.0);
             ui.set_max_width(214.0);
@@ -1242,7 +1242,9 @@ impl Gallery {
             Self::menu_section(ui, t(lang, "card_size"));
             for size in CardSize::ALL {
                 let selected = self.card_size == size;
-                if widgets::menu_row(ui, None, size.label(lang), selected).clicked() && !selected {
+                if widgets::menu_row(ui, Some(size.icon()), size.label(lang), selected).clicked()
+                    && !selected
+                {
                     self.card_size = size;
                     self.reset_scroll = true;
                 }

@@ -664,7 +664,6 @@ pub fn capsule_speed(ui: &mut Ui, rate: &mut PlaybackRate, lang: Lang) -> bool {
         palette.text,
         Stroke::NONE,
     ));
-    let [r, g, b, _] = palette.panel.to_srgba_unmultiplied();
     let row_width = PlaybackRate::OPTIONS
         .iter()
         .map(|rate| {
@@ -686,7 +685,7 @@ pub fn capsule_speed(ui: &mut Ui, rate: &mut PlaybackRate, lang: Lang) -> bool {
             egui::Frame::popup(ui.style())
                 .inner_margin(4)
                 .corner_radius(7)
-                .fill(Color32::from_rgb(r, g, b))
+                .fill(theme::glass_menu(palette))
                 .stroke(Stroke::NONE),
         )
         .show(|ui| {
@@ -905,7 +904,7 @@ pub fn language_picker(ui: &mut Ui, lang: &mut Lang) -> bool {
         ],
         Stroke::new(1.35_f32, palette.muted),
     ));
-    let selected = opaque_menu(popup, |ui| {
+    let selected = glass_menu(popup, |ui| {
         ui.set_min_width(136.0);
         let mut picked = None;
         for option in Lang::ALL {
@@ -1951,20 +1950,16 @@ fn settings_controls(ui: &Ui) -> bool {
         .any(|layer| layer.tags().contains(SETTINGS_CONTROLS_TAG))
 }
 
-pub(crate) fn opaque_menu<R>(
+pub(crate) fn glass_menu<R>(
     popup: egui::Popup<'_>,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<egui::InnerResponse<R>> {
     popup.frame(egui::Frame::NONE).show(|ui| {
         // The popup Area normally fades in. Paint the whole panel at full
-        // opacity so text from the settings panel never bleeds through.
+        // opacity so the glass fill is the only translucent layer.
         ui.set_opacity(1.0);
         let palette = Palette::get(ui);
-        let fill = if palette.dark {
-            Color32::from_rgb(19, 19, 23)
-        } else {
-            Color32::from_rgb(251, 251, 253)
-        };
+        let fill = theme::glass_menu(palette);
         egui::Frame::new()
             .fill(fill)
             .stroke(Stroke::NONE)
@@ -2025,7 +2020,7 @@ pub(crate) fn settings_combo(
             ],
             Stroke::new(1.4_f32, palette.muted),
         ));
-        opaque_menu(popup, |ui| {
+        glass_menu(popup, |ui| {
             ui.set_min_width(width - 10.0);
             egui::ScrollArea::vertical()
                 .max_height(340.0)
@@ -2091,7 +2086,7 @@ pub fn combo(
                 egui::Frame::popup(ui.style())
                     .inner_margin(4)
                     .corner_radius(radius)
-                    .fill(opaque(palette.panel))
+                    .fill(theme::glass_menu(palette))
                     .stroke(Stroke::NONE)
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 6],
@@ -3454,7 +3449,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_menu_is_opaque_and_applies_its_selection() {
+    fn settings_menu_is_glass_and_applies_its_selection() {
         let ctx = egui::Context::default();
         theme::configure(&ctx, true, true, theme::Accent::Blue);
         let mut selected = false;
@@ -3492,9 +3487,12 @@ mod tests {
         let _ = frame(click(pos2(35.0, 20.0), true));
         let _ = frame(click(pos2(35.0, 20.0), false));
         let rendered = frame(vec![]);
+        let glass = Color32::from_rgba_unmultiplied(19, 19, 23, 214);
         assert!(rendered.shapes.iter().any(|shape| match &shape.shape {
-            Shape::Rect(rect) => rect.fill == Color32::from_rgb(19, 19, 23),
-            Shape::Vec(shapes) => shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == Color32::from_rgb(19, 19, 23))),
+            Shape::Rect(rect) => rect.fill == glass,
+            Shape::Vec(shapes) => shapes
+                .iter()
+                .any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == glass)),
             _ => false,
         }));
         let option = rendered

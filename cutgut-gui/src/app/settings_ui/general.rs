@@ -453,7 +453,7 @@ impl CutGutApp {
                                             .x
                                     })
                                     .fold(0.0_f32, f32::max);
-                                    widgets::opaque_menu(
+                                    widgets::glass_menu(
                                         egui::Popup::menu(&menu).width(widest + 44.0),
                                         |ui| {
                                             for (enabled, label, command) in [
@@ -2218,7 +2218,7 @@ fn accent_picker(ui: &mut egui::Ui, lang: Lang, current: &mut theme::Accent) -> 
                 .align(egui::RectAlign::BOTTOM_END)
                 .width(202.0)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-            widgets::opaque_menu(popup, |ui| {
+            widgets::glass_menu(popup, |ui| {
                 ui.set_min_width(194.0);
                 let mut hue = match *current {
                     Accent::Custom(hue) => hue,

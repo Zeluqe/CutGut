@@ -461,17 +461,17 @@ pub mod modal {
 
     pub fn body(palette: Palette) -> Color32 {
         if palette.dark {
-            rgba(30, 30, 36, 232)
+            rgba(30, 30, 36, 216)
         } else {
-            rgba(251, 251, 252, 246)
+            rgba(251, 251, 252, 236)
         }
     }
 
     pub fn header(palette: Palette) -> Color32 {
         if palette.dark {
-            rgba(44, 44, 52, 235)
+            rgba(44, 44, 52, 222)
         } else {
-            rgba(233, 235, 239, 248)
+            rgba(233, 235, 239, 240)
         }
     }
 
@@ -513,6 +513,16 @@ pub mod modal {
         } else {
             palette.muted
         }
+    }
+}
+
+/// Shared glass for menus and popups: dark enough that their labels stay
+/// crisp over a bright wallpaper, yet translucent enough to read as a pane.
+pub fn glass_menu(palette: Palette) -> Color32 {
+    if palette.dark {
+        Color32::from_rgba_unmultiplied(19, 19, 23, 214)
+    } else {
+        Color32::from_rgba_unmultiplied(251, 251, 253, 230)
     }
 }
 
