@@ -520,9 +520,12 @@ pub mod modal {
 /// crisp over a bright wallpaper, yet translucent enough to read as a pane.
 pub fn glass_menu(palette: Palette) -> Color32 {
     if palette.dark {
-        Color32::from_rgba_unmultiplied(19, 19, 23, 214)
+        // Deeper than the old wash: menus sit over a busy gallery, so the
+        // pane needs enough body to keep light labels crisp without turning
+        // into an opaque slab.
+        Color32::from_rgba_unmultiplied(12, 12, 16, 232)
     } else {
-        Color32::from_rgba_unmultiplied(251, 251, 253, 230)
+        Color32::from_rgba_unmultiplied(248, 248, 251, 238)
     }
 }
 
@@ -549,21 +552,27 @@ pub fn glass_menu_surface_with_fill(
     ));
     let light = Color32::from_white_alpha(if palette.dark { 16 } else { 40 });
     let light_reach = (rect.height() * 0.62).clamp(22.0, 120.0).min(rect.height());
-    shapes.push(vertical_gradient(
+    shapes.push(rounded_vertical_gradient(
         Rect::from_min_size(rect.min, vec2(rect.width(), light_reach)),
+        CornerRadius::same(radius),
         light,
         Color32::TRANSPARENT,
+        true,
+        false,
     ));
-    shapes.push(glass_sheen(rect, palette));
+    shapes.push(glass_sheen(rect, radius, palette));
     let shade = Color32::from_black_alpha(if palette.dark { 22 } else { 11 });
     let shade_reach = (rect.height() * 0.48).clamp(16.0, 92.0).min(rect.height());
-    shapes.push(vertical_gradient(
+    shapes.push(rounded_vertical_gradient(
         Rect::from_min_max(
             pos2(rect.left(), rect.bottom() - shade_reach),
             rect.right_bottom(),
         ),
+        CornerRadius::same(radius),
         Color32::TRANSPARENT,
         shade,
+        false,
+        true,
     ));
     shapes.push(glass_top_rim(rect, f32::from(radius), palette));
     egui::Shape::Vec(shapes)
@@ -592,14 +601,77 @@ pub fn glass_menu_shape(
     egui::Shape::Vec(layers)
 }
 
-fn vertical_gradient(rect: Rect, top: Color32, bottom: Color32) -> egui::Shape {
+fn color_lerp(from: Color32, to: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| {
+        (a as f32 + (b as f32 - a as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_premultiplied(
+        mix(from.r(), to.r()),
+        mix(from.g(), to.g()),
+        mix(from.b(), to.b()),
+        mix(from.a(), to.a()),
+    )
+}
+
+/// A vertical wash that follows the rounded corners it touches.
+///
+/// A plain rectangle mesh is what made the microphone dropdown show square
+/// light in its rounded corners: the gradient ignored the pane's outline.
+/// Rows are inset by the corner circle's own x at that height, so the wash
+/// ends exactly on the rounded edge without clipping the widget behind it.
+fn rounded_vertical_gradient(
+    rect: Rect,
+    radius: CornerRadius,
+    top: Color32,
+    bottom: Color32,
+    round_top: bool,
+    round_bottom: bool,
+) -> egui::Shape {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return egui::Shape::Noop;
+    }
+    let clamp = |value: u8| {
+        (f32::from(value))
+            .min(rect.width() * 0.5)
+            .min(rect.height() * 0.5)
+    };
+    let (nw, ne, sw, se) = (
+        if round_top { clamp(radius.nw) } else { 0.0 },
+        if round_top { clamp(radius.ne) } else { 0.0 },
+        if round_bottom { clamp(radius.sw) } else { 0.0 },
+        if round_bottom { clamp(radius.se) } else { 0.0 },
+    );
+    let inset = |corner: f32, distance: f32| {
+        if corner <= 0.0 || distance >= corner {
+            0.0
+        } else {
+            corner
+                - (corner * corner - (corner - distance).powi(2))
+                    .max(0.0)
+                    .sqrt()
+        }
+    };
+    let steps = (rect.height().ceil() as usize).clamp(2, 128);
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(rect.left_top(), top);
-    mesh.colored_vertex(rect.right_top(), top);
-    mesh.colored_vertex(rect.right_bottom(), bottom);
-    mesh.colored_vertex(rect.left_bottom(), bottom);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
+    for step in 0..=steps {
+        let t = step as f32 / steps as f32;
+        let y = rect.top() + rect.height() * t;
+        let from_top = y - rect.top();
+        let from_bottom = rect.bottom() - y;
+        let left = rect.left() + inset(nw, from_top).max(inset(sw, from_bottom));
+        let right = rect.right() - inset(ne, from_top).max(inset(se, from_bottom));
+        let color = color_lerp(top, bottom, t);
+        mesh.colored_vertex(pos2(left.max(rect.left()), y), color);
+        mesh.colored_vertex(pos2(right.min(rect.right()), y), color);
+    }
+    for step in 0..steps {
+        let base = (step * 2) as u32;
+        mesh.add_triangle(base, base + 1, base + 3);
+        mesh.add_triangle(base, base + 3, base + 2);
+    }
     egui::Shape::mesh(mesh)
 }
 
@@ -706,20 +778,30 @@ pub fn glass_edge(palette: Palette, alpha: u8) -> Color32 {
 ///
 /// Glass catches light from above; it does not grow coloured blobs in its
 /// middle. One linear falloff is enough to make the pane read as a material.
-pub fn glass_sheen(rect: Rect, palette: Palette) -> egui::Shape {
+pub fn glass_sheen(rect: Rect, radius: u8, palette: Palette) -> egui::Shape {
     let tint = palette
         .accent
         .gamma_multiply(if palette.dark { 0.045 } else { 0.015 });
     let reach = (rect.height() * 0.30).clamp(96.0, 210.0);
     let strip = Rect::from_min_size(rect.min, vec2(rect.width(), reach));
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(strip.left_top(), tint);
-    mesh.colored_vertex(strip.right_top(), tint);
-    mesh.colored_vertex(strip.right_bottom(), Color32::TRANSPARENT);
-    mesh.colored_vertex(strip.left_bottom(), Color32::TRANSPARENT);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    egui::Shape::mesh(mesh)
+    rounded_vertical_gradient(
+        strip,
+        CornerRadius::same(radius),
+        tint,
+        Color32::TRANSPARENT,
+        true,
+        false,
+    )
+}
+
+/// Top light for a small glass control (modal buttons, chips): a white wash
+/// that follows the control's own corner radii and fades out before the middle.
+/// It is intentionally weaker than the menu's light so labels keep contrast.
+pub fn glass_gloss(rect: Rect, radius: CornerRadius, palette: Palette) -> egui::Shape {
+    let light = Color32::from_white_alpha(if palette.dark { 15 } else { 42 });
+    let reach = (rect.height() * 0.55).clamp(6.0, rect.height());
+    let strip = Rect::from_min_size(rect.min, vec2(rect.width(), reach));
+    rounded_vertical_gradient(strip, radius, light, Color32::TRANSPARENT, true, false)
 }
 
 /// Grain for the sheet: a 128 px monochrome tile, repeated without stretching.
@@ -1430,6 +1512,33 @@ mod tests {
             shape,
             egui::Shape::Rect(rect) if rect.stroke != Stroke::NONE
         )));
+    }
+
+    #[test]
+    fn rounded_gradient_rows_stay_inside_the_corners() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 60.0));
+        let shape = rounded_vertical_gradient(
+            rect,
+            CornerRadius::same(7),
+            Color32::WHITE,
+            Color32::BLACK,
+            true,
+            true,
+        );
+        let egui::Shape::Mesh(mesh) = shape else {
+            panic!("the gradient should be a mesh");
+        };
+        // The first and last rows are pulled in by the corner radius, while a
+        // row in the middle spans the full width.
+        let top = &mesh.vertices[..2];
+        assert!((top[0].pos.x - 7.0).abs() < 0.01);
+        assert!((top[1].pos.x - 93.0).abs() < 0.01);
+        let bottom = &mesh.vertices[mesh.vertices.len() - 2..];
+        assert!((bottom[0].pos.x - 7.0).abs() < 0.01);
+        assert!((bottom[1].pos.x - 93.0).abs() < 0.01);
+        let middle = (mesh.vertices.len() / 4) * 2;
+        assert!((mesh.vertices[middle].pos.x - 0.0).abs() < 0.01);
+        assert!((mesh.vertices[middle + 1].pos.x - 100.0).abs() < 0.01);
     }
 
     #[test]

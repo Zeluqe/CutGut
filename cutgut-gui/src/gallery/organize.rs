@@ -64,17 +64,31 @@ fn destination_row(
     label: &str,
     detail: &str,
     palette: &Palette,
+    selected: bool,
 ) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 2, palette.accent_tint);
+    let radius = CornerRadius::same(7);
+    if selected {
+        ui.painter().rect_filled(rect, radius, palette.accent_tint);
+        let bar = Rect::from_min_max(
+            Pos2::new(rect.left() + 4.0, rect.top() + 7.0),
+            Pos2::new(rect.left() + 7.0, rect.bottom() - 7.0),
+        );
+        ui.painter().rect_filled(bar, 1.5, palette.accent);
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, radius, palette.raised);
     }
     let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 16.0, rect.center().y),
+        Pos2::new(rect.left() + 20.0, rect.center().y),
         Vec2::splat(15.0),
     );
-    icons::paint(ui.painter(), Icon::Folder, icon_rect, palette.muted, 1.45);
+    let ink = if selected {
+        palette.accent
+    } else {
+        palette.muted
+    };
+    icons::paint(ui.painter(), Icon::Folder, icon_rect, ink, 1.45);
     let detail_galley =
         ui.painter()
             .layout_no_wrap(detail.to_owned(), FontId::proportional(11.0), palette.muted);
@@ -84,11 +98,11 @@ fn destination_row(
         detail_galley,
         palette.muted,
     );
-    let room = (detail_x - rect.left() - 32.0).max(12.0);
+    let room = (detail_x - rect.left() - 36.0).max(12.0);
     let max_chars = (room / 6.6).max(4.0) as usize;
     let label = truncate_middle(label, max_chars);
     ui.painter().text(
-        Pos2::new(rect.left() + 30.0, rect.center().y),
+        Pos2::new(rect.left() + 34.0, rect.center().y),
         Align2::LEFT_CENTER,
         &label,
         FontId::proportional(12.5),
@@ -98,11 +112,22 @@ fn destination_row(
         egui::WidgetInfo::selected(
             egui::WidgetType::SelectableLabel,
             response.enabled(),
-            false,
+            selected,
             format!("{label} · {detail}"),
         )
     });
     response
+}
+
+/// Section caption with a short vertical accent bar, so the three parts of
+/// the move sheet read as distinct bands instead of one long form.
+fn accent_section(ui: &mut egui::Ui, label: &str, color: Color32) {
+    ui.horizontal(|ui| {
+        let (bar, _) = ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
+        ui.painter().rect_filled(bar, 1.5, color);
+        ui.add_space(6.0);
+        widgets::modal_section(ui, label);
+    });
 }
 
 impl Gallery {
@@ -192,7 +217,7 @@ impl Gallery {
                 &[widgets::ModalAction::new(
                     Icon::Check,
                     t(lang, "done"),
-                    BtnKind::Accent,
+                    BtnKind::Success,
                 )],
             ) == Some(0)
             {
@@ -242,13 +267,20 @@ impl Gallery {
         } else {
             vec![clip.path.clone()]
         };
-        self.move_to = Some((paths, String::new()));
+        self.move_to = Some(MoveToState {
+            paths,
+            folder_name: String::new(),
+            destination: None,
+        });
     }
 
     pub(super) fn move_to_modal(&mut self, ctx: &egui::Context, lang: Lang) {
-        let Some((paths, mut folder_name)) = self.move_to.clone() else {
+        let Some(state) = self.move_to.clone() else {
             return;
         };
+        let paths = state.paths.clone();
+        let mut folder_name = state.folder_name.clone();
+        let mut destination = state.destination.clone();
         let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
         let mut roots: Vec<PathBuf> = self.dirs.iter().map(PathBuf::from).collect();
         if !self.storage_clips_dir.trim().is_empty() {
@@ -262,13 +294,17 @@ impl Gallery {
             .filter(|base| base.components().count() >= 2)
             .or_else(|| roots.first().cloned());
         let here = current_folder(&paths);
+        let source_label = here
+            .as_ref()
+            .map(|here| relative_label(here, base.as_deref().unwrap_or(here)))
+            .unwrap_or_else(|| clip_count(lang, paths.len()));
         let here_stats = here
             .as_ref()
             .map(|folder| self.folder_stats(&folder.to_string_lossy()))
             .unwrap_or((0, 0));
-        let mut destination: Option<PathBuf> = None;
         let mut create = false;
         let mut close = false;
+        let mut confirm = false;
         let name_problem = !folder_name.trim().is_empty()
             && cutgut::media::check_file_name(folder_name.trim()).is_err();
         let count_text = clip_count(lang, paths.len());
@@ -278,7 +314,7 @@ impl Gallery {
             widgets::modal_header(ui, Icon::MoveFolder, t(lang, "move_to"), Some(&count_text));
             widgets::modal_body(ui, |ui| {
                 if let Some(here) = &here {
-                    widgets::modal_section(ui, t(lang, "current_folder"));
+                    accent_section(ui, t(lang, "current_folder"), palette.muted);
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         let (icon, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
@@ -308,7 +344,7 @@ impl Gallery {
                     });
                     ui.add_space(9.0);
                 }
-                widgets::modal_section(ui, t(lang, "choose_folder"));
+                accent_section(ui, t(lang, "choose_folder"), palette.accent);
                 if let Some(base) = &base {
                     ui.add_space(2.0);
                     ui.add(
@@ -346,13 +382,14 @@ impl Gallery {
                                 clip_count(lang, count),
                                 super::usage::format_bytes(size)
                             );
-                            if destination_row(ui, &label, &detail, &palette).clicked() {
+                            let selected = destination.as_deref() == Some(folder.as_path());
+                            if destination_row(ui, &label, &detail, &palette, selected).clicked() {
                                 destination = Some(folder.clone());
                             }
                         }
                     });
                 ui.add_space(9.0);
-                widgets::modal_section(ui, t(lang, "new_folder"));
+                accent_section(ui, t(lang, "new_folder"), palette.good);
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let field = (ui.available_width() - 108.0).max(90.0);
@@ -383,17 +420,67 @@ impl Gallery {
                             .color(palette.danger),
                     );
                 }
+                ui.add_space(9.0);
+                // Read-only preview: where the clips are now and where the
+                // selected destination will put them. The move itself waits
+                // for the footer action, so a stray folder click is harmless.
+                let destination_label = destination
+                    .as_ref()
+                    .map(|destination| {
+                        relative_label(destination, base.as_deref().unwrap_or(destination))
+                    })
+                    .unwrap_or_else(|| t(lang, "choose_folder").to_string());
+                let max_chars = ((ui.available_width() - 18.0) / 6.2).max(12.0) as usize;
+                egui::Frame::new()
+                    .fill(theme::glass_track(palette))
+                    .corner_radius(7)
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(truncate_middle(&source_label, max_chars / 2))
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(palette.muted),
+                            );
+                            let (arrow, _) = ui
+                                .allocate_exact_size(egui::vec2(13.0, 13.0), egui::Sense::hover());
+                            icons::paint(
+                                ui.painter(),
+                                Icon::ChevronRight,
+                                arrow,
+                                palette.accent,
+                                1.45,
+                            );
+                            ui.label(
+                                egui::RichText::new(truncate_middle(
+                                    &destination_label,
+                                    max_chars / 2,
+                                ))
+                                .monospace()
+                                .size(11.0)
+                                .color(if destination.is_some() {
+                                    palette.text
+                                } else {
+                                    palette.muted
+                                }),
+                            );
+                        });
+                    });
             });
-            if widgets::modal_actions(
+            if let Some(index) = widgets::modal_actions(
                 ui,
-                &[widgets::ModalAction::new(
-                    Icon::Close,
-                    t(lang, "cancel"),
-                    BtnKind::Secondary,
-                )],
-            ) == Some(0)
-            {
-                close = true;
+                &[
+                    widgets::ModalAction::new(Icon::Close, t(lang, "cancel"), BtnKind::Danger),
+                    widgets::ModalAction::new(Icon::MoveFolder, t(lang, "move"), BtnKind::Accent)
+                        .enabled(destination.is_some()),
+                ],
+            ) {
+                if index == 0 {
+                    close = true;
+                } else {
+                    confirm = true;
+                }
             }
         });
         if create {
@@ -401,16 +488,25 @@ impl Gallery {
                 let target = root.join(folder_name.trim());
                 if std::fs::create_dir_all(&target).is_ok() {
                     destination = Some(target);
+                    folder_name.clear();
                 }
             }
         }
-        if let Some(destination) = destination {
-            self.move_to = None;
-            self.move_clips(paths, destination, lang);
-        } else if close || modal.should_close() {
+        if confirm {
+            if let Some(destination) = destination.clone() {
+                self.move_to = None;
+                self.move_clips(paths, destination, lang);
+                return;
+            }
+        }
+        if close || modal.should_close() {
             self.move_to = None;
         } else {
-            self.move_to = Some((paths, folder_name));
+            self.move_to = Some(MoveToState {
+                folder_name,
+                destination,
+                ..state
+            });
         }
     }
 
@@ -420,6 +516,10 @@ impl Gallery {
         if self.marked.is_empty() {
             return;
         }
-        self.move_to = Some((self.marked.clone(), String::new()));
+        self.move_to = Some(MoveToState {
+            paths: self.marked.clone(),
+            folder_name: String::new(),
+            destination: None,
+        });
     }
 }

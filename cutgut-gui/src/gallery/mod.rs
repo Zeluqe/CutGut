@@ -356,6 +356,15 @@ struct ZoomAnim {
     settled: bool,
 }
 
+/// Persistent state of the "Move to…" sheet. Selecting a folder only sets
+/// `destination`; the move runs when the footer action is confirmed.
+#[derive(Clone)]
+pub(super) struct MoveToState {
+    pub paths: Vec<PathBuf>,
+    pub folder_name: String,
+    pub destination: Option<PathBuf>,
+}
+
 pub struct Gallery {
     /// Recording folders, with the primary folder first.
     dirs: Vec<String>,
@@ -370,9 +379,10 @@ pub struct Gallery {
     tag_filter: BTreeSet<String>,
     /// Clip whose tags are being edited, plus the tag buffer of the dialog.
     tag_edit: Option<(Vec<PathBuf>, String)>,
-    /// Destination picker for "Move to…": the clips to move and the folder
-    /// typed into the "new folder" field.
-    move_to: Option<(Vec<PathBuf>, String)>,
+    /// Destination picker for "Move to…": the clips to move, the folder
+    /// typed into the "new folder" field and the folder selected as the
+    /// destination (kept across frames until Move is confirmed).
+    move_to: Option<MoveToState>,
     /// Filter to return to when the active game chip is clicked again.
     filter_before_group: Filter,
     sort_by: SortBy,
@@ -2802,7 +2812,14 @@ fn clip_menu_cell(
         ui.painter()
             .rect_filled(rect, radius, clip_menu_hover(tint, palette));
     }
-    let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
+    // The bin glyph only fills ~60% of its slot, so it gets a slightly
+    // larger slot to sit at the same visual weight as its neighbours.
+    let visual = if matches!(icon, Icon::Trash) {
+        21.0
+    } else {
+        18.0
+    };
+    let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(visual, visual));
     // Hover animation only while the pointer is over the cell: in rest the
     // value is already settled, so nothing asks for another repaint.
     let hover = ui
@@ -2917,13 +2934,17 @@ fn clip_menu_lead(
         .animate_bool_responsive(id.with("lead_hover"), hovered);
     let color = icons::lerp_color(palette.muted, palette.accent, hover * 0.45);
     icons::paint_animated(ui.painter(), icon, icon_rect, color, 1.45, hover);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::proportional(13.0),
+        palette.text,
+    );
     ui.painter().galley(
-        egui::pos2(rect.left() + CLIP_MENU_CELL, rect.center().y - 7.0),
-        ui.painter().layout_no_wrap(
-            label.to_owned(),
-            egui::FontId::proportional(13.0),
-            palette.text,
+        egui::pos2(
+            rect.left() + CLIP_MENU_CELL,
+            rect.center().y - galley.size().y * 0.5,
         ),
+        galley,
         palette.text,
     );
 }
@@ -3123,18 +3144,23 @@ fn clip_menu_body(
     let arrow_x = rect.right() - 16.0;
     let text_right = arrow_x - 8.0;
     let text_max = (text_right - (rect.left() + CLIP_MENU_CELL + 4.0 + 14.0)).max(24.0);
+    let category_ink = if response.hovered() {
+        palette.text
+    } else {
+        palette.muted
+    };
     let galley = clip_menu_fit(
         ui,
         category,
         text_max,
         egui::FontId::proportional(12.0),
-        palette.muted,
+        category_ink,
     );
     let text_left = text_right - galley.size().x;
     ui.painter().galley(
         egui::pos2(text_left, rect.center().y - galley.size().y * 0.5),
         galley,
-        palette.muted,
+        category_ink,
     );
     let game_slot = egui::Rect::from_center_size(
         egui::pos2(text_left - 4.0 - 7.0, rect.center().y),
@@ -3177,16 +3203,22 @@ fn clip_menu_body(
     if tag_count > 0 {
         let count = ui.painter().layout_no_wrap(
             tag_count.to_string(),
-            egui::FontId::proportional(12.0),
-            palette.muted,
+            egui::FontId::proportional(11.0),
+            palette.text,
         );
+        let pill = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 30.0 - count.size().x * 0.5, rect.center().y),
+            egui::vec2(count.size().x + 12.0, 17.0),
+        );
+        ui.painter()
+            .rect_filled(pill, egui::CornerRadius::same(7), palette.raised);
         ui.painter().galley(
             egui::pos2(
-                rect.right() - 16.0 - 8.0 - count.size().x,
+                pill.center().x - count.size().x * 0.5,
                 rect.center().y - count.size().y * 0.5,
             ),
             count,
-            palette.muted,
+            palette.text,
         );
     }
     clip_menu_arrow(ui, rect, palette);
