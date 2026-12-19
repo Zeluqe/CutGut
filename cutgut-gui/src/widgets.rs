@@ -1,6 +1,6 @@
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Pos2, Rect, Response,
-    RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Pos2, Rect,
+    Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
 use crate::i18n::{t, Lang};
@@ -1287,9 +1287,8 @@ pub fn modal_section(ui: &mut Ui, label: &str) {
 /// It lines up with the text inside a modal field (9 px inset), reserves only
 /// the painted glyph height, and leaves exactly one pixel before the field.
 pub fn modal_field_label(ui: &mut Ui, label: &str, color: Color32, size: f32) {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), FontId::proportional(size), color);
+    let font = FontId::new(size, FontFamily::Name("Geist Mono".into()));
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
     let bounds = galley.mesh_bounds;
     let (rect, _) =
         ui.allocate_exact_size(vec2(ui.available_width(), bounds.height()), Sense::hover());
