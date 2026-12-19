@@ -206,57 +206,50 @@ pub(super) fn usage_menu(
         if palette.dark { 0.34 } else { 0.0 },
     );
     let fill = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 218);
-    let frame = egui::Frame::popup(&response.ctx.style())
-        .fill(fill)
-        .inner_margin(egui::Margin::same(6))
-        .corner_radius(egui::CornerRadius::same(7))
-        .stroke(egui::Stroke::new(0.0_f32, Color32::TRANSPARENT));
-    egui::Popup::context_menu(response)
-        .width(212.0)
-        .frame(frame)
-        .show(|ui| {
-            let (stats, all_bytes) = usage();
-            let palette = Palette::get(ui);
-            ui.set_width(202.0);
-            ui.spacing_mut().item_spacing.y = 1.0;
-            widgets::animate_menu(ui);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                if let Some(game) = game {
-                    game_icons.paint(ui.painter(), game, rect);
-                } else {
-                    ui.painter()
-                        .rect_filled(rect.shrink(5.0), 2, category_color(title));
-                }
-                ui.label(RichText::new(title).size(12.5).strong());
-            });
-            ui.add_space(3.0);
-            usage_row(
-                ui,
-                t(lang, "clips_count"),
-                stats.0.to_string(),
-                palette.muted,
-            );
-            usage_row(
-                ui,
-                t(lang, "total_size"),
-                format_bytes(stats.1),
-                palette.text,
-            );
-            usage_row(
-                ui,
-                t(lang, "largest_clip"),
-                format_bytes(stats.2),
-                palette.text,
-            );
-            let share = if all_bytes > 0 {
-                stats.1 as f64 / all_bytes as f64 * 100.0
+    let popup = egui::Popup::context_menu(response).width(212.0);
+    widgets::glass_menu_padded_with_fill(popup, 6, fill, |ui| {
+        let (stats, all_bytes) = usage();
+        let palette = Palette::get(ui);
+        ui.set_width(202.0);
+        ui.spacing_mut().item_spacing.y = 1.0;
+        widgets::animate_menu(ui);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+            if let Some(game) = game {
+                game_icons.paint(ui.painter(), game, rect);
             } else {
-                0.0
-            };
-            usage_row(ui, t(lang, "share"), format!("{share:.1}%"), palette.accent);
+                ui.painter()
+                    .rect_filled(rect.shrink(5.0), 2, category_color(title));
+            }
+            ui.label(RichText::new(title).size(12.5).strong());
         });
+        ui.add_space(3.0);
+        usage_row(
+            ui,
+            t(lang, "clips_count"),
+            stats.0.to_string(),
+            palette.muted,
+        );
+        usage_row(
+            ui,
+            t(lang, "total_size"),
+            format_bytes(stats.1),
+            palette.text,
+        );
+        usage_row(
+            ui,
+            t(lang, "largest_clip"),
+            format_bytes(stats.2),
+            palette.text,
+        );
+        let share = if all_bytes > 0 {
+            stats.1 as f64 / all_bytes as f64 * 100.0
+        } else {
+            0.0
+        };
+        usage_row(ui, t(lang, "share"), format!("{share:.1}%"), palette.accent);
+    });
 }
 
 impl Gallery {

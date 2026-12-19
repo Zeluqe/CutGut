@@ -2779,21 +2779,10 @@ fn clip_menu(
     lang: Lang,
 ) -> Option<ClipCommand> {
     let mut chosen = None;
-    // Glass, but deep enough that the labels stay readable over a bright
-    // wallpaper.
-    let palette = Palette::for_context(&response.ctx, response.ctx.style().visuals.dark_mode);
-    let fill = theme::glass_menu(palette);
-    let frame = egui::Frame::popup(&response.ctx.style())
-        .fill(fill)
-        .inner_margin(egui::Margin::same(0))
-        .corner_radius(egui::CornerRadius::same(OUTER_PX))
-        .stroke(egui::Stroke::new(0.0_f32, Color32::TRANSPARENT));
-    egui::Popup::context_menu(response)
-        .width(CLIP_MENU_WIDTH)
-        .frame(frame)
-        .show(|ui| {
-            chosen = clip_menu_body(ui, clip, category, gallery, lang);
-        });
+    let popup = egui::Popup::context_menu(response).width(CLIP_MENU_WIDTH);
+    widgets::glass_menu_padded(popup, 0, |ui| {
+        chosen = clip_menu_body(ui, clip, category, gallery, lang);
+    });
     chosen
 }
 
@@ -2888,7 +2877,7 @@ fn clip_menu_tooltip(ui: &egui::Ui, response: &egui::Response, tip: &str) {
         let bubble =
             egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - arrow_h));
         ui.painter()
-            .rect_filled(bubble, egui::CornerRadius::same(7), fill);
+            .add(theme::glass_menu_surface(bubble, 7, palette));
         ui.painter().galley(
             egui::pos2(rect.left() + pad_x, rect.top() + pad_top),
             galley,

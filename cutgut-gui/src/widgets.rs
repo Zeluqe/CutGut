@@ -678,26 +678,17 @@ pub fn capsule_speed(ui: &mut Ui, rate: &mut PlaybackRate, lang: Lang) -> bool {
         })
         .fold(0.0_f32, f32::max)
         + 26.0;
-    egui::Popup::menu(&response)
-        .width(row_width + 8.0)
-        .gap(3.0)
-        .frame(
-            egui::Frame::popup(ui.style())
-                .inner_margin(4)
-                .corner_radius(7)
-                .fill(theme::glass_menu(palette))
-                .stroke(Stroke::NONE),
-        )
-        .show(|ui| {
-            ui.set_width(row_width);
-            animate_menu(ui);
-            for option in PlaybackRate::OPTIONS {
-                if choice_sized(ui, option.label(), *rate == option, row_width).clicked() {
-                    *rate = option;
-                    ui.close();
-                }
+    let popup = egui::Popup::menu(&response).width(row_width + 8.0).gap(3.0);
+    glass_menu_padded(popup, 4, |ui| {
+        ui.set_width(row_width);
+        animate_menu(ui);
+        for option in PlaybackRate::OPTIONS {
+            if choice_sized(ui, option.label(), *rate == option, row_width).clicked() {
+                *rate = option;
+                ui.close();
             }
-        });
+        }
+    });
     capsule_finish(ui, response, rect).on_hover_text(label);
     *rate != previous
 }
@@ -1954,29 +1945,62 @@ pub(crate) fn glass_menu<R>(
     popup: egui::Popup<'_>,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<egui::InnerResponse<R>> {
+    glass_menu_padded(popup, 5, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        contents(ui)
+    })
+}
+
+pub(crate) fn glass_menu_padded<R>(
+    popup: egui::Popup<'_>,
+    margin: i8,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    glass_popup(popup, margin, None, contents)
+}
+
+pub(crate) fn glass_menu_padded_with_fill<R>(
+    popup: egui::Popup<'_>,
+    margin: i8,
+    fill: Color32,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    glass_popup(popup, margin, Some(fill), contents)
+}
+
+fn glass_popup<R>(
+    popup: egui::Popup<'_>,
+    margin: i8,
+    fill: Option<Color32>,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
     popup.frame(egui::Frame::NONE).show(|ui| {
         // The popup Area normally fades in. Paint the whole panel at full
         // opacity so the glass fill is the only translucent layer.
         ui.set_opacity(1.0);
         let palette = Palette::get(ui);
-        let fill = theme::glass_menu(palette);
-        egui::Frame::new()
-            .fill(fill)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(7))
-            .inner_margin(5)
-            .shadow(egui::epaint::Shadow {
-                offset: [0, 4],
-                blur: 12,
-                spread: 0,
-                color: Color32::from_black_alpha(if palette.dark { 85 } else { 37 }),
-            })
+        let fill = fill.unwrap_or_else(|| theme::glass_menu(palette));
+        let painter = ui.painter().clone();
+        // Reserve a slot below every menu widget; the glass is filled in once
+        // the inner frame has measured its final rectangle.
+        let glass = painter.add(egui::Shape::Noop);
+        let framed = egui::Frame::NONE
+            .inner_margin(egui::Margin::same(margin))
             .show(ui, |ui| {
                 ui.visuals_mut().window_fill = fill;
-                ui.spacing_mut().item_spacing.y = 1.0;
                 contents(ui)
-            })
-            .inner
+            });
+        let shadow = egui::epaint::Shadow {
+            offset: [0, 5],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(if palette.dark { 90 } else { 40 }),
+        };
+        painter.set(
+            glass,
+            theme::glass_menu_shape(framed.response.rect, 7, palette, fill, shadow),
+        );
+        framed.inner
     })
 }
 
@@ -2081,25 +2105,11 @@ pub fn combo(
             ],
             Stroke::new(1.4_f32, palette.muted),
         ));
-        popup
-            .frame(
-                egui::Frame::popup(ui.style())
-                    .inner_margin(4)
-                    .corner_radius(radius)
-                    .fill(theme::glass_menu(palette))
-                    .stroke(Stroke::NONE)
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 6],
-                        blur: 16,
-                        spread: 0,
-                        color: Color32::from_black_alpha(if palette.dark { 100 } else { 45 }),
-                    }),
-            )
-            .show(|ui| {
-                ui.set_width((width - 8.0).max(1.0));
-                animate_menu(ui);
-                menu(ui);
-            });
+        glass_menu_padded(popup, 4, |ui| {
+            ui.set_width((width - 8.0).max(1.0));
+            animate_menu(ui);
+            menu(ui);
+        });
         finish(ui, response, rect, radius)
     })
     .inner
