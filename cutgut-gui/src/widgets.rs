@@ -1068,13 +1068,9 @@ pub fn icon_button_sized(
         ),
         BtnKind::Primary => (palette.raised, palette.muted, palette.raised),
         BtnKind::Accent => (
-            palette.accent,
-            icons::lerp_color(palette.accent, Color32::WHITE, 0.10),
-            if palette.dark {
-                palette.canvas
-            } else {
-                Color32::WHITE
-            },
+            palette.control_accent,
+            Color32::WHITE,
+            icons::lerp_color(palette.control_accent, Color32::WHITE, 0.12),
         ),
         BtnKind::Danger => (
             icons::lerp_color(theme::modal::control(palette), palette.danger, 0.18),
@@ -1296,8 +1292,20 @@ pub fn modal_text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response 
 }
 
 pub fn modal_text_field_sized(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    modal_text_field_sized_height(ui, text, hint, width, 30.0)
+}
+
+/// Same recessed field, with an explicit height so it can line up exactly
+/// with a neighbouring button instead of guessing from the text row.
+pub fn modal_text_field_sized_height(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    height: f32,
+) -> Response {
     let palette = Palette::get(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let focus_id = ui.make_persistent_id(("modal_field", hint));
     let focused = ui.data(|data| data.get_temp::<bool>(focus_id).unwrap_or(false));
     let hovered = ui.rect_contains_pointer(rect);
@@ -1326,11 +1334,12 @@ pub fn modal_text_field_sized(ui: &mut Ui, text: &mut String, hint: &str, width:
     let response = ui
         .scope(|ui| {
             *ui.visuals_mut() = visuals;
+            let margin = (((height - 18.0) * 0.5).max(4.0)) as i8;
             ui.put(
                 rect.shrink2(vec2(9.0, 0.0)),
                 egui::TextEdit::singleline(text)
                     .frame(false)
-                    .margin(egui::Margin::symmetric(0, 7))
+                    .margin(egui::Margin::symmetric(0, margin))
                     .desired_width(f32::INFINITY)
                     .hint_text(hint),
             )
@@ -1453,13 +1462,9 @@ fn modal_button_impl(
             Color32::WHITE,
         ),
         BtnKind::Accent => (
-            palette.accent,
-            icons::lerp_color(palette.accent, Color32::WHITE, 0.10),
-            if palette.dark {
-                palette.canvas
-            } else {
-                Color32::WHITE
-            },
+            palette.control_accent,
+            icons::lerp_color(palette.control_accent, Color32::WHITE, 0.12),
+            Color32::WHITE,
         ),
         BtnKind::Danger => (
             icons::lerp_color(theme::modal::control(palette), palette.danger, 0.18),
