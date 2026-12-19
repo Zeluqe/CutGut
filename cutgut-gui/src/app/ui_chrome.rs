@@ -1125,7 +1125,7 @@ impl CutGutApp {
                         ui,
                         if full { Icon::Pause } else { Icon::Play },
                         t(lang, if full { "pause" } else { "play_full" }),
-                        30.0,
+                        34.0,
                         full,
                     )
                     .clicked()
@@ -1189,7 +1189,7 @@ impl CutGutApp {
                             ui,
                             if trim { Icon::Pause } else { Icon::Scissors },
                             preview,
-                            30.0,
+                            34.0,
                             trim,
                         )
                         .clicked()
@@ -1225,7 +1225,7 @@ impl CutGutApp {
                             ui,
                             Icon::Loop,
                             t(lang, "loop"),
-                            30.0,
+                            34.0,
                             self.loop_play,
                         )
                         .clicked()
@@ -1235,7 +1235,7 @@ impl CutGutApp {
                         widgets::capsule_separator(ui);
                         let snapshot = t(lang, "snapshot");
                         let clicked = if narrow {
-                            widgets::capsule_icon_button(ui, Icon::Camera, snapshot, 30.0, false)
+                            widgets::capsule_icon_button(ui, Icon::Camera, snapshot, 34.0, false)
                                 .clicked()
                         } else {
                             widgets::capsule_label_button(
@@ -1540,10 +1540,10 @@ impl CutGutApp {
         changed
     }
 
-    /// The typed size cap: one square `[ 480 MB ]` field, the suffix inside
-    /// on the right. The number is a clipped text edit, so a long entry can
-    /// never widen the row, and focusing it selects everything for an
-    /// instant overwrite. Only digits get through.
+    /// The typed size cap, written `) 480 mb )`: the brackets and the unit
+    /// are decoration, the number between them is a clipped text edit, so a
+    /// long entry can never widen the row. Focusing it selects everything
+    /// for an instant overwrite, and only digits get through.
     fn mb_field(&mut self, ui: &mut egui::Ui, width: f32, active: bool) -> bool {
         let palette = Palette::get(ui);
         let ink = if active { palette.accent } else { palette.text };
@@ -1567,16 +1567,36 @@ impl CutGutApp {
                 ui.set_height(Self::LIMIT_ROW_HEIGHT - 8.0);
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let suffix = RichText::new("MB").size(10.5).color(if active {
+                    // Reads as `) 20 mb )`: the brackets are part of the
+                    // field, the number between them is what you type.
+                    let unit = if active {
                         palette.accent
                     } else {
                         palette.muted
-                    });
-                    let suffix_width = ui
+                    };
+                    let end_font = FontId::proportional(10.5);
+                    let mono = ui
+                        .style()
+                        .text_styles
+                        .get(&egui::TextStyle::Monospace)
+                        .cloned()
+                        .unwrap_or_else(|| FontId::monospace(12.0));
+                    let number_width = ui
                         .painter()
-                        .layout_no_wrap("MB".to_owned(), FontId::proportional(10.5), palette.muted)
+                        .layout_no_wrap(text.clone(), mono, ink)
                         .size()
                         .x;
+                    let end_width = |ui: &egui::Ui, s: &str| {
+                        ui.painter()
+                            .layout_no_wrap(s.to_owned(), end_font.clone(), unit)
+                            .size()
+                            .x
+                    };
+                    let group =
+                        end_width(ui, ")") + 2.0 + end_width(ui, "mb") + end_width(ui, ")") + 12.0;
+                    let lead = ((ui.available_width() - group - number_width) / 2.0).max(0.0);
+                    ui.add_space(lead);
+                    ui.label(RichText::new(")").size(10.5).color(unit));
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut text)
                             .id(id)
@@ -1584,12 +1604,12 @@ impl CutGutApp {
                             .clip_text(true)
                             .char_limit(4)
                             .margin(egui::Margin::ZERO)
-                            .horizontal_align(Align::RIGHT)
                             .text_color(ink)
                             .font(egui::TextStyle::Monospace)
-                            .desired_width(ui.available_width() - suffix_width - 4.0),
+                            .desired_width(number_width + 2.0),
                     );
-                    ui.label(suffix);
+                    ui.label(RichText::new("mb").size(10.5).color(unit));
+                    ui.label(RichText::new(")").size(10.5).color(unit));
                     if response.gained_focus() {
                         let mut state =
                             egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
