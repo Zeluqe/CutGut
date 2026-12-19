@@ -23,6 +23,9 @@ pub enum Icon {
     Keyboard,
     Camera,
     Gallery,
+    GridSmall,
+    GridMedium,
+    GridLarge,
     EditorTab,
     GalleryTab,
     Gamepad,
@@ -645,6 +648,27 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
         }
         Icon::Upload => crate::keyline_icons::paint_upload(painter, rect, color, width),
         Icon::Gallery => crate::keyline_icons::paint_grid(painter, rect, color, width),
+        Icon::GridSmall | Icon::GridMedium | Icon::GridLarge => {
+            let (cols, rows) = match icon {
+                Icon::GridSmall => (3, 3),
+                Icon::GridMedium => (2, 2),
+                _ => (1, 1),
+            };
+            let gap = 0.07;
+            let cell_w = (1.0 - gap * (cols as f32 + 1.0)) / cols as f32;
+            let cell_h = (1.0 - gap * (rows as f32 + 1.0)) / rows as f32;
+            for row in 0..rows {
+                for col in 0..cols {
+                    let x = gap + col as f32 * (cell_w + gap);
+                    let y = gap + row as f32 * (cell_h + gap);
+                    painter.rect_filled(
+                        rr(x, y, x + cell_w, y + cell_h),
+                        egui::CornerRadius::same(cr),
+                        color,
+                    );
+                }
+            }
+        }
         Icon::EditorTab => {
             painter.circle_stroke(p(0.26, 0.28), rect.width() * 0.10, stroke);
             painter.circle_stroke(p(0.26, 0.72), rect.width() * 0.10, stroke);

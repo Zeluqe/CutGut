@@ -1320,19 +1320,23 @@ impl CutGutApp {
 
                 let mut changed = false;
                 let field_width = ((ui.available_width() - 5.0) / 2.0).max(95.0);
-                egui::Grid::new("export_grid")
-                    .num_columns(2)
-                    .spacing(Vec2::new(5.0, 5.0))
-                    .show(ui, |ui| {
-                        changed |= self.crop_field(ui, field_width);
-                        changed |= self.limit_field(ui, field_width);
-                        ui.end_row();
-                        changed |= self.codec_field(ui, field_width);
-                        changed |= self.engine_field(ui, field_width);
-                        ui.end_row();
-                        changed |= self.format_field(ui, field_width);
-                        ui.end_row();
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.columns(2, |columns| {
+                        columns[0].vertical(|ui| {
+                            changed |= self.crop_field(ui, field_width);
+                            ui.add_space(5.0);
+                            changed |= self.format_field(ui, field_width);
+                            ui.add_space(5.0);
+                            changed |= self.codec_field(ui, field_width);
+                        });
+                        columns[1].vertical(|ui| {
+                            changed |= self.limit_field(ui, field_width);
+                            ui.add_space(5.0);
+                            changed |= self.engine_field(ui, field_width);
+                        });
                     });
+                });
 
                 ui.add_space(3.0);
                 self.quality_summary(ui);

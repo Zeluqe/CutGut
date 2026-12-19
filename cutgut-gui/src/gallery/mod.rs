@@ -130,7 +130,7 @@ impl GroupBy {
 
     fn icon(self) -> Icon {
         match self {
-            Self::Game => Icon::Gallery,
+            Self::Game => Icon::Gamepad,
             Self::Folder => Icon::Folder,
             Self::FileType => Icon::Film,
             Self::Date => Icon::Calendar,
@@ -183,6 +183,14 @@ impl CardSize {
             Self::Small => t(lang, "card_small"),
             Self::Medium => t(lang, "card_medium"),
             Self::Large => t(lang, "card_large"),
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Small => Icon::GridSmall,
+            Self::Medium => Icon::GridMedium,
+            Self::Large => Icon::GridLarge,
         }
     }
 }
@@ -2749,10 +2757,11 @@ fn store_custom_icon(name: &str, source: &Path) -> Result<PathBuf, String> {
 }
 
 /// Width of the clip sheet. Wide enough for the longest game name beside
-/// "Assign to game" while every icon column keeps its centre at x = 22.
+/// "Assign to game" while every icon column keeps its centre on one axis.
 const CLIP_MENU_WIDTH: f32 = 312.0;
-/// One icon cell of the top action bar.
-const CLIP_MENU_CELL: f32 = 44.0;
+/// The top bar fills the sheet edge to edge with seven equal cells.
+const CLIP_MENU_ACTIONS: usize = 7;
+const CLIP_MENU_CELL: f32 = CLIP_MENU_WIDTH / CLIP_MENU_ACTIONS as f32;
 const CLIP_MENU_BAR_H: f32 = 36.0;
 const CLIP_MENU_ROW_H: f32 = 32.0;
 /// Outer corner of the sheet and of the corners that touch it.
@@ -2770,10 +2779,10 @@ fn clip_menu(
     lang: Lang,
 ) -> Option<ClipCommand> {
     let mut chosen = None;
-    // 10% transparent (90% opaque): the sheet stays readable over a light
-    // wallpaper without turning into an opaque slab.
-    let popup = response.ctx.style().visuals.window_fill;
-    let fill = Color32::from_rgba_unmultiplied(popup.r(), popup.g(), popup.b(), 230);
+    // Glass, but deep enough that the labels stay readable over a bright
+    // wallpaper.
+    let palette = Palette::for_context(&response.ctx, response.ctx.style().visuals.dark_mode);
+    let fill = theme::glass_menu(palette);
     let frame = egui::Frame::popup(&response.ctx.style())
         .fill(fill)
         .inner_margin(egui::Margin::same(0))
@@ -2802,7 +2811,7 @@ fn clip_menu_cell(
     let response = ui.interact(rect, id, egui::Sense::click());
     if response.hovered() {
         ui.painter()
-            .rect_filled(rect, radius, widgets::menu_hover(palette));
+            .rect_filled(rect, radius, clip_menu_hover(tint, palette));
     }
     let icon_rect = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
     // Hover animation only while the pointer is over the cell: in rest the
@@ -2810,11 +2819,93 @@ fn clip_menu_cell(
     let hover = ui
         .ctx()
         .animate_bool_responsive(response.id.with("icon_hover"), response.hovered());
-    let color = icons::lerp_color(tint, palette.accent, hover * 0.45);
+    let color = icons::lerp_color(tint, palette.text, hover * 0.18);
     icons::paint_animated(ui.painter(), icon, icon_rect, color, 1.5, hover);
     let clicked = response.clicked();
-    response.on_hover_text(tip);
+    clip_menu_tooltip(ui, &response, tip);
     clicked
+}
+
+/// A tinted wash for an icon cell, keyed to that action's own colour.
+fn clip_menu_hover(tint: Color32, palette: Palette) -> Color32 {
+    let alpha = if palette.dark { 44 } else { 32 };
+    Color32::from_rgba_unmultiplied(tint.r(), tint.g(), tint.b(), alpha)
+}
+
+/// Icon-only hints sit above their cell with a small pointer aimed at it.
+fn clip_menu_tooltip(ui: &egui::Ui, response: &egui::Response, tip: &str) {
+    const DELAY: f64 = 0.4;
+    let started = response.id.with("tip_started");
+    if !response.hovered() {
+        ui.ctx().data_mut(|data| data.remove_temp::<f64>(started));
+        return;
+    }
+    let now = ui.input(|input| input.time);
+    let start = ui.ctx().data(|data| data.get_temp::<f64>(started));
+    let start = match start {
+        Some(start) => start,
+        None => {
+            ui.ctx().data_mut(|data| data.insert_temp(started, now));
+            now
+        }
+    };
+    let elapsed = now - start;
+    if elapsed < DELAY {
+        // Wake once when the hint is due; while the pointer rests here there
+        // is no continuous repaint.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(DELAY - elapsed));
+        return;
+    }
+
+    let palette = Palette::get(ui);
+    let galley = ui.painter().layout_no_wrap(
+        tip.to_owned(),
+        egui::FontId::proportional(11.0),
+        palette.text,
+    );
+    let text_size = galley.size();
+    let pad_x = 7.0;
+    let pad_top = 5.0;
+    let pad_bottom = 3.0;
+    let arrow_h = 5.0;
+    let width = text_size.x + pad_x * 2.0;
+    let mut tooltip = egui::Tooltip::for_widget(response);
+    tooltip.popup = tooltip
+        .popup
+        .align(egui::RectAlign::TOP)
+        .align_alternatives(&[])
+        .gap(7.0)
+        .width(width)
+        .frame(egui::Frame::NONE);
+    tooltip.show(|ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, pad_top + text_size.y + pad_bottom + arrow_h),
+            egui::Sense::hover(),
+        );
+        let fill = theme::glass_menu(palette);
+        let bubble =
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.bottom() - arrow_h));
+        ui.painter()
+            .rect_filled(bubble, egui::CornerRadius::same(7), fill);
+        ui.painter().galley(
+            egui::pos2(rect.left() + pad_x, rect.top() + pad_top),
+            galley,
+            palette.text,
+        );
+        let cx = rect.center().x;
+        let base = bubble.bottom() - 1.0;
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(cx - 4.0, base),
+                egui::pos2(cx + 4.0, base),
+                egui::pos2(cx, rect.bottom()),
+            ],
+            fill,
+            egui::Stroke::NONE,
+        ));
+    });
 }
 
 /// Leading icon and label shared by the rows under the bar. The icon centre
@@ -2838,7 +2929,7 @@ fn clip_menu_lead(
     let color = icons::lerp_color(palette.muted, palette.accent, hover * 0.45);
     icons::paint_animated(ui.painter(), icon, icon_rect, color, 1.45, hover);
     ui.painter().galley(
-        egui::pos2(rect.left() + 44.0, rect.center().y - 7.0),
+        egui::pos2(rect.left() + CLIP_MENU_CELL, rect.center().y - 7.0),
         ui.painter().layout_no_wrap(
             label.to_owned(),
             egui::FontId::proportional(13.0),
@@ -2910,14 +3001,14 @@ fn clip_menu_body(
         ui.allocate_exact_size(egui::vec2(CLIP_MENU_WIDTH, total_h), egui::Sense::hover());
     let bar =
         egui::Rect::from_min_size(menu_rect.min, egui::vec2(CLIP_MENU_WIDTH, CLIP_MENU_BAR_H));
-    // The action bar is 30% lighter than the rows below it, at the same 90%
-    // opacity, so it reads as a toolbar without any border.
+    // The action bar is a touch lighter than the rows below it at the same
+    // glass strength, so it reads as a toolbar without any border.
     let lift = |channel: u8| (channel as f32 * 1.3).round().min(255.0) as u8;
     let bar_bg = Color32::from_rgba_unmultiplied(
         lift(palette.panel.r()),
         lift(palette.panel.g()),
         lift(palette.panel.b()),
-        230,
+        214,
     );
     ui.painter().rect_filled(
         bar,
@@ -2988,11 +3079,8 @@ fn clip_menu_body(
         ),
     ];
     let mut x = bar.left();
+    debug_assert_eq!(actions.len(), CLIP_MENU_ACTIONS);
     for (index, (icon, tint, command, tip)) in actions.iter().enumerate() {
-        // A small breath before the bin, not a rule.
-        if index == actions.len() - 1 {
-            x += 4.0;
-        }
         let rect = egui::Rect::from_min_size(
             egui::pos2(x, bar.top()),
             egui::vec2(CLIP_MENU_CELL, CLIP_MENU_BAR_H),
@@ -3045,7 +3133,7 @@ fn clip_menu_body(
     );
     let arrow_x = rect.right() - 16.0;
     let text_right = arrow_x - 8.0;
-    let text_max = (text_right - (rect.left() + 44.0 + 4.0 + 14.0)).max(24.0);
+    let text_max = (text_right - (rect.left() + CLIP_MENU_CELL + 4.0 + 14.0)).max(24.0);
     let galley = clip_menu_fit(
         ui,
         category,
@@ -3069,7 +3157,6 @@ fn clip_menu_body(
         chosen = Some(ClipCommand::AssignGame);
         ui.close();
     }
-    response.on_hover_text(t(lang, "assign_game"));
 
     // Clip tags: only the bare number on the right.
     let rect = egui::Rect::from_min_size(
@@ -3118,7 +3205,6 @@ fn clip_menu_body(
         chosen = Some(ClipCommand::EditTags);
         ui.close();
     }
-    response.on_hover_text(t(lang, "edit_tags"));
 
     // Move to…: last row, so its hover squares off the bottom of the sheet.
     let rect = egui::Rect::from_min_size(
@@ -3156,7 +3242,6 @@ fn clip_menu_body(
         chosen = Some(ClipCommand::MoveTo);
         ui.close();
     }
-    response.on_hover_text(t(lang, "move_to"));
 
     chosen
 }
