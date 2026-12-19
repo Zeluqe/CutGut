@@ -130,6 +130,38 @@ fn accent_section(ui: &mut egui::Ui, label: &str, color: Color32) {
     });
 }
 
+/// A section whose accent rail runs the full height of both its caption and
+/// its field, instead of stopping at the caption. The rail is painted in the
+/// reserved left margin after the content, so it always matches the real
+/// height without measuring the widgets first.
+fn accent_block<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    color: Color32,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(10.0);
+        let inner = ui.vertical(|ui| {
+            widgets::modal_section(ui, label);
+            ui.add_space(2.0);
+            add(ui)
+        });
+        let rect = inner.response.rect;
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                Pos2::new(rect.left() - 10.0, rect.top()),
+                Vec2::new(4.0, rect.height()),
+            ),
+            2.0,
+            color,
+        );
+        inner.inner
+    })
+    .inner
+}
+
 impl Gallery {
     /// Tag editor for one clip, or for the marked set when the clicked clip
     /// belongs to it.
@@ -314,33 +346,51 @@ impl Gallery {
             widgets::modal_header(ui, Icon::MoveFolder, t(lang, "move_to"), Some(&count_text));
             widgets::modal_body(ui, |ui| {
                 if let Some(here) = &here {
-                    accent_section(ui, t(lang, "current_folder"), palette.muted);
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let (icon, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                        icons::paint(ui.painter(), Icon::Folder, icon, palette.muted, 1.45);
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(relative_label(
-                                    here,
-                                    base.as_deref().unwrap_or(here),
-                                ))
-                                .monospace()
-                                .size(11.5),
-                            )
-                            .truncate(),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{} · {}",
-                                    clip_count(lang, here_stats.0),
-                                    super::usage::format_bytes(here_stats.1)
-                                ))
-                                .size(11.0)
-                                .color(palette.muted),
-                            );
-                        });
+                    accent_block(ui, t(lang, "current_folder"), palette.muted, |ui| {
+                        egui::Frame::new()
+                            .fill(theme::glass_track(palette))
+                            .corner_radius(7)
+                            .inner_margin(egui::Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.set_height(30.0);
+                                ui.horizontal(|ui| {
+                                    let (icon, _) =
+                                        ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                                    icons::paint(
+                                        ui.painter(),
+                                        Icon::Folder,
+                                        icon,
+                                        palette.muted,
+                                        1.45,
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(relative_label(
+                                                here,
+                                                base.as_deref().unwrap_or(here),
+                                            ))
+                                            .monospace()
+                                            .size(11.5),
+                                        )
+                                        .truncate(),
+                                    );
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{} · {}",
+                                                    clip_count(lang, here_stats.0),
+                                                    super::usage::format_bytes(here_stats.1)
+                                                ))
+                                                .size(11.0)
+                                                .color(palette.muted),
+                                            );
+                                        },
+                                    );
+                                });
+                            });
                     });
                     ui.add_space(9.0);
                 }
@@ -389,37 +439,41 @@ impl Gallery {
                         }
                     });
                 ui.add_space(9.0);
-                accent_section(ui, t(lang, "new_folder"), palette.good);
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    let field = (ui.available_width() - 108.0).max(90.0);
-                    let entry = widgets::modal_text_field_sized(
-                        ui,
-                        &mut folder_name,
-                        t(lang, "folder_name_hint"),
-                        field,
-                    );
-                    let valid = !folder_name.trim().is_empty() && !name_problem;
-                    create = entry.lost_focus()
-                        && ui.input(|input| input.key_pressed(egui::Key::Enter))
-                        && valid;
-                    create |= widgets::modal_flat_button_enabled(
-                        ui,
-                        Icon::Plus,
-                        t(lang, "create"),
-                        egui::vec2(100.0, 30.0),
-                        BtnKind::Primary,
-                        valid,
-                    );
+                accent_block(ui, t(lang, "new_folder"), palette.good, |ui| {
+                    let height = 40.0;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        let button = 100.0;
+                        let field = (ui.available_width() - button).max(90.0);
+                        let entry = widgets::modal_text_field_sized_height(
+                            ui,
+                            &mut folder_name,
+                            t(lang, "folder_name_hint"),
+                            field,
+                            height,
+                        );
+                        let valid = !folder_name.trim().is_empty() && !name_problem;
+                        create = entry.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                            && valid;
+                        create |= widgets::modal_flat_button_enabled(
+                            ui,
+                            Icon::Plus,
+                            t(lang, "create"),
+                            egui::vec2(button, height),
+                            BtnKind::Primary,
+                            valid,
+                        );
+                    });
+                    if name_problem {
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(t(lang, "invalid_name"))
+                                .size(11.5)
+                                .color(palette.danger),
+                        );
+                    }
                 });
-                if name_problem {
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(t(lang, "invalid_name"))
-                            .size(11.5)
-                            .color(palette.danger),
-                    );
-                }
                 ui.add_space(9.0);
                 // Read-only preview: where the clips are now and where the
                 // selected destination will put them. The move itself waits
