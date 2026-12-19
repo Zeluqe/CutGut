@@ -1284,10 +1284,18 @@ pub fn modal_section(ui: &mut Ui, label: &str) {
 }
 
 /// A section title that reads as a subheading rather than a quiet caption:
-/// full-strength text at a slightly larger size.
+/// full-strength text at a slightly larger size. It reserves only the painted
+/// glyph height, so whatever follows sits flush against it.
 pub fn modal_subheading(ui: &mut Ui, label: &str) {
     let palette = Palette::get(ui);
-    ui.label(RichText::new(label).size(13.5).strong().color(palette.text));
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(13.5), palette.text);
+    let bounds = galley.mesh_bounds;
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), bounds.height()), Sense::hover());
+    ui.painter()
+        .galley(rect.min - bounds.min.to_vec2(), galley, palette.text);
 }
 
 /// Recessed, borderless single-line field. Hover and focus share one slightly

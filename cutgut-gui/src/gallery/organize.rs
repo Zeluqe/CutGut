@@ -145,12 +145,13 @@ fn accent_block<R>(
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_space(10.0);
         let inner = ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
             if emphasized {
                 widgets::modal_subheading(ui, label);
             } else {
                 widgets::modal_section(ui, label);
+                ui.add_space(2.0);
             }
-            ui.add_space(2.0);
             add(ui)
         });
         let rect = inner.response.rect;
@@ -159,7 +160,7 @@ fn accent_block<R>(
                 Pos2::new(rect.left() - 10.0, rect.top()),
                 Vec2::new(4.0, rect.height()),
             ),
-            2.0,
+            CornerRadius::ZERO,
             color,
         );
         inner.inner
