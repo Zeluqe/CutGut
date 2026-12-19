@@ -147,7 +147,7 @@ fn accent_block<R>(
         let inner = ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if emphasized {
-                widgets::modal_field_label(ui, label, Palette::get(ui).text, 27.0);
+                widgets::modal_field_label(ui, label, Palette::get(ui).text, 15.0);
             } else {
                 widgets::modal_section(ui, label);
                 ui.add_space(2.0);

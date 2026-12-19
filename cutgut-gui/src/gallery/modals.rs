@@ -68,7 +68,7 @@ impl Gallery {
                     ui,
                     t(lang, "game_name"),
                     theme::modal::section(palette),
-                    25.0,
+                    13.9,
                 );
 
                 // Read these keys before the text field: while the list is
@@ -334,7 +334,7 @@ impl Gallery {
                         ui,
                         t(lang, "new_name"),
                         theme::modal::section(palette),
-                        25.0,
+                        13.9,
                     );
                     let entry = widgets::modal_text_field(ui, buffer, "");
                     confirm =
