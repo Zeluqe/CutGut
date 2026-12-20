@@ -17,9 +17,10 @@ const TOOLBAR_TINT: f32 = 0.065;
 const DANGER_SOLID: Color32 = Color32::from_rgb(196, 83, 83);
 /// Height of the editor transport strip, shared by its fill and controls row.
 const TRANSPORT_BAND_HEIGHT: f32 = 34.0;
-/// Padding of the editor's player surface. The transport bleeds by exactly
-/// this much so its fill meets the neighbouring sections.
-const SURFACE_PADDING: f32 = 5.0;
+/// Padding of the editor's player surface. Both the transport strip and the
+/// preview stage bleed by exactly this much, so their fills meet the
+/// neighbouring sections' edges pixel for pixel.
+pub(crate) const SURFACE_PADDING: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnKind {

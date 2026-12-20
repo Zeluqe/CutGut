@@ -403,7 +403,9 @@ impl CutGutApp {
         let (rect, response) =
             ui.allocate_exact_size(Vec2::new(full_width, height), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0, Color32::from_rgb(13, 15, 17));
+        let stage = Self::preview_stage(rect);
+        ui.painter()
+            .rect_filled(stage, 0, Color32::from_rgb(13, 15, 17));
 
         let image_rect = Rect::from_center_size(rect.center(), image_size);
         if let Some(texture) = &self.preview_tex {
@@ -651,6 +653,19 @@ impl CutGutApp {
             )
         });
         response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+
+    /// The preview's dark stage, grown sideways into the player's own padding so
+    /// its left and right edges land exactly on the timeline slab's, the
+    /// transport strip's and the export band's edge instead of leaving a tooth of
+    /// pale surface there. Sideways only: the picture keeps its size, only the
+    /// backdrop grows, not the frame.
+    pub(super) fn preview_stage(rect: Rect) -> Rect {
+        let bleed = widgets::SURFACE_PADDING;
+        Rect::from_min_max(
+            egui::pos2(rect.left() - bleed, rect.top()),
+            egui::pos2(rect.right() + bleed, rect.bottom()),
+        )
     }
 
     /// Ruler band and filmstrip. Split out so a test can prove the frame-step and
