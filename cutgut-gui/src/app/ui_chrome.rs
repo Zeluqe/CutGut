@@ -2855,6 +2855,13 @@ pub(super) fn preset_thumb(
     Some(texture)
 }
 
+/// What the storage card asked for this frame.
+#[derive(Default)]
+pub(super) struct StorageActions {
+    pub open_folder: bool,
+    pub clean_up: bool,
+}
+
 pub(super) fn storage_usage_ui(
     ui: &mut egui::Ui,
     gallery: &Gallery,
@@ -2863,13 +2870,13 @@ pub(super) fn storage_usage_ui(
     limit_gb: u32,
     folder: &str,
     heading: impl FnOnce(&mut egui::Ui),
-) -> bool {
+) -> StorageActions {
     let palette = Palette::get(ui);
     let usage = gallery.usage(lang);
     let total: u64 = usage.iter().map(|item| item.size).sum();
     // The header carries the figures and the actions; the title block on the
     // left is the caller's, since only it knows what the card is about.
-    let mut open_folder = false;
+    let mut actions = StorageActions::default();
     ui.horizontal(|ui| {
         heading(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2877,7 +2884,8 @@ pub(super) fn storage_usage_ui(
                 widgets::chart_toggle(ui, pie, lang);
                 ui.add_space(6.0);
             }
-            widgets::bar_text_button(ui, t(lang, "storage_clean_up"), 22.0);
+            actions.clean_up =
+                widgets::bar_text_button(ui, t(lang, "storage_clean_up"), 22.0).clicked();
             ui.add_space(2.0);
             storage_figures(ui, lang, total, limit_gb);
             ui.add_space(8.0);
@@ -2890,7 +2898,7 @@ pub(super) fn storage_usage_ui(
                 if lit { palette.text } else { palette.muted },
                 1.4,
             );
-            open_folder = response
+            actions.open_folder = response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(format!("{}\n{folder}", t(lang, "storage_folder")))
                 .clicked();
@@ -2898,7 +2906,7 @@ pub(super) fn storage_usage_ui(
     });
 
     if total == 0 {
-        return open_folder;
+        return actions;
     }
 
     // Hairline categories would be unreadable and unclickable on the strip, so
@@ -3040,7 +3048,7 @@ pub(super) fn storage_usage_ui(
         }
     }
 
-    open_folder
+    actions
 }
 
 /// The pill beside the title: what the chart adds up to against the storage

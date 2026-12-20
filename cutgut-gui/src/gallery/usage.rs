@@ -430,6 +430,21 @@ impl Gallery {
             .chain(&self.imported)
     }
 
+    /// Every clip on disk for the storage clean-up sheet, with the name of
+    /// the group it is shown under.
+    pub(crate) fn clips_for_cleanup(&self, lang: Lang) -> Vec<(Clip, String)> {
+        self.all_clips()
+            .map(|clip| {
+                let group = match clip.group.as_str() {
+                    "" => t(lang, "imported").to_owned(),
+                    OUTPUT_GROUP => t(lang, "cutgut_output").to_owned(),
+                    game => game.to_owned(),
+                };
+                (clip.clone(), group)
+            })
+            .collect()
+    }
+
     /// Disk usage per category (game / imported), heaviest first.
     pub fn usage(&self, lang: Lang) -> Vec<CategoryUsage> {
         let mut usage: Vec<CategoryUsage> = self

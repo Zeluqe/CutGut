@@ -1070,6 +1070,11 @@ impl Gallery {
         }
     }
 
+    /// Whether the folder scan has delivered its first full list.
+    pub fn scan_done(&self) -> bool {
+        self.scanned && self.scan.is_none()
+    }
+
     pub fn open_first(&mut self) {
         if self.scan.is_some() {
             self.open_on_scan = true;
@@ -1252,14 +1257,27 @@ impl Gallery {
     }
 
     pub fn clip_removed(&mut self, path: &Path, lang: Lang) {
-        if self.highlight.as_deref() == Some(path) {
-            self.highlight = None;
-            self.highlight_y = None;
-            self.highlight_scroll = false;
+        self.clips_removed(&[path.to_path_buf()], lang);
+    }
+
+    /// Drops clips that are gone from disk - their library entries and the
+    /// open preview - and rescans once for all of them.
+    pub fn clips_removed(&mut self, paths: &[PathBuf], lang: Lang) {
+        if paths.is_empty() {
+            return;
         }
-        self.release_source(path);
+        for path in paths {
+            if self.highlight.as_deref() == Some(path.as_path()) {
+                self.highlight = None;
+                self.highlight_y = None;
+                self.highlight_scroll = false;
+            }
+            self.release_source(path);
+        }
         let mut library = self.library.clone();
-        library.replace_path(path, None);
+        for path in paths {
+            library.replace_path(path, None);
+        }
         if !self.store_library(library.clone(), lang) {
             self.library = library;
         }
@@ -3558,24 +3576,18 @@ fn action_button(ui: &mut egui::Ui, icon: Icon, label: &str, kind: BtnKind, comp
 /// fixed padding of `glass_action_button`, and the gaps between them.
 fn actions_width(ui: &egui::Ui, lang: Lang) -> f32 {
     let font = FontId::proportional(13.0);
-    let total: f32 = [
-        "delete",
-        "open_folder",
-        "rename",
-        "edit",
-        "snapshot",
-        "copy_file",
-    ]
-    .iter()
-    .map(|key| {
-        ui.painter()
-            .layout_no_wrap(t(lang, key).to_owned(), font.clone(), Color32::WHITE)
-            .size()
-            .x
-            + 53.0
-    })
-    .sum();
-    total + ui.spacing().item_spacing.x * 5.0
+    let labelled: f32 = ["delete", "open_folder", "rename", "edit"]
+        .iter()
+        .map(|key| {
+            ui.painter()
+                .layout_no_wrap(t(lang, key).to_owned(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+                + 53.0
+        })
+        .sum();
+    // Snapshot and Copy stay icon-only squares, hint or no hint.
+    labelled + 2.0 * widgets::TOOLBAR_HEIGHT + ui.spacing().item_spacing.x * 5.0
 }
 
 fn reveal_path(path: &str) {
