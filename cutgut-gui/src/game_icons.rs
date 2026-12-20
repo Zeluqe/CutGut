@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, Align2, Color32, FontId, Rect, Stroke, TextureHandle, Vec2};
 
@@ -69,7 +68,9 @@ pub struct GameIcons {
     /// Native exe icons extracted by the recorder and cached as PNGs
     /// (`crate::app_icons`), keyed by file stem (the slug itself).
     app_textures: HashMap<String, GameArt>,
-    last_app_scan: Instant,
+    /// `app_icons::generation()` at the last cache scan: the directory
+    /// is only reread when the worker actually wrote something new.
+    app_generation: u64,
     pending: HashSet<String>,
     requests: Sender<String>,
     results: Receiver<(String, Option<egui::ColorImage>)>,
@@ -105,6 +106,7 @@ impl GameIcons {
         let (requests, queued) = mpsc::channel::<String>();
         let (completed, results) = mpsc::channel();
         let mut app_textures = HashMap::new();
+        let app_generation = crate::app_icons::generation();
         scan_app_icons(ctx, &mut app_textures);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -122,7 +124,7 @@ impl GameIcons {
             custom_textures: HashMap::new(),
             steam_textures: HashMap::new(),
             app_textures,
-            last_app_scan: Instant::now(),
+            app_generation,
             pending: HashSet::new(),
             requests,
             results,
@@ -142,8 +144,19 @@ impl GameIcons {
 
     pub fn request_steam<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
         for name in names {
-            if name != "Desktop"
-                && !self.custom_textures.contains_key(name)
+            if name == "Desktop" {
+                continue;
+            }
+            // Built-in art beats the exe icon, so only names without a
+            // logo ask Windows for the original app icon (the request
+            // is queued once per name and never blocks).
+            let has_logo = self.textures.contains_key(name)
+                || self.textures.contains_key(game_name(name))
+                || self.custom_textures.contains_key(name);
+            if !has_logo {
+                crate::app_icons::request(name);
+            }
+            if !self.custom_textures.contains_key(name)
                 && !self.steam_textures.contains_key(name)
                 && self.pending.insert(name.to_owned())
                 && self.requests.send(name.to_owned()).is_err()
@@ -161,11 +174,12 @@ impl GameIcons {
                 self.steam_textures.insert(name, art);
             }
         }
-        // The recorder keeps extracting icons for apps it hears for
-        // the first time; pick new cache files up within a few seconds
-        // without rescanning the directory every frame.
-        if self.last_app_scan.elapsed() >= Duration::from_secs(2) {
-            self.last_app_scan = Instant::now();
+        // The recorder and the shortcut worker keep extracting icons
+        // in the background; pick new cache files up when one was
+        // written without rereading the directory every frame.
+        let generation = crate::app_icons::generation();
+        if generation != self.app_generation {
+            self.app_generation = generation;
             scan_app_icons(ctx, &mut self.app_textures);
         }
     }
