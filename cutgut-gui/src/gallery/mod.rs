@@ -3550,8 +3550,32 @@ fn action_button(ui: &mut egui::Ui, icon: Icon, label: &str, kind: BtnKind, comp
     if compact {
         widgets::icon_square(ui, icon, label, 34.0).clicked()
     } else {
-        widgets::icon_button(ui, icon, label, kind, 0.0).clicked()
+        widgets::glass_action_button(ui, icon, label, kind).clicked()
     }
+}
+
+/// Width the preview's labelled actions need on one row: their text plus the
+/// fixed padding of `glass_action_button`, and the gaps between them.
+fn actions_width(ui: &egui::Ui, lang: Lang) -> f32 {
+    let font = FontId::proportional(13.0);
+    let total: f32 = [
+        "delete",
+        "open_folder",
+        "rename",
+        "edit",
+        "snapshot",
+        "copy_file",
+    ]
+    .iter()
+    .map(|key| {
+        ui.painter()
+            .layout_no_wrap(t(lang, key).to_owned(), font.clone(), Color32::WHITE)
+            .size()
+            .x
+            + 53.0
+    })
+    .sum();
+    total + ui.spacing().item_spacing.x * 5.0
 }
 
 fn reveal_path(path: &str) {

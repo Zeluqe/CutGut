@@ -413,20 +413,33 @@ impl Gallery {
                                         .color(palette.muted),
                                 );
                             }
+                            // One line under the names: what the clip is,
+                            // how heavy it is and how long it runs, instead
+                            // of a stray size under the title.
                             let total: u64 = clips.iter().map(|clip| clip.size).sum();
-                            ui.add_space(3.0);
+                            let seconds: f64 = paths
+                                .iter()
+                                .filter_map(|path| self.durations.get(path.as_str()))
+                                .sum();
+                            let mut parts = Vec::new();
+                            if paths.len() > 1 {
+                                parts.push(clip_count(lang, paths.len()));
+                            } else if let Some(clip) = clips.first() {
+                                parts.push(match clip.group.as_str() {
+                                    "" => t(lang, "imported").to_owned(),
+                                    OUTPUT_GROUP => t(lang, "cutgut_output").to_owned(),
+                                    game => game.to_owned(),
+                                });
+                            }
+                            parts.push(format!("{:.1} MB", total as f64 / 1_000_000.0));
+                            if seconds > 0.0 {
+                                parts.push(format_time(seconds));
+                            }
+                            ui.add_space(4.0);
                             ui.label(
-                                theme::mono(format!(
-                                    "{}  ·  {:.1} MB",
-                                    if paths.len() > 1 {
-                                        clip_count(lang, paths.len())
-                                    } else {
-                                        clips.first().and_then(recording_date).unwrap_or_default()
-                                    },
-                                    total as f64 / 1_000_000.0
-                                ))
-                                .size(11.0)
-                                .color(palette.muted),
+                                theme::mono(parts.join("  ·  "))
+                                    .size(11.0)
+                                    .color(palette.muted),
                             );
                         });
                     ui.add_space(9.0);
@@ -439,11 +452,15 @@ impl Gallery {
                 let clicked = widgets::modal_actions(
                     ui,
                     &[
-                        widgets::ModalAction::new(Icon::Trash, t(lang, "yes"), BtnKind::Danger),
+                        widgets::ModalAction::new(
+                            Icon::Trash,
+                            t(lang, "yes"),
+                            BtnKind::DangerSolid,
+                        ),
                         widgets::ModalAction::new(
                             Icon::Check,
                             t(lang, "keep_clip"),
-                            BtnKind::Secondary,
+                            BtnKind::Accent,
                         ),
                     ],
                 );
