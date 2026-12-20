@@ -66,6 +66,7 @@ pub enum Icon {
     Discord,
     Chrome,
     Spotify,
+    Info,
 }
 
 /// Rotates `point` around `center`, so a glyph can tilt its own parts.
@@ -500,6 +501,13 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
         Icon::Close => {
             painter.line_segment([p(0.26, 0.26), p(0.74, 0.74)], stroke);
             painter.line_segment([p(0.74, 0.26), p(0.26, 0.74)], stroke);
+        }
+        Icon::Info => {
+            // A ring with a dot and a stem: the label for the details nobody
+            // needs on the first line.
+            painter.circle_stroke(center, rect.width() * 0.33, stroke);
+            painter.line_segment([p(0.50, 0.46), p(0.50, 0.70)], stroke);
+            painter.line_segment([p(0.50, 0.30), p(0.50, 0.315)], stroke);
         }
         Icon::Copy => crate::keyline_icons::paint_copy(painter, rect, color, width),
         Icon::Check => {

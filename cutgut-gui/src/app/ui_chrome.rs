@@ -1641,10 +1641,10 @@ impl CutGutApp {
         changed
     }
 
-    /// The typed size cap, written `) 480 mb )`: the brackets and the unit
-    /// are decoration, the number between them is a clipped text edit, so a
-    /// long entry can never widen the row. Focusing it selects everything
-    /// for an instant overwrite, and only digits get through.
+    /// The typed size cap, written `480 MB`: the unit is a suffix, the number
+    /// is a clipped text edit, so a long entry can never widen the row.
+    /// Focusing it selects everything for an instant overwrite, and only
+    /// digits get through.
     fn mb_field(&mut self, ui: &mut egui::Ui, width: f32, active: bool) -> bool {
         let palette = Palette::get(ui);
         let ink = if active { palette.accent } else { palette.text };
@@ -1668,14 +1668,14 @@ impl CutGutApp {
                 ui.set_height(Self::LIMIT_ROW_HEIGHT - 8.0);
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    // Reads as `) 20 mb )`: the brackets are part of the
-                    // field, the number between them is what you type.
+                    // Reads as `20 MB`: no brackets, just the number and its
+                    // unit, centred in the field.
                     let unit = if active {
                         palette.accent
                     } else {
                         palette.muted
                     };
-                    let end_font = FontId::proportional(10.5);
+                    let suffix_font = FontId::proportional(11.0);
                     let mono = ui
                         .style()
                         .text_styles
@@ -1687,17 +1687,14 @@ impl CutGutApp {
                         .layout_no_wrap(text.clone(), mono, ink)
                         .size()
                         .x;
-                    let end_width = |ui: &egui::Ui, s: &str| {
-                        ui.painter()
-                            .layout_no_wrap(s.to_owned(), end_font.clone(), unit)
-                            .size()
-                            .x
-                    };
-                    let group =
-                        end_width(ui, ")") + 2.0 + end_width(ui, "mb") + end_width(ui, ")") + 12.0;
-                    let lead = ((ui.available_width() - group - number_width) / 2.0).max(0.0);
+                    let suffix_width = ui
+                        .painter()
+                        .layout_no_wrap("MB".to_owned(), suffix_font.clone(), unit)
+                        .size()
+                        .x;
+                    let group = number_width + 4.0 + suffix_width + 12.0;
+                    let lead = ((ui.available_width() - group) / 2.0).max(0.0);
                     ui.add_space(lead);
-                    ui.label(RichText::new(")").size(10.5).color(unit));
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut text)
                             .id(id)
@@ -1709,8 +1706,7 @@ impl CutGutApp {
                             .font(egui::TextStyle::Monospace)
                             .desired_width(number_width + 2.0),
                     );
-                    ui.label(RichText::new("mb").size(10.5).color(unit));
-                    ui.label(RichText::new(")").size(10.5).color(unit));
+                    ui.label(RichText::new("MB").size(11.0).color(unit));
                     if response.gained_focus() {
                         let mut state =
                             egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -2346,14 +2342,16 @@ impl CutGutApp {
         } else {
             icons::lerp_color(raw, palette.text, 0.63)
         };
-        let summary = if plan.is_remux {
+        // The numbers a normal user never needs: they live behind the (i)
+        // toggle, so the front of the bar stays two short phrases.
+        let details = if plan.is_remux {
             format!(
                 "{}×{} · {:.0} FPS · Remux",
                 plan.out_width, plan.out_height, plan.out_fps
             )
         } else {
             format!(
-                "{}×{} · {:.0} FPS · {} {} kb/s · {:.4} bppf",
+                "{}×{} · {:.0} FPS · {} · {} kb/s · {:.4} bppf",
                 plan.out_width,
                 plan.out_height,
                 plan.out_fps,
@@ -2392,18 +2390,30 @@ impl CutGutApp {
             } else {
                 None
             };
-        // The bar itself is neutral glass: the verdict colour is carried by a
-        // 3 px band on its outer left edge only, so the specs line stays
-        // readable while the state still reads at a glance.
-        let glass_tint = if palette.dark {
-            Color32::from_rgba_unmultiplied(24, 26, 33, 208)
-        } else {
-            Color32::from_rgba_unmultiplied(244, 245, 249, 210)
-        };
-        // The band follows the plan's own rating colour, never the localised
-        // label: the text says "OK do wysłania" in Polish and still gets the
-        // yellow of `ok`.
+        // The bar wears its own verdict as a wash: a pale tint of the state
+        // colour across the whole width, so a glance reads "green = fine",
+        // "yellow = good enough", "orange = slow down" before any word is
+        // read. The 3 px band on the outer left edge repeats it at full
+        // strength.
         let band_color = if palette.dark { verdict_color } else { raw };
+        let wash = if palette.dark { 0.16 } else { 0.14 };
+        let glass_tint = if palette.dark {
+            let ink = Color32::from_rgb(24, 26, 33);
+            let tinted = icons::lerp_color(ink, band_color, wash);
+            Color32::from_rgba_unmultiplied(tinted.r(), tinted.g(), tinted.b(), 216)
+        } else {
+            let paper = Color32::from_rgb(250, 250, 253);
+            let tinted = icons::lerp_color(paper, band_color, wash);
+            Color32::from_rgba_unmultiplied(tinted.r(), tinted.g(), tinted.b(), 236)
+        };
+        // The advice is body copy, not a link: it borrows the text colour
+        // with a little of the state colour, so it reads as prose under the
+        // verdict instead of a blue hyperlink.
+        let advice_color = icons::lerp_color(palette.text, band_color, 0.18);
+        let details_open = ui
+            .data(|data| data.get_temp::<bool>(egui::Id::new("quality_details_open")))
+            .unwrap_or(false);
+        let mut toggle_details = false;
         ui.add_space(4.0);
         // The bar keeps no margin under it: the actions sit right against it.
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -2413,33 +2423,45 @@ impl CutGutApp {
             .inner_margin(egui::Margin {
                 left: 10,
                 right: 8,
-                top: 5,
-                bottom: 0,
+                top: 4,
+                bottom: 3,
             })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing = Vec2::new(6.0, 3.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // The row is exactly the badge's height: no tall invisible
+                // control pushing the text off centre.
+                ui.spacing_mut().interact_size.y = 17.0;
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 2.0);
+                // Everything hangs off the left edge in one line: verdict,
+                // the (i) that hides the numbers, then the advice.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     verdict_badge(ui, &plan.quality.label, verdict_color);
                     if self.plan_rx.is_some() {
                         ui.spinner();
                     }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if info_dot(ui, verdict_color, details_open, &details) {
+                        toggle_details = true;
+                    }
+                    if let Some((text, _color)) = hint {
                         ui.add(
-                            egui::Label::new(RichText::new(summary).size(11.5).color(palette.text))
+                            egui::Label::new(RichText::new(text).size(11.0).color(advice_color))
                                 .truncate(),
                         );
-                    });
+                    }
                 });
-                // The advice is body copy, not a link: the accent tint made
-                // it look clickable, so it borrows the muted text colour.
-                if let Some((text, _color)) = hint {
+                if details_open {
                     ui.add(
-                        egui::Label::new(RichText::new(text).size(10.5).color(palette.muted))
+                        egui::Label::new(RichText::new(details).size(10.5).color(palette.muted))
                             .truncate(),
                     );
                 }
             });
+        if toggle_details {
+            ui.data_mut(|data| {
+                data.insert_temp(egui::Id::new("quality_details_open"), !details_open)
+            });
+        }
         // Painted outside the frame, against the sheet's own left edge, so the
         // band reaches the bar's first pixel instead of sitting in its padding.
         let rect = bar.response.rect;
@@ -2767,6 +2789,30 @@ fn field_label(ui: &mut egui::Ui, text: &str) {
     });
     // The control sits directly under its label: no seam of empty space.
     ui.spacing_mut().item_spacing.y = 0.0;
+}
+
+/// The little `(i)` beside the verdict: a bare glyph, not a button, that
+/// opens the technical line and shows it on hover as well.
+fn info_dot(ui: &mut egui::Ui, tone: Color32, open: bool, details: &str) -> bool {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::click());
+    let t = ui
+        .ctx()
+        .animate_bool(response.id.with("hover"), response.hovered() || open);
+    let base = if open {
+        tone
+    } else {
+        tone.gamma_multiply(0.72)
+    };
+    icons::paint(
+        ui.painter(),
+        Icon::Info,
+        rect.shrink(1.0),
+        icons::lerp_color(base, Color32::WHITE, t * 0.15),
+        1.3,
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, details));
+    response.clone().on_hover_text(details);
+    response.clicked()
 }
 
 /// The quality verdict as a small chip filled with a wash of its own
