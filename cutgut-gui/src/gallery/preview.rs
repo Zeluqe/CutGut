@@ -80,6 +80,12 @@ impl Gallery {
         // Fullscreen: the window itself goes fullscreen and the preview uses all
         // of it; there is no top bar, no outer gap and no rounded panel.
         let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        if !fullscreen {
+            // Leaving fullscreen forgets the idle timer, so coming back
+            // always starts with the chrome visible.
+            self.fullscreen_bar = None;
+            self.fullscreen_bar_shown = None;
+        }
         // The preview owns the whole work area directly under the top bar:
         // edge to edge (left/right/bottom included), with no central-panel
         // margin or backdrop showing around it. `content_rect()` spans the
@@ -534,6 +540,9 @@ impl Gallery {
                             _ => {}
                         }
                     }
+                    // The top buttons and the bottom bar share one idle
+                    // timer in fullscreen, so they hide and return together.
+                    let mut chrome_visible = true;
                     if fullscreen {
                         // In fullscreen the header row is gone, so its buttons float
                         // over the top right corner of the video instead.
@@ -548,32 +557,49 @@ impl Gallery {
                             ),
                             Vec2::new(width, FLOAT_BUTTON),
                         );
-                        ui.painter().rect_filled(
-                            row.expand2(Vec2::new(6.0, 4.0)),
-                            CornerRadius::same(10),
-                            Color32::from_black_alpha(96),
+                        let bar = Rect::from_min_max(
+                            Pos2::new(
+                                preview_rect.left(),
+                                preview_rect.bottom() - FULLSCREEN_BAR_HEIGHT,
+                            ),
+                            preview_rect.max,
                         );
-                        ui.scope_builder(
-                            egui::UiBuilder::new()
-                                .max_rect(row)
-                                .layout(Layout::right_to_left(Align::Center)),
-                            |ui| {
-                                close |= self.preview_buttons(
-                                    ui,
-                                    lang,
-                                    &clip,
-                                    true,
-                                    hotkey,
-                                    FLOAT_BUTTON,
-                                );
-                            },
-                        );
+                        let row_area = row.expand2(Vec2::new(6.0, 4.0));
+                        chrome_visible = if is_image {
+                            self.fullscreen_chrome_visible(ctx, &[row_area])
+                        } else {
+                            self.fullscreen_chrome_visible(ctx, &[row_area, bar])
+                        };
+                        // Set after the check: a first frame in fullscreen
+                        // (no bar yet) always starts with the chrome shown.
+                        self.fullscreen_bar = Some(bar);
+                        if chrome_visible {
+                            ui.painter().rect_filled(
+                                row_area,
+                                CornerRadius::same(10),
+                                Color32::from_black_alpha(96),
+                            );
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(row)
+                                    .layout(Layout::right_to_left(Align::Center)),
+                                |ui| {
+                                    close |=
+                                        self.preview_buttons(ui, lang, &clip, true, FLOAT_BUTTON);
+                                },
+                            );
+                        }
+                        // F / F11 leave fullscreen even while the buttons hide.
+                        if hotkey {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                            self.preview_fullscreen = false;
+                        }
                     }
                     self.paint_rate_osd(ui, &painter, preview_rect);
                     self.paint_zoom(ctx, fullscreen);
                     preview_response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if fullscreen {
-                        self.fullscreen_controls(ui, ctx, lang, preview_rect, is_image);
+                        self.fullscreen_controls(ui, lang, preview_rect, is_image, chrome_visible);
                     } else {
                         // The transport card sticks directly under the
                         // picture (4 px gap), not to the window's bottom.
@@ -658,21 +684,14 @@ impl Gallery {
         }
     }
 
-    /// Transport controls floating over the bottom of a fullscreen preview.
+    /// Whether the fullscreen chrome (top buttons and transport bar) is
+    /// visible: both share one idle timer, so they hide together after
+    /// `FULLSCREEN_BAR_IDLE` without pointer movement and come back on a
+    /// move, a click or while the pointer rests over any of `areas`.
     ///
-    /// They fade away while the pointer rests so the video stays unobstructed, and
-    /// come back on any mouse movement, on a click or while the bar is hovered.
-    fn fullscreen_controls(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        lang: Lang,
-        area: Rect,
-        is_image: bool,
-    ) {
-        if is_image {
-            return;
-        }
+    /// While visible it asks for frames to keep the timer running; once
+    /// hidden nothing is requested, so an idle preview stays at 0% CPU.
+    fn fullscreen_chrome_visible(&mut self, ctx: &egui::Context, areas: &[Rect]) -> bool {
         let now = ctx.input(|input| input.time);
         let active =
             ctx.input(|input| input.pointer.delta() != Vec2::ZERO || input.pointer.any_click());
@@ -682,16 +701,35 @@ impl Gallery {
         let last = *self.fullscreen_bar_shown.get_or_insert(now);
         let hovered = ctx
             .pointer_hover_pos()
-            .is_some_and(|pos| self.fullscreen_bar.is_some_and(|bar| bar.contains(pos)));
+            .is_some_and(|pos| areas.iter().any(|area| area.contains(pos)));
         let visible = now - last < FULLSCREEN_BAR_IDLE || hovered || self.seeking;
         if visible {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+        visible
+    }
+
+    /// Transport controls floating over the bottom of a fullscreen preview.
+    ///
+    /// They fade away while the pointer rests so the video stays unobstructed, and
+    /// come back on any mouse movement, on a click or while the bar is hovered.
+    /// `visible` comes from `fullscreen_chrome_visible`, shared with the top
+    /// buttons.
+    fn fullscreen_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: Lang,
+        area: Rect,
+        is_image: bool,
+        visible: bool,
+    ) {
+        if is_image {
+            return;
         }
         let bar = Rect::from_min_max(
             Pos2::new(area.left(), area.bottom() - FULLSCREEN_BAR_HEIGHT),
             area.max,
         );
-        self.fullscreen_bar = Some(bar);
         if !visible {
             return;
         }
@@ -726,7 +764,6 @@ impl Gallery {
         lang: Lang,
         clip: &Clip,
         fullscreen: bool,
-        hotkey: bool,
         size: f32,
     ) -> bool {
         let close = widgets::icon_square(ui, Icon::Close, t(lang, "close"), size).clicked();
@@ -743,7 +780,7 @@ impl Gallery {
         } else {
             Icon::Fullscreen
         };
-        if widgets::icon_square(ui, icon, label, size).clicked() || hotkey {
+        if widgets::icon_square(ui, icon, label, size).clicked() {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
             self.preview_fullscreen = !fullscreen;
@@ -1638,27 +1675,9 @@ impl Gallery {
             response.id.with("seek_hover"),
             response.hovered() || self.seeking,
         );
-        let painter = ui.painter();
 
         let duration = self.duration.max(0.1);
-        let fraction = (self.position / duration).clamp(0.0, 1.0) as f32;
-        // The shared thin-slider look (`widgets::thin_track`): 4 px
-        // track, accent fill, 12-to-14 px white knob.
         let track = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), 4.0));
-        let groove = if palette.dark {
-            Color32::from_gray(96)
-        } else {
-            Color32::from_gray(175)
-        };
-        widgets::thin_track(
-            painter,
-            track,
-            fraction,
-            palette.control_accent,
-            groove,
-            hover,
-        );
-
         let time_at = |x: f32| -> f64 {
             ((x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) as f64 * duration
         };
@@ -1678,11 +1697,14 @@ impl Gallery {
             }
         }
         if response.dragged() {
-            if let Some(pointer) = response.interact_pointer_pos() {
-                // Every drag movement shows the frame at the pointer: with the
-                // scrub cache the picture is already in memory, so following the
-                // cursor costs nothing (the editor behaves the same way).
-                self.position = time_at(pointer.x);
+            // Every drag movement shows the frame at the pointer: with the
+            // scrub cache the picture is already in memory, so following the
+            // cursor costs nothing (the editor behaves the same way). Holding
+            // Shift moves the playhead a fourth as fast for exact cuts.
+            if let Some(seconds) =
+                widgets::dragged_value(ui, &response, track, 0.0, duration as f32)
+            {
+                self.position = f64::from(seconds);
                 self.request_frame(false);
             }
         }
@@ -1695,6 +1717,31 @@ impl Gallery {
                 self.request_frame(true);
             }
             self.seek_resume = false;
+        }
+
+        // Paint after the drag handling, so the marker and the value bubble
+        // show the position the pointer is on right now.
+        let fraction = (self.position / duration).clamp(0.0, 1.0) as f32;
+        // The shared thin-slider look (`widgets::thin_track`): 4 px
+        // track, accent fill, 12-to-14 px white knob - replaced by a slim
+        // marker while dragging so it never covers the exact position.
+        let groove = if palette.dark {
+            Color32::from_gray(96)
+        } else {
+            Color32::from_gray(175)
+        };
+        let dragging = response.dragged();
+        widgets::thin_track(
+            ui.painter(),
+            track,
+            fraction,
+            palette.control_accent,
+            groove,
+            hover,
+            dragging.then_some(palette.text),
+        );
+        if dragging {
+            widgets::drag_value_bubble(ui, rect, fraction, &format_time_precise(self.position));
         }
 
         if response.hovered() {

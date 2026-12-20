@@ -802,6 +802,19 @@ pub fn capsule_volume(
         );
         slider
             .widget_info(|| WidgetInfo::slider(slider.enabled(), f64::from(percent), volume_label));
+        // The wheel over the slider nudges the volume: 5% a step, 1% with
+        // Shift for the exact level.
+        if slider.hovered() {
+            let (scroll, shift) =
+                ui.input(|input| (input.raw_scroll_delta.y, input.modifiers.shift));
+            if scroll != 0.0 {
+                let step = if shift { 1.0 } else { 5.0 };
+                percent = (percent + scroll.signum() * step).clamp(0.0, 100.0);
+            }
+        }
+        if slider.dragged() {
+            drag_value_bubble(ui, slider.rect, percent / 100.0, &format!("{percent:.0}%"));
+        }
         slider.on_hover_text(volume_label);
         if show_percent {
             ui.add_sized(
@@ -4139,8 +4152,11 @@ pub fn elide_middle(text: &str, max_chars: usize) -> String {
 /// Paints the one shared thin-slider look: a 4 px track in `groove`,
 /// the filled part up to `fraction` in `fill_color`, and a round white
 /// knob (12 px, growing to 14 px at `knob_t` 1) with a subtle shadow.
-/// Used by `track_slider` (and through it the volume controls) and by
-/// the seek bars, so every slider in the app reads the same.
+/// While `marker` is set (the slider is being dragged) the knob becomes
+/// a slim 2 px line with a soft ring in that colour, so the exact
+/// position stays readable under the pointer. Used by `track_slider`
+/// (and through it the volume controls) and by the seek bars, so every
+/// slider in the app reads the same.
 pub fn thin_track(
     painter: &egui::Painter,
     track: Rect,
@@ -4148,6 +4164,7 @@ pub fn thin_track(
     fill_color: Color32,
     groove: Color32,
     knob_t: f32,
+    marker: Option<Color32>,
 ) {
     let fraction = fraction.clamp(0.0, 1.0);
     painter.rect_filled(track, 2, groove);
@@ -4159,14 +4176,97 @@ pub fn thin_track(
             fill_color,
         );
     }
-    let radius = 6.0 + knob_t;
     let center = pos2(knob_x, track.center().y);
+    if let Some(color) = marker {
+        drag_marker(painter, center, color);
+        return;
+    }
+    let radius = 6.0 + knob_t;
     painter.circle_filled(
         center + vec2(0.0, 1.5),
         radius,
         Color32::from_black_alpha(70),
     );
     painter.circle_filled(center, radius, Color32::WHITE);
+}
+
+/// The precise drag handle: a 2 px line across the track with a soft
+/// semi-transparent ring around it. A fraction of the knob's footprint,
+/// it never covers the position it marks.
+fn drag_marker(painter: &egui::Painter, center: Pos2, color: Color32) {
+    painter.circle_stroke(
+        center,
+        5.0,
+        Stroke::new(1.0_f32, color.gamma_multiply(0.35)),
+    );
+    painter.rect_filled(Rect::from_center_size(center, vec2(2.0, 14.0)), 1, color);
+}
+
+/// How much slower a value moves while Shift is held during a drag.
+const FINE_DRAG: f32 = 0.25;
+
+/// Maps a held drag on a slider track to a value: the pointer position
+/// while it moves freely, or a fourth of that speed while Shift is held.
+/// The fine mapping is anchored where Shift went down, so the value never
+/// jumps when the modifier is pressed or released mid-drag.
+pub fn dragged_value(ui: &Ui, response: &Response, track: Rect, min: f32, max: f32) -> Option<f32> {
+    let pos = response.interact_pointer_pos()?;
+    let span = track.width().max(1.0);
+    let absolute = min + ((pos.x - track.left()) / span).clamp(0.0, 1.0) * (max - min);
+    let shift = ui.input(|input| input.modifiers.shift);
+    let id = response.id.with("fine_drag");
+    if !shift || response.drag_started() {
+        ui.data_mut(|data| data.remove::<(f32, f32)>(id));
+    }
+    if !shift {
+        return Some(absolute);
+    }
+    let (anchor_x, anchor_value) =
+        ui.data_mut(|data| *data.get_temp_mut_or_insert_with(id, || (pos.x, absolute)));
+    let fine = anchor_value + (pos.x - anchor_x) / span * (max - min) * FINE_DRAG;
+    Some(fine.clamp(min.min(max), min.max(max)))
+}
+
+/// The value bubble floating above a slider handle while it is dragged:
+/// a small pill in the same face colour as the delayed hints, with a
+/// tail pointing down at the handle. Nothing is painted when not dragging.
+pub fn drag_value_bubble(ui: &Ui, slider: Rect, fraction: f32, text: &str) {
+    let palette = Palette::get(ui);
+    // A tooltip layer is not clipped by the slider's own ui: the bubble
+    // has to reach above the transport bar, even inside a capsule.
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("drag_value_bubble"),
+    ));
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::monospace(11.0), palette.text);
+    let size = galley.size() + vec2(14.0, 7.0);
+    const TAIL: f32 = 4.0;
+    const GAP: f32 = 4.0;
+    let fraction = fraction.clamp(0.0, 1.0);
+    let handle_x = egui::lerp(slider.left()..=slider.right(), fraction);
+    let mut center = pos2(handle_x, slider.top() - GAP - TAIL - size.y * 0.5);
+    center.x = center.x.clamp(
+        slider.left() + size.x * 0.5,
+        (slider.right() - size.x * 0.5).max(slider.left() + size.x * 0.5),
+    );
+    let bubble = Rect::from_center_size(center, size);
+    let face = if palette.dark {
+        Color32::from_rgba_unmultiplied(22, 24, 30, 242)
+    } else {
+        Color32::from_rgba_unmultiplied(250, 250, 252, 246)
+    };
+    painter.rect_filled(bubble, 6, face);
+    let tail_x = handle_x.clamp(bubble.left() + 8.0, bubble.right() - 8.0);
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(tail_x - TAIL, bubble.bottom() - 0.5),
+            pos2(tail_x + TAIL, bubble.bottom() - 0.5),
+            pos2(tail_x, bubble.bottom() + TAIL),
+        ],
+        face,
+        Stroke::NONE,
+    ));
+    painter.galley(bubble.center() - galley.size() * 0.5, galley, palette.text);
 }
 
 /// The shared thin slider as a widget (see `thin_track`): click or
@@ -4200,9 +4300,8 @@ pub fn track_slider(
     let palette = Palette::get(ui);
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
     if response.enabled() && response.is_pointer_button_down_on() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let fraction = ((pos.x - rect.left()) / width.max(1.0)).clamp(0.0, 1.0);
-            *value = min + fraction * (max - min);
+        if let Some(dragged) = dragged_value(ui, &response, rect, min, max) {
+            *value = dragged;
             response.mark_changed();
         }
     }
@@ -4213,6 +4312,7 @@ pub fn track_slider(
         response.id.with("track_knob"),
         response.hovered() || response.dragged(),
     );
+    let dragging = response.dragged().then_some(palette.text);
     let painter = ui.painter();
     if muted {
         let (track_color, filled, knob_color) = if palette.dark {
@@ -4237,14 +4337,20 @@ pub fn track_slider(
                 filled,
             );
         }
-        painter.circle_filled(pos2(knob_x, center_y), 6.0 + hover, knob_color);
+        if dragging.is_some() {
+            drag_marker(painter, pos2(knob_x, center_y), knob_color);
+        } else {
+            painter.circle_filled(pos2(knob_x, center_y), 6.0 + hover, knob_color);
+        }
     } else {
         let groove = if palette.dark {
             Color32::from_gray(96)
         } else {
             Color32::from_gray(175)
         };
-        thin_track(painter, track, fraction, fill_color, groove, hover);
+        thin_track(
+            painter, track, fraction, fill_color, groove, hover, dragging,
+        );
     }
     if response.has_focus() {
         painter.rect_stroke(
@@ -4549,5 +4655,62 @@ mod tests {
         // tile between two labelled buttons stays in the background.
         let (quiet, _) = glass_action_wash(BtnKind::GlassActionQuiet, palette, 0.0);
         assert!(quiet.a() < 60, "{quiet:?}");
+    }
+
+    #[test]
+    fn shift_slows_a_drag_from_where_it_was_pressed() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let frame = |time: &mut f64, x: f32, shift: bool, pressed: Option<bool>| {
+            *time += 0.1;
+            let modifiers = Modifiers {
+                shift,
+                ..Modifiers::NONE
+            };
+            let mut events = vec![Event::PointerMoved(pos2(x, 12.0))];
+            if let Some(pressed) = pressed {
+                events.push(Event::PointerButton {
+                    pos: pos2(x, 12.0),
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers,
+                });
+            }
+            let mut value = None;
+            let _ = ctx.run(
+                RawInput {
+                    time: Some(*time),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (rect, response) =
+                            ui.allocate_exact_size(vec2(200.0, 24.0), Sense::click_and_drag());
+                        if response.is_pointer_button_down_on() {
+                            value = dragged_value(ui, &response, rect, 0.0, 100.0);
+                        }
+                    });
+                },
+            );
+            value
+        };
+        // The widget has to exist for one frame before it can be pressed.
+        let _ = frame(&mut time, 0.0, false, None);
+        let _ = frame(&mut time, 100.0, false, Some(true));
+        let at_120 = frame(&mut time, 120.0, false, None).expect("dragged");
+        // Shift is pressed mid-drag: the value does not jump...
+        let at_140 = frame(&mut time, 140.0, true, None).expect("dragged");
+        assert_eq!(at_140, at_120 + 10.0);
+        // ...and the next 40 px only cover a quarter of the track: 5
+        // instead of the 20 the free drag would cover.
+        let fine = frame(&mut time, 180.0, true, None).expect("dragged");
+        assert_eq!(fine, at_140 + 5.0);
+        // Releasing Shift resumes the absolute mapping.
+        let free = frame(&mut time, 180.0, false, None).expect("dragged");
+        assert_eq!(free, at_120 + 30.0);
+        let _ = frame(&mut time, 180.0, false, Some(false));
     }
 }

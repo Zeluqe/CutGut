@@ -185,6 +185,16 @@ fn duration_formatting() {
 }
 
 #[test]
+fn scrub_time_shows_tenths() {
+    assert_eq!(format_time_precise(0.0), "0:00.0");
+    assert_eq!(format_time_precise(83.44), "1:23.4");
+    assert_eq!(format_time_precise(83.46), "1:23.5");
+    // Rounds up into the next minute instead of printing `0:60.0`.
+    assert_eq!(format_time_precise(59.96), "1:00.0");
+    assert_eq!(format_time_precise(-3.0), "0:00.0");
+}
+
+#[test]
 fn exported_clip_is_highlighted_until_opened() {
     let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
     gallery.filter = Filter::Favorites;

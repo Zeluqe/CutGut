@@ -3508,6 +3508,13 @@ fn format_time(seconds: f64) -> String {
     format!("{}:{:02}", total / 60, total % 60)
 }
 
+/// Time under a scrubber drag, with tenths (`1:23.4`): the bubble has to
+/// read exactly where the playhead is, not just the second it falls in.
+fn format_time_precise(seconds: f64) -> String {
+    let tenths = (seconds.max(0.0) * 10.0).round() as u64;
+    format!("{}:{:02}.{}", tenths / 600, tenths / 10 % 60, tenths % 10)
+}
+
 /// Gallery duration badge: `30s`, `1m 30s`, or `1h 2m 3s` over an hour.
 /// Gallery duration badge: `30s`, `1m 30s`, or `1h 2m 3s` over an hour.
 /// Zero trailing units are omitted, so exactly a minute is just `1m`.
