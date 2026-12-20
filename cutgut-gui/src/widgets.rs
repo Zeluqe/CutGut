@@ -15,6 +15,8 @@ const TOOLBAR_TINT: f32 = 0.065;
 /// Solid destructive fill (the move sheet's Cancel): a deep red with white
 /// text, the same in both themes.
 const DANGER_SOLID: Color32 = Color32::from_rgb(196, 83, 83);
+/// Height of the editor transport strip, shared by its fill and controls row.
+const TRANSPORT_BAND_HEIGHT: f32 = 34.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnKind {
@@ -396,33 +398,40 @@ pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// capsule's content row so it can pin the trim group to the exact centre and
 /// the frame controls to the right edge while the playback group starts left.
 pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
-    // The editor transport is a full-bleed bar: the veil covers the whole
-    // band edge to edge, top to bottom, with only a small side inset for the
-    // controls. No vertical margin: the controls themselves are the full
-    // height of the band.
-    egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(4, 5, 7, 200))
-        .stroke(Stroke::NONE)
-        .corner_radius(0)
-        .inner_margin(egui::Margin {
-            left: 6,
-            right: 6,
-            top: 0,
-            bottom: 0,
-        })
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.set_min_width(ui.available_width());
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-            let mut row = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(rect)
-                    .layout(Layout::left_to_right(egui::Align::Center)),
-            );
-            add(&mut row, rect)
-        })
-        .inner
+    // The editor transport is a full-bleed bar: the fill is painted across the
+    // whole row from the window's left edge to its right edge, while the
+    // controls keep a small side inset. Painting the band by hand (instead of
+    // through a Frame) lets the fill escape this widget's clip rect, so the
+    // bar reaches the borders of the window instead of stopping inside the
+    // panel's margin.
+    let inset = 6.0;
+    let pad = ui.spacing().item_spacing.x + inset;
+    let band = Rect::from_min_max(
+        pos2(ui.max_rect().left() - pad, ui.cursor().top()),
+        pos2(
+            ui.max_rect().right() + pad,
+            ui.cursor().top() + TRANSPORT_BAND_HEIGHT,
+        ),
+    );
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), TRANSPORT_BAND_HEIGHT),
+        Sense::hover(),
+    );
+    // Near-black and mostly opaque, so the controls read as one continuous
+    // strip under the timeline.
+    ui.painter().with_clip_rect(band).rect_filled(
+        band,
+        0,
+        Color32::from_rgba_unmultiplied(4, 5, 7, 200),
+    );
+    let controls = rect.shrink2(vec2(inset, 0.0));
+    ui.spacing_mut().item_spacing.x = 5.0;
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(controls)
+            .layout(Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut row, controls)
 }
 
 pub fn capsule_separator(ui: &mut Ui) {
