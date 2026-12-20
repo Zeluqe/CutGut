@@ -67,9 +67,64 @@ pub enum Icon {
     Chrome,
     Spotify,
     Info,
+    Moon,
+    Sun,
 }
 
 /// Rotates `point` around `center`, so a glyph can tilt its own parts.
+/// Fills the crescent between a disc and an offset bite as a triangle fan
+/// from a hub inside the shape: a filled path would be tessellated as convex
+/// and the concave edge would smear.
+fn crescent(
+    painter: &egui::Painter,
+    outer: Pos2,
+    radius: f32,
+    bite: Pos2,
+    bite_radius: f32,
+    color: Color32,
+) {
+    let offset = bite - outer;
+    let distance = offset.length();
+    if distance <= f32::EPSILON {
+        painter.circle_filled(outer, radius, color);
+        return;
+    }
+    let dir = offset / distance;
+    let middle =
+        (radius * radius - bite_radius * bite_radius + distance * distance) / (2.0 * distance);
+    let half = (radius * radius - middle * middle).max(0.0).sqrt();
+    let perp = egui::vec2(-dir.y, dir.x);
+    let across = outer + dir * middle;
+    let (first, second) = (across + perp * half, across - perp * half);
+    let wrap = |angle: f32| angle.rem_euclid(std::f32::consts::TAU);
+    let arc =
+        |from: Pos2, to: Pos2, hub: Pos2, center: Pos2, radius: f32, points: &mut Vec<Pos2>| {
+            let (start, end) = ((from - center).angle(), (to - center).angle());
+            let through = (hub - center).angle();
+            let sweep = wrap(through - start) + wrap(end - through);
+            const STEPS: usize = 14;
+            for step in 0..=STEPS {
+                let angle = start + sweep * step as f32 / STEPS as f32;
+                points.push(center + egui::vec2(angle.cos(), angle.sin()) * radius);
+            }
+        };
+    let mut points = Vec::with_capacity(32);
+    // Outer rim the long way round (away from the bite), then the bite's rim
+    // back along the side that faces the outer centre.
+    arc(first, second, outer - dir, outer, radius, &mut points);
+    arc(second, first, outer, bite, bite_radius, &mut points);
+    let hub = outer - dir * ((radius - bite_radius + distance) * 0.5);
+    let mut mesh = egui::Mesh::default();
+    for pair in points.windows(2) {
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(hub, color);
+        mesh.colored_vertex(pair[0], color);
+        mesh.colored_vertex(pair[1], color);
+        mesh.add_triangle(base, base + 1, base + 2);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
 fn rotated(point: Pos2, center: Pos2, angle: f32) -> Pos2 {
     let (sin, cos) = angle.sin_cos();
     let d = point - center;
@@ -508,6 +563,25 @@ pub fn paint(painter: &egui::Painter, icon: Icon, rect: Rect, color: Color32, wi
             painter.circle_stroke(center, rect.width() * 0.33, stroke);
             painter.line_segment([p(0.50, 0.46), p(0.50, 0.70)], stroke);
             painter.line_segment([p(0.50, 0.30), p(0.50, 0.315)], stroke);
+        }
+        Icon::Moon => {
+            let radius = rect.width() * 0.36;
+            let bite = center + egui::vec2(rect.width() * 0.17, -rect.height() * 0.14);
+            crescent(painter, center, radius, bite, rect.width() * 0.32, color);
+        }
+        Icon::Sun => {
+            painter.circle_filled(center, rect.width() * 0.17, color);
+            for ray in 0..8 {
+                let angle = ray as f32 * std::f32::consts::TAU / 8.0;
+                let dir = egui::vec2(angle.cos(), angle.sin());
+                painter.line_segment(
+                    [
+                        center + dir * (rect.width() * 0.29),
+                        center + dir * (rect.width() * 0.41),
+                    ],
+                    stroke,
+                );
+            }
         }
         Icon::Copy => crate::keyline_icons::paint_copy(painter, rect, color, width),
         Icon::Check => {

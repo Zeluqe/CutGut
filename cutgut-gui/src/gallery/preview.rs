@@ -253,11 +253,14 @@ impl Gallery {
                         // header reads as part of the frame instead of a
                         // full-width bar.
                         const TAB_BUTTON: f32 = 28.0;
-                        const TAB_PAD: f32 = 12.0;
+                        const TAB_PAD: f32 = 11.0;
                         const TAB_HEIGHT: f32 = 46.0;
-                        let gap = 6.0;
+                        // A hairline of air between the action tabs: each one
+                        // is its own pane instead of a button on a shared strip.
+                        const TAB_GAP: f32 = 3.0;
+                        let tab_width = TAB_BUTTON + TAB_PAD * 2.0;
                         let tab_top = media_rect.top() - TAB_HEIGHT;
-                        let right_w = 3.0 * TAB_BUTTON + 2.0 * gap + TAB_PAD * 2.0;
+                        let right_w = 3.0 * tab_width + 2.0 * TAB_GAP;
                         let left_max = (media_rect.width() - right_w - 8.0).max(0.0);
                         let name_galley = fit_line(
                             ui,
@@ -292,18 +295,13 @@ impl Gallery {
                             egui::pos2(media_rect.left(), tab_top),
                             egui::vec2(left_w, TAB_HEIGHT),
                         );
-                        let right_rect = Rect::from_min_size(
-                            egui::pos2(media_rect.right() - right_w, tab_top),
-                            egui::vec2(right_w, TAB_HEIGHT),
-                        );
                         let radius = CornerRadius {
-                            nw: 9,
-                            ne: 9,
+                            nw: 7,
+                            ne: 7,
                             sw: 0,
                             se: 0,
                         };
                         widgets::glass_tab(ui, left_rect, radius);
-                        widgets::glass_tab(ui, right_rect, radius);
                         let painter = ui.painter();
                         let text_height = name_galley.size().y + 3.0 + meta_galley.size().y;
                         let name_pos = egui::pos2(
@@ -323,18 +321,25 @@ impl Gallery {
                             self.game_icons.paint(painter, &clip.group, icon_rect);
                         }
                         painter.galley(meta_pos, meta_galley, palette.muted);
-                        ui.scope_builder(
-                            egui::UiBuilder::new()
-                                .max_rect(right_rect.shrink2(egui::vec2(TAB_PAD, 0.0)))
-                                .layout(Layout::right_to_left(Align::Center)),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = gap;
-                                close = widgets::glass_action_square(
+                        // The tab row is placed on the picture's top edge
+                        // explicitly: a plain right-to-left child of the
+                        // column would be laid out against the whole panel
+                        // and end up centered, hidden behind the picture.
+                        let row = Rect::from_min_size(
+                            egui::pos2((media_rect.right() - right_w).max(view.left()), tab_top),
+                            egui::vec2(right_w, TAB_HEIGHT),
+                        );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = TAB_GAP;
+                                let tab = egui::vec2(tab_width, TAB_HEIGHT);
+                                close = widgets::glass_tab_button(
                                     ui,
                                     Icon::Close,
                                     t(lang, "close"),
                                     BtnKind::GlassActionSecondary,
-                                    TAB_BUTTON,
+                                    tab,
+                                    radius,
                                 )
                                 .clicked();
                                 let label = t(
@@ -350,12 +355,13 @@ impl Gallery {
                                 } else {
                                     Icon::Fullscreen
                                 };
-                                if widgets::glass_action_square(
+                                if widgets::glass_tab_button(
                                     ui,
                                     icon,
                                     label,
                                     BtnKind::GlassActionSecondary,
-                                    TAB_BUTTON,
+                                    tab,
+                                    radius,
                                 )
                                 .clicked()
                                     || hotkey
@@ -366,18 +372,19 @@ impl Gallery {
                                         ));
                                     self.preview_fullscreen = !fullscreen;
                                 }
-                                if widgets::glass_favorite(
+                                if widgets::glass_tab_favorite(
                                     ui,
                                     self.library.favorites.contains(&clip.path),
                                     lang,
-                                    TAB_BUTTON,
+                                    tab,
+                                    radius,
                                 )
                                 .clicked()
                                 {
                                     self.toggle_favorite(&clip.path, lang);
                                 }
-                            },
-                        );
+                            });
+                        });
                         self.preview_header_h = TAB_HEIGHT;
                     }
                     let (preview_rect, preview_response) = ui
@@ -1050,25 +1057,28 @@ impl Gallery {
                         // editor's FFmpeg helper.
                         if !is_image
                             && !is_audio
-                            && action_button(
+                            && widgets::glass_action_square_hinted(
                                 ui,
                                 Icon::Camera,
                                 t(lang, "snapshot"),
                                 BtnKind::GlassActionSecondary,
-                                compact,
+                                widgets::TOOLBAR_HEIGHT,
                             )
+                            .clicked()
                         {
                             self.save_frame_png(lang);
                         }
                         // File to the clipboard (CF_HDROP): paste it with
                         // Ctrl+V into Discord/chat without leaving the app.
-                        if action_button(
+                        if widgets::glass_action_square_hinted(
                             ui,
                             Icon::Copy,
                             t(lang, "copy_file"),
                             BtnKind::GlassActionSecondary,
-                            compact,
-                        ) {
+                            widgets::TOOLBAR_HEIGHT,
+                        )
+                        .clicked()
+                        {
                             self.notice = Some(
                                 if crate::drag_out::copy_file_to_clipboard(Path::new(key)) {
                                     t(lang, "copied_ready_paste")

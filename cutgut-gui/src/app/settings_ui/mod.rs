@@ -13,8 +13,10 @@ use crate::update::{self, Status};
 use crate::widgets::{self, BtnKind};
 
 use super::{preset_thumb, storage_usage_ui, CutGutApp};
+mod cleanup;
 mod general;
 mod recording;
+pub(crate) use cleanup::CleanupSheet;
 use recording::{edit_keybinds_button, keybind_settings, KEYBIND_GROUPS};
 
 const PANEL_WIDTH: f32 = 520.0;
@@ -547,7 +549,8 @@ impl CutGutApp {
                     theme::paint_scroll_fade(ui.painter(), fade, palette);
                 }
             });
-        if close || modal.should_close() {
+        // While the clean-up sheet is on top, Escape belongs to it.
+        if (close || modal.should_close()) && !self.cleanup_sheet.is_open() {
             self.show_settings = false;
             self.settings_page = SettingsPage::General;
             self.settings_search.clear();

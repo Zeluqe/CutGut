@@ -1279,6 +1279,20 @@ fn glass_action_paint(
     enabled: bool,
 ) {
     let radius = ui.visuals().widgets.inactive.corner_radius;
+    glass_action_paint_shaped(ui, rect, kind, palette, lit, enabled, radius);
+}
+
+/// Same wash and top rim, but with the caller's corners: a tab resting on the
+/// picture edge squares off its bottom while the top stays rounded.
+fn glass_action_paint_shaped(
+    ui: &Ui,
+    rect: Rect,
+    kind: BtnKind,
+    palette: Palette,
+    lit: f32,
+    enabled: bool,
+    radius: CornerRadius,
+) {
     let painter = ui.painter();
     let lit = if enabled { lit } else { 0.0 };
     let (top, bottom) = glass_action_wash(kind, palette, lit);
@@ -2415,12 +2429,25 @@ pub fn glass_action_button(ui: &mut Ui, icon: Icon, label: &str, kind: BtnKind) 
 
 /// Square glass button for a single glyph, the compact sibling of
 /// `glass_action_button`.
-pub fn glass_action_square(
+/// Square glass button whose label waits for the pointer to rest on it: the
+/// action bar reads as icons, but every glyph still names itself.
+pub fn glass_action_square_hinted(
     ui: &mut Ui,
     icon: Icon,
     label: &str,
     kind: BtnKind,
     size: f32,
+) -> Response {
+    glass_action_square_inner(ui, icon, label, kind, size, true)
+}
+
+fn glass_action_square_inner(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    kind: BtnKind,
+    size: f32,
+    hinted: bool,
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
@@ -2441,12 +2468,65 @@ pub fn glass_action_square(
         1.6,
         t,
     );
+    let response = finish_shaped(ui, response, rect, radius);
+    if hinted {
+        delayed_hint(ui, &response, label);
+        response
+    } else {
+        response.on_hover_text(label)
+    }
+}
+
+/// A glass tab: the secondary action wash with only the top edge lit and the
+/// corners of the caller's choosing, so it reads as pulled out of the surface
+/// it rests on.
+pub fn glass_tab(ui: &Ui, rect: Rect, radius: CornerRadius) {
+    let palette = Palette::get(ui);
+    let (top, bottom) = glass_action_wash(BtnKind::GlassActionSecondary, palette, 0.0);
+    let painter = ui.painter();
+    painter.add(theme::vertical_wash(rect, radius, top, bottom));
+    painter.add(top_rim(
+        rect,
+        radius.nw as f32,
+        glass_action_rim(BtnKind::GlassActionSecondary, palette, 0.0),
+    ));
+}
+
+/// A glass tab that is itself a button: the wash and the top rim take the
+/// caller's corners, so a row of them can rest on the picture edge as
+/// separate panes instead of sharing one strip.
+pub fn glass_tab_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    kind: BtnKind,
+    size: Vec2,
+    radius: CornerRadius,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let palette = Palette::get(ui);
+    let t = hover(ui, &response);
+    glass_action_paint_shaped(ui, rect, kind, palette, t, true, radius);
+    icons::paint_animated(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        glass_action_color(kind, palette),
+        1.6,
+        t,
+    );
     finish_shaped(ui, response, rect, radius).on_hover_text(label)
 }
 
-/// The favourite heart on a glass face: the gallery's favourite button with
-/// the same pop animation, painted like the actions beside it.
-pub fn glass_favorite(ui: &mut Ui, active: bool, lang: Lang, size: f32) -> Response {
+/// The favourite heart in a tab of its own, cornered like its neighbours.
+pub fn glass_tab_favorite(
+    ui: &mut Ui,
+    active: bool,
+    lang: Lang,
+    size: Vec2,
+    radius: CornerRadius,
+) -> Response {
     let palette = Palette::get(ui);
     let label = t(
         lang,
@@ -2456,13 +2536,20 @@ pub fn glass_favorite(ui: &mut Ui, active: bool, lang: Lang, size: f32) -> Respo
             "add_favorite"
         },
     );
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), active, label)
     });
     let t = hover(ui, &response);
-    let radius = ui.visuals().widgets.inactive.corner_radius;
-    glass_action_paint(ui, rect, BtnKind::GlassActionSecondary, palette, t, true);
+    glass_action_paint_shaped(
+        ui,
+        rect,
+        BtnKind::GlassActionSecondary,
+        palette,
+        t,
+        true,
+        radius,
+    );
     let progress = ui.ctx().animate_bool(response.id.with("heart"), active);
     let pop = (std::f32::consts::PI * progress).sin() * 2.5;
     icons::heart(
@@ -2482,19 +2569,80 @@ pub fn glass_favorite(ui: &mut Ui, active: bool, lang: Lang, size: f32) -> Respo
     finish_shaped(ui, response, rect, radius).on_hover_text(label)
 }
 
-/// A glass tab: the secondary action wash with only the top edge lit and the
-/// corners of the caller's choosing, so it reads as pulled out of the surface
-/// it rests on.
-pub fn glass_tab(ui: &Ui, rect: Rect, radius: CornerRadius) {
+/// Seconds of continuous hover before a hint appears.
+const HINT_DELAY: f64 = 0.3;
+/// Fade-in once that delay has passed.
+const HINT_FADE: f64 = 0.12;
+
+/// A small bubble with a tail pointing down at `response`, shown only after
+/// the pointer rests on it for a moment: icon-only controls get their label
+/// this way without a permanent caption. Nothing is painted while the pointer
+/// is away, so an idle window stays idle.
+pub fn delayed_hint(ui: &Ui, response: &Response, text: &str) {
+    let since_id = response.id.with("hint_since");
+    if !response.hovered() || !response.enabled() {
+        ui.data_mut(|data| data.remove::<f64>(since_id));
+        return;
+    }
+    let now = ui.input(|input| input.time);
+    let since = ui.data_mut(|data| *data.get_temp_mut_or_insert_with(since_id, || now));
+    let elapsed = now - since;
+    if elapsed < HINT_DELAY + HINT_FADE {
+        // Keep frames coming while the delay runs, or the bubble would wait
+        // for the next unrelated repaint.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    let fade = (((elapsed - HINT_DELAY) / HINT_FADE).clamp(0.0, 1.0) as f32).powi(2);
+    if fade <= 0.0 {
+        return;
+    }
     let palette = Palette::get(ui);
-    let (top, bottom) = glass_action_wash(BtnKind::GlassActionSecondary, palette, 0.0);
-    let painter = ui.painter();
-    painter.add(theme::vertical_wash(rect, radius, top, bottom));
-    painter.add(top_rim(
-        rect,
-        radius.nw as f32,
-        glass_action_rim(BtnKind::GlassActionSecondary, palette, 0.0),
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::proportional(11.5), palette.text);
+    let size = galley.size() + vec2(18.0, 9.0);
+    const TAIL: f32 = 5.0;
+    const GAP: f32 = 6.0;
+    let screen = ui.ctx().content_rect();
+    let mut center = pos2(
+        response.rect.center().x,
+        response.rect.top() - GAP - TAIL - size.y * 0.5,
+    );
+    center.x = center.x.clamp(
+        screen.left() + size.x * 0.5 + 4.0,
+        (screen.right() - size.x * 0.5 - 4.0).max(screen.left() + size.x * 0.5 + 4.0),
+    );
+    center.y = center.y.max(screen.top() + size.y * 0.5 + TAIL + 4.0);
+    let bubble = Rect::from_center_size(center, size);
+    let layer = egui::LayerId::new(egui::Order::Tooltip, response.id.with("hint"));
+    let painter = ui.ctx().layer_painter(layer);
+    let face = if palette.dark {
+        Color32::from_rgba_unmultiplied(22, 24, 30, 242)
+    } else {
+        Color32::from_rgba_unmultiplied(250, 250, 252, 246)
+    };
+    let fill = face.gamma_multiply(fade);
+    painter.rect_filled(bubble, 6, fill);
+    let tail_x = response
+        .rect
+        .center()
+        .x
+        .clamp(bubble.left() + 8.0, bubble.right() - 8.0);
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(tail_x - TAIL, bubble.bottom() - 0.5),
+            pos2(tail_x + TAIL, bubble.bottom() - 0.5),
+            pos2(tail_x, bubble.bottom() + TAIL),
+        ],
+        fill,
+        Stroke::NONE,
     ));
+    painter.galley(
+        bubble.center() - galley.size() * 0.5,
+        galley,
+        palette.text.gamma_multiply(fade),
+    );
 }
 
 fn toolbar_surface(palette: Palette, accent: Color32, tint: f32, hover: f32) -> (Color32, Color32) {
@@ -3640,89 +3788,124 @@ fn switch_impl(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
 pub fn theme_switch(ui: &mut Ui, dark: bool, lang: Lang) -> Option<egui::Pos2> {
     let palette = Palette::get(ui);
     let in_settings = settings_controls(ui);
-    // In the settings dialog the segmented control is glass without a border.
-    let control = if in_settings {
-        egui::Frame::new()
-            .fill(settings_glass(palette, 0.0))
-            .corner_radius(6)
-            .inner_margin(2)
-    } else {
-        egui::Frame::new()
-            .fill(palette.well)
-            .corner_radius(6)
-            .inner_margin(2)
-            .stroke(Stroke::new(1.0_f32, palette.line))
-    };
-    let (width, height, option_width, option_height) = if in_settings {
-        // Compact enough to sit beside a label without pushing the row wide.
-        (86.0, 26.0, 40.0, 22.0)
-    } else {
-        (110.0, TOOLBAR_HEIGHT, 50.0, 25.0)
-    };
-    ui.allocate_ui_with_layout(
-        vec2(width, height),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            control
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let mut change = None;
-                    for (is_dark, key) in [(true, "theme_dark_label"), (false, "theme_light_label")]
-                    {
-                        let selected = is_dark == dark;
-                        let label = t(lang, key);
-                        let (rect, response) = ui
-                            .allocate_exact_size(vec2(option_width, option_height), Sense::click());
-                        response.widget_info(|| {
-                            WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, label)
-                        });
-                        let painter = ui.painter();
-                        if selected || response.hovered() {
-                            painter.rect_filled(
-                                rect,
-                                4,
-                                if selected && in_settings {
-                                    palette.accent.gamma_multiply(if palette.dark {
-                                        0.45
-                                    } else {
-                                        0.18
-                                    })
-                                } else if selected {
-                                    palette.control_accent
-                                } else if in_settings {
-                                    settings_glass(palette, 1.0)
-                                } else {
-                                    palette.raised
-                                },
-                            );
-                        }
-                        let text = if selected && in_settings {
-                            if palette.dark {
-                                icons::lerp_color(palette.accent, Color32::WHITE, 0.50)
-                            } else {
-                                palette.accent
-                            }
-                        } else if selected {
-                            Color32::WHITE
-                        } else {
-                            palette.muted
-                        };
-                        painter.text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            label,
-                            FontId::proportional(12.0),
-                            text,
-                        );
-                        if finish(ui, response, rect, 4).clicked() && !selected {
-                            change = Some(rect.center());
-                        }
-                    }
-                    change
-                })
-                .inner
+    let font = FontId::proportional(12.0);
+    let options = [
+        (true, "theme_dark_label", Icon::Moon),
+        (false, "theme_light_label", Icon::Sun),
+    ];
+    let labels: Vec<String> = options
+        .iter()
+        .map(|(_, key, _)| t(lang, key).to_owned())
+        .collect();
+    let label_width = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.clone(), font.clone(), palette.text)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    const ICON: f32 = 12.0;
+    const GAP: f32 = 5.0;
+    // Every option is as wide as the longest label in the current language
+    // plus its icon and padding, so the Polish "Ciemny" is never clipped.
+    let pad = if in_settings { 8.0 } else { 10.0 };
+    let option = vec2(
+        label_width + ICON + GAP + pad * 2.0,
+        if in_settings {
+            24.0
+        } else {
+            TOOLBAR_HEIGHT - 4.0
         },
-    )
+    );
+    let margin = 2.0;
+    let spacing = 2.0;
+    let size = vec2(
+        option.x * 2.0 + spacing + margin * 2.0,
+        option.y + margin * 2.0,
+    );
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        let frame = if in_settings {
+            egui::Frame::new()
+                .fill(settings_glass(palette, 0.0))
+                .corner_radius(7)
+                .inner_margin(margin)
+        } else {
+            egui::Frame::new()
+                .fill(palette.well)
+                .corner_radius(7)
+                .inner_margin(margin)
+                .stroke(Stroke::new(1.0_f32, palette.line))
+        };
+        frame
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = spacing;
+                let (row, _) = ui
+                    .allocate_exact_size(vec2(option.x * 2.0 + spacing, option.y), Sense::hover());
+                let slot = |index: usize| {
+                    Rect::from_min_size(
+                        pos2(row.left() + index as f32 * (option.x + spacing), row.top()),
+                        option,
+                    )
+                };
+                // The active background slides to the chosen side instead of
+                // jumping, so the switch reads as one moving piece of glass.
+                let slide = ui.ctx().animate_value_with_time(
+                    ui.id().with("theme_slide"),
+                    if dark { 0.0 } else { 1.0 },
+                    0.18,
+                );
+                let (first, second) = (slot(0), slot(1));
+                let pill = Rect::from_min_max(
+                    pos2(egui::lerp(first.left()..=second.left(), slide), first.top()),
+                    pos2(
+                        egui::lerp(first.right()..=second.right(), slide),
+                        first.bottom(),
+                    ),
+                );
+                ui.painter().rect_filled(pill, 5, palette.control_accent);
+                let mut change = None;
+                for (index, (is_dark, _, icon)) in options.iter().copied().enumerate() {
+                    let label = &labels[index];
+                    let rect = slot(index);
+                    let response =
+                        ui.interact(rect, ui.id().with(("theme_option", index)), Sense::click());
+                    let selected = is_dark == dark;
+                    response.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::SelectableLabel,
+                            true,
+                            selected,
+                            label.as_str(),
+                        )
+                    });
+                    let lit = hover(ui, &response);
+                    let color = if selected {
+                        Color32::WHITE
+                    } else {
+                        icons::lerp_color(palette.muted, palette.text, lit)
+                    };
+                    let icon_rect = Rect::from_center_size(
+                        pos2(rect.left() + pad + ICON * 0.5, rect.center().y),
+                        Vec2::splat(ICON),
+                    );
+                    icons::paint(ui.painter(), icon, icon_rect, color, 1.5);
+                    ui.painter().text(
+                        pos2(icon_rect.right() + GAP, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        font.clone(),
+                        color,
+                    );
+                    if response.clicked() && !selected {
+                        change = Some(rect.center());
+                    }
+                }
+                change
+            })
+            .inner
+    })
     .inner
 }
 

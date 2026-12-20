@@ -1,0 +1,389 @@
+//! The storage clean-up sheet: what the thumbnail cache and the clips on
+//! disk weigh, ticked row by row, with the freed total updating live and
+//! the actual removal running on a worker.
+
+use std::path::PathBuf;
+
+use super::general::size_label;
+use super::*;
+use crate::app::ToastKind;
+use eframe::egui::Color32;
+
+/// One row of the sheet: a file, or the whole cache folder, the sweep can
+/// remove.
+#[derive(Clone)]
+pub(super) struct CleanupEntry {
+    path: PathBuf,
+    label: String,
+    detail: String,
+    size: u64,
+    checked: bool,
+    /// Clip rows must disappear from the gallery once they are gone.
+    clip: bool,
+}
+
+/// State of the clean-up sheet between frames.
+#[derive(Default)]
+pub(crate) struct CleanupSheet {
+    open: bool,
+    entries: Vec<CleanupEntry>,
+    /// A sweep running on a worker: bytes freed, clips removed, failures.
+    worker: Option<std::sync::mpsc::Receiver<(u64, Vec<PathBuf>, usize)>>,
+}
+
+impl CleanupSheet {
+    /// Collects what the sheet offers: the thumbnail cache as one row, then
+    /// the oldest and the heaviest clips, each listed once.
+    /// Whether the sheet is on screen, so Escape can close it before the
+    /// settings window under it.
+    pub(super) fn is_open(&self) -> bool {
+        self.open
+    }
+
+    fn collect(&mut self, gallery: &crate::gallery::Gallery, lang: Lang) {
+        self.entries.clear();
+        // Everything the gallery writes under the temp dir can be rebuilt,
+        // so the whole folder is one row.
+        let cache = media::get_temp_dir().join("gallery_cache");
+        let mut files = 0;
+        let mut size = 0;
+        for entry in std::fs::read_dir(&cache).into_iter().flatten().flatten() {
+            if let Ok(meta) = entry.metadata() {
+                if meta.is_file() {
+                    files += 1;
+                    size += meta.len();
+                }
+            }
+        }
+        if size > 0 {
+            self.entries.push(CleanupEntry {
+                path: cache,
+                label: t(lang, "cleanup_cache").to_owned(),
+                detail: files_label(files, lang),
+                size,
+                checked: true,
+                clip: false,
+            });
+        }
+        // The oldest clips and the heaviest ones are the two honest reasons
+        // to let a clip go, so both get a place.
+        let mut clips: Vec<(media::Clip, String)> = gallery.clips_for_cleanup(lang);
+        clips.sort_by_key(|(clip, _)| clip.mtime);
+        let mut picked: Vec<(media::Clip, String)> = clips.iter().take(6).cloned().collect();
+        clips.sort_by_key(|(clip, _)| std::cmp::Reverse(clip.size));
+        for item in clips {
+            if picked.len() >= 12 {
+                break;
+            }
+            if !picked.iter().any(|(other, _)| other.path == item.0.path) {
+                picked.push(item);
+            }
+        }
+        for (clip, group) in picked {
+            let date = chrono::DateTime::from_timestamp(clip.mtime as i64, 0)
+                .map(|date| date.format("%Y-%m-%d").to_string())
+                .unwrap_or_default();
+            self.entries.push(CleanupEntry {
+                path: clip.path.clone(),
+                label: clip.name(),
+                detail: if date.is_empty() {
+                    group
+                } else {
+                    format!("{date} · {group}")
+                },
+                size: clip.size,
+                // Clips are the user's work: nothing is ticked for them.
+                checked: false,
+                clip: true,
+            });
+        }
+    }
+
+    /// Removes every ticked row on a worker: clips go to the Recycle Bin,
+    /// cache files are deleted outright.
+    fn run(&mut self) {
+        let chosen: Vec<CleanupEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.checked)
+            .cloned()
+            .collect();
+        if chosen.is_empty() || self.worker.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut freed = 0;
+            let mut removed = Vec::new();
+            let mut failed = 0;
+            for entry in chosen {
+                if entry.clip {
+                    if ffmpeg::recycle_path(&entry.path.to_string_lossy()) {
+                        freed += entry.size;
+                        removed.push(entry.path);
+                    } else {
+                        failed += 1;
+                    }
+                } else {
+                    for file in std::fs::read_dir(&entry.path)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                    {
+                        let path = file.path();
+                        let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+                        if path.is_file() && std::fs::remove_file(&path).is_ok() {
+                            freed += size;
+                        } else {
+                            failed += 1;
+                        }
+                    }
+                }
+            }
+            let _ = tx.send((freed, removed, failed));
+        });
+        self.worker = Some(rx);
+    }
+}
+
+impl CutGutApp {
+    /// Opens the clean-up sheet from the storage card.
+    pub(crate) fn open_cleanup(&mut self, lang: Lang) {
+        self.cleanup_sheet.collect(&self.gallery, lang);
+        self.cleanup_sheet.open = true;
+    }
+
+    /// Shows the sheet, if open, and finishes a sweep that ran between frames.
+    pub(crate) fn cleanup_sheet(&mut self, ctx: &egui::Context, lang: Lang) {
+        if let Some(worker) = self.cleanup_sheet.worker.take() {
+            match worker.try_recv() {
+                Ok((freed, removed, failed)) => {
+                    if !removed.is_empty() {
+                        self.gallery.clips_removed(&removed, lang);
+                    }
+                    let text = format!("{} {}", t(lang, "cleanup_freed"), size_label(freed));
+                    if failed > 0 {
+                        self.show_toast_kind(
+                            ToastKind::Error,
+                            format!("{} · {text}", t(lang, "cleanup_failed")),
+                        );
+                    } else {
+                        self.show_toast_kind(ToastKind::Success, text);
+                    }
+                    self.cleanup_sheet.open = false;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.cleanup_sheet.worker = Some(worker);
+                    ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        if !self.cleanup_sheet.open {
+            return;
+        }
+        let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
+        let busy = self.cleanup_sheet.worker.is_some();
+        let selected: u64 = self
+            .cleanup_sheet
+            .entries
+            .iter()
+            .filter(|entry| entry.checked)
+            .map(|entry| entry.size)
+            .sum();
+        let mut run = false;
+        let mut close = false;
+        let modal = widgets::modal("cleanup_sheet", palette).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            widgets::modal_header(ui, Icon::Trash, t(lang, "cleanup_title"), None);
+            widgets::modal_body(ui, |ui| {
+                ui.label(
+                    RichText::new(t(lang, "cleanup_hint"))
+                        .size(12.0)
+                        .color(palette.muted),
+                );
+                ui.add_space(9.0);
+                egui::Frame::new()
+                    .fill(theme::modal::field(palette))
+                    .corner_radius(egui::CornerRadius::same(theme::modal::RADIUS))
+                    .inner_margin(egui::Margin::symmetric(8, 7))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        // The sheet can list a dozen clips; on a short window
+                        // it scrolls instead of pushing the buttons off screen.
+                        let rows = (ctx.content_rect().height() - 310.0).max(120.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(rows)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                if self.cleanup_sheet.entries.is_empty() {
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        RichText::new(t(lang, "cleanup_empty"))
+                                            .size(12.0)
+                                            .color(palette.muted),
+                                    );
+                                    ui.add_space(4.0);
+                                }
+                                for entry in &mut self.cleanup_sheet.entries {
+                                    cleanup_row(ui, palette, entry, !busy);
+                                }
+                            });
+                    });
+                ui.add_space(9.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {}",
+                            t(lang, "cleanup_frees"),
+                            size_label(selected)
+                        ))
+                        .size(12.0)
+                        .color(palette.text),
+                    );
+                    if busy {
+                        ui.add(egui::Spinner::new().size(12.0));
+                    }
+                });
+            });
+            let clicked = widgets::modal_actions(
+                ui,
+                &[
+                    widgets::ModalAction::new(
+                        Icon::Trash,
+                        t(lang, "cleanup_move"),
+                        BtnKind::DangerSolid,
+                    )
+                    .enabled(!busy && selected > 0),
+                    widgets::ModalAction::new(Icon::Close, t(lang, "cancel"), BtnKind::Secondary),
+                ],
+            );
+            run = clicked == Some(0);
+            close = clicked == Some(1);
+        });
+        if run {
+            self.cleanup_sheet.run();
+        }
+        if close || modal.should_close() {
+            self.cleanup_sheet.open = false;
+        }
+    }
+}
+
+/// One tickable row: a box, the name over its details, and the weight on the
+/// right. The whole row toggles, so the box is a state, not a target.
+fn cleanup_row(ui: &mut egui::Ui, palette: Palette, entry: &mut CleanupEntry, enabled: bool) {
+    let height = 36.0;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+    if enabled && response.clicked() {
+        entry.checked = !entry.checked;
+    }
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id, response.hovered() && enabled);
+    if hover > 0.0 {
+        let wash = if palette.dark {
+            Color32::from_white_alpha((10.0 * hover) as u8)
+        } else {
+            Color32::from_black_alpha((8.0 * hover) as u8)
+        };
+        ui.painter().rect_filled(rect, 5.0, wash);
+    }
+    let painter = ui.painter();
+    let check = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 15.0, rect.center().y),
+        Vec2::splat(13.0),
+    );
+    if entry.checked {
+        painter.rect_filled(check, 3.5, palette.accent);
+        icons::paint(painter, Icon::Check, check.shrink(1.5), Color32::WHITE, 1.8);
+    } else {
+        painter.rect_stroke(
+            check,
+            3.5,
+            Stroke::new(1.0_f32, palette.muted),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let size_galley = painter.layout_no_wrap(
+        size_label(entry.size),
+        FontId::proportional(11.0),
+        palette.muted,
+    );
+    let size_left = rect.right() - 8.0 - size_galley.size().x;
+    painter.galley(
+        egui::pos2(size_left, rect.center().y - size_galley.size().y / 2.0),
+        size_galley,
+        palette.muted,
+    );
+    let label_left = check.right() + 9.0;
+    let max = (size_left - label_left - 10.0).max(24.0);
+    let label = elided(
+        painter,
+        &entry.label,
+        FontId::proportional(12.5),
+        if enabled { palette.text } else { palette.muted },
+        max,
+    );
+    painter.galley(
+        egui::pos2(label_left, rect.center().y - 6.5 - label.size().y / 2.0),
+        label,
+        palette.text,
+    );
+    let detail = elided(
+        painter,
+        &entry.detail,
+        FontId::proportional(10.5),
+        palette.muted,
+        max,
+    );
+    painter.galley(
+        egui::pos2(label_left, rect.center().y + 6.5 - detail.size().y / 2.0),
+        detail,
+        palette.muted,
+    );
+}
+
+/// A single line of text cut with an ellipsis instead of wrapping.
+fn elided(
+    painter: &egui::Painter,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: max,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    painter.layout_job(job)
+}
+
+/// File count for the cache row, with the Polish plural forms.
+fn files_label(count: usize, lang: Lang) -> String {
+    let word = match (lang, count) {
+        (Lang::Pl, 1) => "plik",
+        (Lang::Pl, n) if n % 10 >= 2 && n % 10 <= 4 && !(11..=14).contains(&(n % 100)) => "pliki",
+        (Lang::Pl, _) => "plików",
+        (Lang::En, 1) => "file",
+        (Lang::En, _) => "files",
+    };
+    format!("{count} {word}")
+}

@@ -2003,6 +2003,62 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Clean up"
             }
         }
+        "cleanup_title" => {
+            if pl {
+                "Czyszczenie"
+            } else {
+                "Clean up"
+            }
+        }
+        "cleanup_hint" => {
+            if pl {
+                "Zaznaczone klipy trafią do kosza, pamięć podręczna zostanie usunięta."
+            } else {
+                "Ticked clips go to the Recycle Bin; the cache is deleted."
+            }
+        }
+        "cleanup_cache" => {
+            if pl {
+                "Pamięć miniatur"
+            } else {
+                "Thumbnail cache"
+            }
+        }
+        "cleanup_move" => {
+            if pl {
+                "Przenieś do kosza"
+            } else {
+                "Move to Recycle Bin"
+            }
+        }
+        "cleanup_frees" => {
+            if pl {
+                "Zwolni:"
+            } else {
+                "Frees"
+            }
+        }
+        "cleanup_freed" => {
+            if pl {
+                "Zwolniono"
+            } else {
+                "Freed"
+            }
+        }
+        "cleanup_failed" => {
+            if pl {
+                "Nie udało się usunąć części plików"
+            } else {
+                "Some files could not be removed"
+            }
+        }
+        "cleanup_empty" => {
+            if pl {
+                "Nic do wyczyszczenia"
+            } else {
+                "Nothing to clean up"
+            }
+        }
         "storage_folder" => {
             if pl {
                 "Zarządzaj folderem nagrań"

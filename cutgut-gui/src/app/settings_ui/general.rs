@@ -40,7 +40,7 @@ impl CutGutApp {
         ui.add_space(CARD_GAP);
         let limit_gb = self.settings.recorder.clip_storage_limit_gb;
         let folder = self.settings.recorder.clips_dir.clone();
-        let open_folder = glass_card_key(ui, card, "storage", flash, |ui| {
+        let actions = glass_card_key(ui, card, "storage", flash, |ui| {
             storage_usage_ui(
                 ui,
                 &self.gallery,
@@ -57,7 +57,10 @@ impl CutGutApp {
                 },
             )
         });
-        if open_folder {
+        if actions.clean_up {
+            self.open_cleanup(lang);
+        }
+        if actions.open_folder {
             if let Some(message) = open_settings_folder(&folder, lang) {
                 self.show_toast_kind(ToastKind::Error, message);
             }
@@ -96,8 +99,6 @@ impl CutGutApp {
             accent_picker(ui, lang, &mut self.settings.accent)
         });
         changed |= self.background_settings(ui, ctx, lang);
-        // The two look sliders are the design's, not the app's yet: the values
-        // are drawn but there is nothing behind them to drag.
         ui.add_space(1.0);
         ui.horizontal(|ui| {
             // Own spacing: the row must add up to exactly the width it is
@@ -106,9 +107,23 @@ impl CutGutApp {
             ui.spacing_mut().item_spacing.x = 0.0;
             let gap = 16.0;
             let width = ((ui.available_width() - gap) / 2.0).max(60.0);
-            look_slider(ui, width, t(lang, "background_opacity"), "40%", 0.4);
+            changed |= look_slider(
+                ui,
+                width,
+                t(lang, "background_opacity"),
+                &mut self.settings.background_opacity,
+                100,
+                "%",
+            );
             ui.add_space(gap);
-            look_slider(ui, width, t(lang, "background_blur"), "16px", 0.32);
+            changed |= look_slider(
+                ui,
+                width,
+                t(lang, "background_blur"),
+                &mut self.settings.background_blur,
+                32,
+                "px",
+            );
         });
         changed
     }
@@ -130,90 +145,88 @@ impl CutGutApp {
                 "Could not change the background file",
             )
         };
-        let (custom_preset, picked) = ui
-            .horizontal(|ui| {
-                ui.label(label);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let is_default = self.settings.background_theme.is_empty();
-                    let selected = theme::background_preset(&self.settings.background_theme)
-                        .map_or(default, |preset| preset.label(lang));
-                    let combo_width = ui.available_width().min(BACKGROUND_CONTROL_WIDTH);
-                    widgets::settings_combo(ui, "background_theme", selected, combo_width, |ui| {
-                        ui.set_max_width(316.0);
-                        if widgets::theme_row(ui, None, default, is_default).clicked()
-                            && !is_default
+        let mut custom_preset = None;
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let is_default = self.settings.background_theme.is_empty();
+                let selected = theme::background_preset(&self.settings.background_theme)
+                    .map_or(default, |preset| preset.label(lang));
+                let combo_width = ui.available_width().min(BACKGROUND_CONTROL_WIDTH);
+                widgets::settings_combo(ui, "background_theme", selected, combo_width, |ui| {
+                    ui.set_max_width(316.0);
+                    if widgets::theme_row(ui, None, default, is_default).clicked() && !is_default {
+                        self.settings.background_theme.clear();
+                        changed = true;
+                    }
+                    for preset in theme::BACKGROUND_PRESETS {
+                        let thumb = if preset.id == "custom-media" {
+                            self.background
+                                .recent_previews(preset, ctx)
+                                .ok()
+                                .and_then(|previews| previews.first())
+                                .map(|preview| preview.texture.clone())
+                        } else {
+                            preset_thumb(ctx, &mut self.theme_thumbs, preset)
+                        };
+                        let selected = self.settings.background_theme == preset.id;
+                        if widgets::theme_row(ui, thumb.as_ref(), preset.label(lang), selected)
+                            .clicked()
+                            && !selected
                         {
-                            self.settings.background_theme.clear();
+                            self.settings.background_theme = preset.id.to_owned();
                             changed = true;
                         }
-                        for preset in theme::BACKGROUND_PRESETS {
-                            let thumb = if preset.id == "custom-media" {
-                                self.background
-                                    .recent_previews(preset, ctx)
-                                    .ok()
-                                    .and_then(|previews| previews.first())
-                                    .map(|preview| preview.texture.clone())
-                            } else {
-                                preset_thumb(ctx, &mut self.theme_thumbs, preset)
-                            };
-                            let selected = self.settings.background_theme == preset.id;
-                            if widgets::theme_row(ui, thumb.as_ref(), preset.label(lang), selected)
-                                .clicked()
-                                && !selected
-                            {
-                                self.settings.background_theme = preset.id.to_owned();
-                                changed = true;
-                            }
-                        }
-                    });
-                    let preset = theme::background_preset(&self.settings.background_theme)
-                        .filter(|preset| preset.id == "custom-media");
-                    let picked = preset.and_then(|preset| {
-                        let mut picked = None;
-                        match self.background.recent_previews(preset, ctx) {
-                            Ok(previews) => {
-                                let size = Vec2::new(48.0, 27.0);
-                                for preview in previews {
-                                    let response = ui
-                                        .add(
-                                            egui::Image::new((preview.texture.id(), size))
-                                                .uv(theme::cover_uv(
-                                                    preview.texture.size_vec2(),
-                                                    size,
-                                                ))
-                                                .corner_radius(
-                                                    ui.visuals().widgets.inactive.corner_radius,
-                                                )
-                                                .sense(Sense::click()),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(&preview.name);
-                                    response.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::WidgetType::Button,
-                                            true,
-                                            &preview.name,
-                                        )
-                                    });
-                                    if response.clicked() {
-                                        picked = Some(preview.path.clone());
-                                    }
+                    }
+                });
+                custom_preset = theme::background_preset(&self.settings.background_theme)
+                    .filter(|preset| preset.id == "custom-media");
+            });
+        });
+
+        let mut picked = None;
+        if let Some(preset) = custom_preset {
+            // The recent-image strip gets a row of its own under the
+            // dropdown: sharing the row with the label is what used to clip
+            // `Background` to `Backg…`.
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    match self.background.recent_previews(preset, ctx) {
+                        Ok(previews) => {
+                            let size = Vec2::new(48.0, 27.0);
+                            for preview in previews {
+                                let response = ui
+                                    .add(
+                                        egui::Image::new((preview.texture.id(), size))
+                                            .uv(theme::cover_uv(preview.texture.size_vec2(), size))
+                                            .corner_radius(
+                                                ui.visuals().widgets.inactive.corner_radius,
+                                            )
+                                            .sense(Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(&preview.name);
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        &preview.name,
+                                    )
+                                });
+                                if response.clicked() {
+                                    picked = Some(preview.path.clone());
                                 }
                             }
-                            Err(error) => {
-                                let message = format!("{failure} · {error}");
-                                ui.add(egui::Label::new(&message).truncate())
-                                    .on_hover_text(message);
-                            }
                         }
-                        picked
-                    });
-                    (preset, picked)
-                })
-                .inner
-            })
-            .inner;
-
+                        Err(error) => {
+                            let message = format!("{failure} · {error}");
+                            ui.add(egui::Label::new(&message).truncate())
+                                .on_hover_text(message);
+                        }
+                    }
+                });
+            });
+        }
         if let Some(preset) = custom_preset {
             if let Some(path) = picked {
                 if let Err(error) = self.background.use_recent_image(preset, &path) {
@@ -223,7 +236,23 @@ impl CutGutApp {
             let (choose, reset_clicked) = ui
                 .horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let width = (BACKGROUND_CONTROL_WIDTH - ui.spacing().item_spacing.x) / 2.0;
+                        // Both buttons take the wider label so the pair stays
+                        // even, but never so wide that they overflow the row.
+                        let measure = |text: &str| {
+                            ui.painter()
+                                .layout_no_wrap(
+                                    text.to_owned(),
+                                    FontId::proportional(13.0),
+                                    egui::Color32::WHITE,
+                                )
+                                .size()
+                                .x
+                                + 48.0
+                        };
+                        let gap = ui.spacing().item_spacing.x;
+                        let width = measure(t(lang, "choose"))
+                            .max(measure(reset))
+                            .min((ui.available_width() - gap) / 2.0);
                         let choose = widgets::icon_button(
                             ui,
                             Icon::Image,
@@ -2128,36 +2157,49 @@ fn row_separator(ui: &mut egui::Ui, palette: Palette) {
 
 /// A slider that only shows a value: the design's opacity and blur rows, drawn
 /// until there is a setting behind them to drag.
-fn look_slider(ui: &mut egui::Ui, width: f32, label: &str, value: &str, fraction: f32) {
+/// A labelled slider with its value on the label line: the caption stays put
+/// while the number follows the drag.
+fn look_slider(
+    ui: &mut egui::Ui,
+    width: f32,
+    label: &str,
+    value: &mut u8,
+    max: u8,
+    unit: &str,
+) -> bool {
     let palette = Palette::get(ui);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 36.0), Sense::hover());
-    let font = FontId::proportional(11.5);
-    let label_galley =
-        ui.painter()
-            .layout_no_wrap(format!("{label}: "), font.clone(), palette.muted);
-    let value_galley = ui
-        .painter()
-        .layout_no_wrap(value.to_owned(), font, palette.text);
-    let origin = egui::pos2(rect.left(), rect.top() + 6.0);
-    let label_width = label_galley.size().x;
-    ui.painter().galley(origin, label_galley, palette.muted);
-    ui.painter().galley(
-        origin + Vec2::new(label_width, 0.0),
-        value_galley,
-        palette.text,
-    );
-    let track = egui::Rect::from_center_size(
-        egui::pos2(rect.center().x, rect.bottom() - 9.0),
-        Vec2::new(width, 4.0),
-    );
-    widgets::thin_track(
-        ui.painter(),
-        track,
-        fraction,
-        palette.accent,
-        palette.raised,
-        0.0,
-    );
+    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(
+                RichText::new(format!("{label}: "))
+                    .size(11.5)
+                    .color(palette.muted),
+            );
+            ui.label(
+                RichText::new(format!("{value}{unit}"))
+                    .size(11.5)
+                    .color(palette.text),
+            );
+        });
+        let mut fraction = f32::from(*value);
+        let response = widgets::thin_slider(
+            ui,
+            &mut fraction,
+            0.0,
+            f32::from(max),
+            width,
+            palette.accent,
+        );
+        if response.changed() {
+            *value = fraction.round().clamp(0.0, f32::from(max)) as u8;
+            true
+        } else {
+            false
+        }
+    })
+    .inner
 }
 
 fn accent_picker(ui: &mut egui::Ui, lang: Lang, current: &mut theme::Accent) -> bool {
@@ -2420,7 +2462,7 @@ fn clips_label(lang: Lang, count: usize) -> String {
     format!("{count} {word}")
 }
 
-fn size_label(bytes: u64) -> String {
+pub(super) fn size_label(bytes: u64) -> String {
     let gb = bytes as f64 / 1_000_000_000.0;
     if gb >= 1.0 {
         format!("{gb:.1} GB")

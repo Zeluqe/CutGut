@@ -223,6 +223,10 @@ pub struct CutGutApp {
     github_mark: Option<TextureHandle>,
     /// Storage section shows a pie chart instead of the bar.
     storage_pie: bool,
+    /// The clean-up sheet opened from the storage card.
+    cleanup_sheet: settings_ui::CleanupSheet,
+    /// Screenshot hook: opens the sheet once the gallery scan is in.
+    qa_cleanup: bool,
     /// Small textures of the background themes, decoded the first time the picker
     /// is opened and reused afterwards.
     theme_thumbs: std::collections::HashMap<&'static str, egui::TextureHandle>,
@@ -428,6 +432,8 @@ impl CutGutApp {
             ribbon_paper: None,
             github_mark: None,
             storage_pie: false,
+            cleanup_sheet: settings_ui::CleanupSheet::default(),
+            qa_cleanup: false,
             theme_thumbs: std::collections::HashMap::new(),
             gallery,
             recorder: RecorderService::new(),
@@ -508,6 +514,9 @@ impl CutGutApp {
             if let Some(query) = qa_env("CUTGUT_SETTINGS_QUERY") {
                 app.settings_search = query;
             }
+            // Screenshot hook: opens the storage clean-up sheet, once the
+            // gallery scan has clips to list.
+            app.qa_cleanup = qa_env("CUTGUT_QA_CLEANUP").is_some();
             app.show_settings = args.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
@@ -971,11 +980,17 @@ impl eframe::App for CutGutApp {
         self.handle_dropped_files(ctx);
         self.gallery.sync_window(ctx);
 
+        if self.qa_cleanup && self.gallery.scan_done() {
+            self.qa_cleanup = false;
+            self.open_cleanup(self.lang);
+        }
         let glass = !self.settings.background_theme.is_empty();
         self.background.paint(
             ctx,
             &self.settings.background_theme,
             self.settings.dark_theme,
+            self.settings.background_opacity,
+            self.settings.background_blur,
         );
         // A fullscreen preview owns the whole window; the top bar would only
         // peek through at the edges.
@@ -1059,6 +1074,7 @@ impl eframe::App for CutGutApp {
         self.poll_update();
         self.poll_history();
         self.settings_window(ctx);
+        self.cleanup_sheet(ctx, self.lang);
         // Above the settings sheet, so the keyboard gets every click.
         let clips_before = (
             self.settings.recorder.enabled,
