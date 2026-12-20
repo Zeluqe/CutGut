@@ -675,6 +675,24 @@ fn rounded_vertical_gradient(
     egui::Shape::mesh(mesh)
 }
 
+/// The same vertical wash the menus use, exposed for the glass action
+/// buttons: a button and a popup should fade at the same rate.
+pub(crate) fn vertical_wash(
+    rect: Rect,
+    radius: CornerRadius,
+    top: Color32,
+    bottom: Color32,
+) -> egui::Shape {
+    rounded_vertical_gradient(
+        rect,
+        radius,
+        top,
+        bottom,
+        radius.nw > 0 || radius.ne > 0,
+        radius.sw > 0 || radius.se > 0,
+    )
+}
+
 /// A one-pixel highlight along the top edge and the upper half of both corners.
 fn glass_top_rim(rect: Rect, radius: f32, palette: Palette) -> egui::Shape {
     let rect = rect.shrink(0.5);

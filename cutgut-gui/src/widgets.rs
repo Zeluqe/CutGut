@@ -36,6 +36,13 @@ pub enum BtnKind {
     /// Borderless glass button: a faint white wash that brightens on
     /// hover (used by the audio popover header).
     Glass,
+    /// Elegant glass action button: subtle vertical gradient, 1px top highlight,
+    /// stronger hover contrast, subtle active depression. Used for primary
+    /// export actions.
+    GlassActionPrimary,
+    /// Semi-transparent dark glass action button: same top highlight, clear
+    /// hover in accent color. Used for secondary actions (Export & copy, folder).
+    GlassActionSecondary,
 }
 
 /// One button in a modal's edge-to-edge action bar.
@@ -1120,6 +1127,20 @@ pub fn icon_button_sized(
             palette.text,
             Color32::from_white_alpha(30),
         ),
+        // The two glass actions are painted by `glass_action` below, which
+        // owns the wash, the top rim and the pressed inset. Here we only name
+        // the label colour: white on the accent wash, soft light on the dark
+        // glass.
+        BtnKind::GlassActionPrimary => (Color32::TRANSPARENT, Color32::WHITE, Color32::TRANSPARENT),
+        BtnKind::GlassActionSecondary => (
+            Color32::TRANSPARENT,
+            if palette.dark {
+                Color32::from_white_alpha(208)
+            } else {
+                palette.text
+            },
+            Color32::TRANSPARENT,
+        ),
         _ => (
             theme::modal::control(palette),
             palette.text,
@@ -1144,12 +1165,27 @@ pub fn icon_button_sized(
         } else {
             settings_glass(palette, lit)
         }
+    } else if glass_action(kind) {
+        // Handled by `glass_action` below, which needs the pressed state
+        // before it can pick the rect it paints into.
+        fill
     } else {
         icons::lerp_color(fill, hover_fill, hover_strength * 0.85)
     };
     let painter = ui.painter();
     let radius = ui.visuals().widgets.inactive.corner_radius;
-    painter.rect_filled(rect, radius, fill);
+    // A pressed action sinks by one pixel: the inset shows the surface under
+    // it on the top edge, which is the cheapest honest "pushed" cue.
+    let rect = if glass_action(kind) && response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
+    } else {
+        rect
+    };
+    if glass_action(kind) {
+        glass_action_paint(ui, rect, kind, palette, t, response.enabled());
+    } else {
+        painter.rect_filled(rect, radius, fill);
+    }
     let (icon_rect, text_x) = if roomy {
         (
             Rect::from_center_size(pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(16.0)),
@@ -1196,6 +1232,117 @@ pub fn icon_button_sized(
         }
     };
     finish_shaped(ui, response, rect, radius)
+}
+
+fn glass_action(kind: BtnKind) -> bool {
+    matches!(
+        kind,
+        BtnKind::GlassActionPrimary | BtnKind::GlassActionSecondary
+    )
+}
+
+/// The shared glass action paint: a vertical wash, one hairline rim along the
+/// top edge only, and an accent veil on hover. No outline anywhere, so the
+/// button reads as a pane of coloured glass instead of a framed control.
+fn glass_action_paint(
+    ui: &Ui,
+    rect: Rect,
+    kind: BtnKind,
+    palette: Palette,
+    lit: f32,
+    enabled: bool,
+) {
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let painter = ui.painter();
+    let lit = if enabled { lit } else { 0.0 };
+    let (top, bottom) = glass_action_wash(kind, palette, lit);
+    painter.add(theme::vertical_wash(rect, radius, top, bottom));
+    painter.add(top_rim(
+        rect,
+        radius.nw as f32,
+        glass_action_rim(palette, lit),
+    ));
+}
+
+/// The two ends of the glass wash, split out from the painting so the
+/// direction of the light and the hover response can be asserted in a test.
+fn glass_action_wash(kind: BtnKind, palette: Palette, lit: f32) -> (Color32, Color32) {
+    match kind {
+        // Accent glass: the top is the accent lifted toward white, the bottom
+        // is the accent pushed down, so the face reads lit from above.
+        BtnKind::GlassActionPrimary => {
+            let base = if palette.dark {
+                palette.control_accent
+            } else {
+                icons::lerp_color(palette.control_accent, palette.text, 0.12)
+            };
+            (
+                icons::lerp_color(base, Color32::WHITE, 0.13 + 0.07 * lit),
+                icons::lerp_color(base, Color32::BLACK, 0.18 - 0.07 * lit),
+            )
+        }
+        // Dark glass: a translucent ink wash that keeps whatever the sheet
+        // paints underneath visible, lifting under the pointer. The hover is
+        // a cooler tint of the same glass, never the raw accent, so the
+        // button cannot read as a flat, framed control.
+        _ => {
+            let (base, hover) = if palette.dark {
+                (
+                    Color32::from_rgba_unmultiplied(38, 41, 48, 214),
+                    Color32::from_rgba_unmultiplied(56, 64, 82, 224),
+                )
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(247, 248, 251, 236),
+                    Color32::from_rgba_unmultiplied(228, 236, 252, 242),
+                )
+            };
+            let face = icons::lerp_color(base, hover, lit);
+            let lift = if palette.dark {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
+            (
+                icons::lerp_color(face, lift, 0.15 - 0.03 * lit),
+                icons::lerp_color(face, lift, 0.0),
+            )
+        }
+    }
+}
+
+/// The one-pixel light line that sits on the top edge only: the glass has no
+/// other edge, which is what keeps the buttons free of a full outline.
+fn glass_action_rim(palette: Palette, lit: f32) -> Color32 {
+    if palette.dark {
+        Color32::from_white_alpha(45 + (15.0 * lit) as u8)
+    } else {
+        Color32::from_white_alpha(150)
+    }
+}
+
+/// A one-pixel light line hugging the top edge and the upper half of both
+/// corners of `rect`.
+fn top_rim(rect: Rect, radius: f32, color: Color32) -> Shape {
+    let rect = rect.shrink(0.5);
+    let radius = radius
+        .max(0.0)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    let steps = 6;
+    let left = pos2(rect.left() + radius, rect.top() + radius);
+    let right = pos2(rect.right() - radius, rect.top() + radius);
+    let mut points = Vec::with_capacity(steps * 2 + 2);
+    for step in 0..=steps {
+        let angle = std::f32::consts::PI + std::f32::consts::FRAC_PI_2 * step as f32 / steps as f32;
+        points.push(left + vec2(angle.cos(), angle.sin()) * radius);
+    }
+    for step in 0..=steps {
+        let angle =
+            std::f32::consts::PI * 1.5 + std::f32::consts::FRAC_PI_2 * step as f32 / steps as f32;
+        points.push(right + vec2(angle.cos(), angle.sin()) * radius);
+    }
+    Shape::line(points, Stroke::new(1.0_f32, color))
 }
 
 /// Paints text with a vertical gradient, a hair of faux bold and extra
@@ -2099,6 +2246,40 @@ pub fn icon_square(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response 
 pub fn icon_tile(ui: &mut Ui, icon: Icon, label: &str, width: f32, height: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     square_at(ui, rect, response, icon, label)
+}
+
+/// The same tile wearing the dark glass of a secondary action, so an icon-only
+/// button can sit in a row of labelled ones without breaking the set.
+pub fn glass_icon_tile(ui: &mut Ui, icon: Icon, label: &str, width: f32, height: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let palette = Palette::get(ui);
+    let t = hover(ui, &response);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let rect = if response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
+    } else {
+        rect
+    };
+    glass_action_paint(
+        ui,
+        rect,
+        BtnKind::GlassActionSecondary,
+        palette,
+        t,
+        response.enabled(),
+    );
+    let color = icons::lerp_color(action_color(icon, palette), palette.text, t * 0.2);
+    // The glass tiles carry a 3 px left inset so their glyphs sit on the same
+    // line as the icons of the two labelled buttons next to them.
+    let icon_rect = Rect::from_center_size(rect.center() - vec2(1.5, 0.0), Vec2::splat(18.0));
+    icons::paint_animated(ui.painter(), icon, icon_rect, color, 1.6, t);
+    let response = finish_shaped(ui, response, rect, radius);
+    if label.is_empty() {
+        response
+    } else {
+        response.on_hover_text(label)
+    }
 }
 
 fn toolbar_surface(palette: Palette, accent: Color32, tint: f32, hover: f32) -> (Color32, Color32) {
@@ -3922,5 +4103,39 @@ mod tests {
             });
         }
         assert!(positions.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
+    fn glass_actions_are_lit_from_the_top_and_carry_no_full_border() {
+        let palette = Palette::for_context(&egui::Context::default(), true);
+        // Primary: the accent is lighter at the top than at the bottom, and
+        // hovering only lifts the face further.
+        let (top, bottom) = glass_action_wash(BtnKind::GlassActionPrimary, palette, 0.0);
+        assert!(top.r() > bottom.r(), "{top:?} vs {bottom:?}");
+        assert!(top.g() > bottom.g(), "{top:?} vs {bottom:?}");
+        assert!(top.b() > bottom.b(), "{top:?} vs {bottom:?}");
+        let (lit_top, _) = glass_action_wash(BtnKind::GlassActionPrimary, palette, 1.0);
+        assert!(lit_top.b() > top.b(), "hover should lift the accent");
+        // Secondary: dark glass, lighter on top, and translucent so the sheet
+        // underneath still shows through.
+        let (top, bottom) = glass_action_wash(BtnKind::GlassActionSecondary, palette, 0.0);
+        assert!(top.r() > bottom.r(), "{top:?} vs {bottom:?}");
+        assert!(top.b() > bottom.b(), "{top:?} vs {bottom:?}");
+        assert!(bottom.a() < 255);
+        let (lit_top, _) = glass_action_wash(BtnKind::GlassActionSecondary, palette, 1.0);
+        assert!(lit_top.b() > top.b(), "hover should lift the glass");
+        // The rim is a top-edge light only: every point of it sits on the top
+        // half of the button, so nothing traces the sides or the bottom.
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(160.0, 34.0));
+        let rim = top_rim(rect, 0.0, glass_action_rim(palette, 0.0));
+        let points = match rim {
+            Shape::Path(path) => path.points,
+            other => panic!("rim should be a path, got {other:?}"),
+        };
+        assert!(points.len() > 2);
+        assert!(points.iter().all(|point| point.y <= rect.center().y));
+        assert!(points
+            .iter()
+            .any(|point| (point.y - rect.top()).abs() <= 1.0));
     }
 }

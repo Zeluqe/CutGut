@@ -1453,7 +1453,7 @@ impl CutGutApp {
                     ui,
                     Icon::Scissors,
                     t(self.lang, "export_btn"),
-                    BtnKind::Primary,
+                    BtnKind::GlassActionPrimary,
                     button_width,
                 )
                 .clicked()
@@ -1461,7 +1461,7 @@ impl CutGutApp {
                     export_clicked = true;
                 }
             });
-            if widgets::icon_tile(
+            if widgets::glass_icon_tile(
                 ui,
                 Icon::Folder,
                 &export_dir,
@@ -1481,7 +1481,7 @@ impl CutGutApp {
                     ui,
                     Icon::Copy,
                     t(self.lang, "export_copy"),
-                    BtnKind::Secondary,
+                    BtnKind::GlassActionSecondary,
                     button_width,
                 )
                 .clicked()
@@ -2392,22 +2392,26 @@ impl CutGutApp {
             } else {
                 None
             };
-        // Summary, verdict and hint share one bar tinted with the verdict
-        // colour, so the state reads at a glance without a heading.
-        let tone = Color32::from_rgba_unmultiplied(
-            verdict_color.r(),
-            verdict_color.g(),
-            verdict_color.b(),
-            if palette.dark { 26 } else { 20 },
-        );
+        // The bar itself is neutral glass: the verdict colour is carried by a
+        // 3 px band on its outer left edge only, so the specs line stays
+        // readable while the state still reads at a glance.
+        let glass_tint = if palette.dark {
+            Color32::from_rgba_unmultiplied(24, 26, 33, 208)
+        } else {
+            Color32::from_rgba_unmultiplied(244, 245, 249, 210)
+        };
+        // The band follows the plan's own rating colour, never the localised
+        // label: the text says "OK do wysłania" in Polish and still gets the
+        // yellow of `ok`.
+        let band_color = if palette.dark { verdict_color } else { raw };
         ui.add_space(4.0);
         // The bar keeps no margin under it: the actions sit right against it.
         ui.spacing_mut().item_spacing.y = 0.0;
-        egui::Frame::new()
-            .fill(tone)
+        let bar = egui::Frame::new()
+            .fill(glass_tint)
             .corner_radius(0)
             .inner_margin(egui::Margin {
-                left: 8,
+                left: 10,
                 right: 8,
                 top: 5,
                 bottom: 0,
@@ -2427,12 +2431,26 @@ impl CutGutApp {
                         );
                     });
                 });
-                if let Some((text, color)) = hint {
+                // The advice is body copy, not a link: the accent tint made
+                // it look clickable, so it borrows the muted text colour.
+                if let Some((text, _color)) = hint {
                     ui.add(
-                        egui::Label::new(RichText::new(text).size(10.5).color(color)).truncate(),
+                        egui::Label::new(RichText::new(text).size(10.5).color(palette.muted))
+                            .truncate(),
                     );
                 }
             });
+        // Painted outside the frame, against the sheet's own left edge, so the
+        // band reaches the bar's first pixel instead of sitting in its padding.
+        let rect = bar.response.rect;
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                rect.left_top(),
+                egui::pos2(rect.left() + 3.0, rect.bottom()),
+            ),
+            0,
+            band_color,
+        );
     }
 
     pub(super) fn error_window(&mut self, ctx: &egui::Context) {
