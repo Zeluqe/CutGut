@@ -831,8 +831,9 @@ impl CutGutApp {
             );
             if major {
                 let label = tick_label(tick, step);
+                let ink = palette.text.gamma_multiply(0.88);
                 let width = painter
-                    .layout_no_wrap(label.clone(), FontId::proportional(9.5), palette.muted)
+                    .layout_no_wrap(label.clone(), FontId::proportional(10.0), ink)
                     .size()
                     .x;
                 // Skip labels that would collide with the buttons or the zoom badge.
@@ -842,8 +843,8 @@ impl CutGutApp {
                         egui::pos2(x + 3.0, ruler.top() + 3.0),
                         Align2::LEFT_TOP,
                         label,
-                        FontId::proportional(9.5),
-                        palette.muted,
+                        FontId::proportional(10.0),
+                        ink,
                     );
                 }
                 painter.line_segment(
@@ -861,12 +862,6 @@ impl CutGutApp {
             .scrub
             .atlas(ui.ctx())
             .map(|texture| (texture.id(), texture.size_vec2()));
-        let tiles = strip_tiles(strip_width, view_span, self.scrub.interval);
-        // A tile drawn wider than the width a detail tile is decoded at is a
-        // stretched frame, whatever the cache happens to hold: that is the
-        // signal to decode the visible span again, tile by tile.
-        let displayed = strip_width / tiles as f32;
-        let stretched = displayed > CELL_WIDTH as f32 * STRETCH_LIMIT;
         let aspect = self
             .video
             .as_ref()
@@ -875,12 +870,18 @@ impl CutGutApp {
                 f64::from(width.max(1)) / f64::from(height.max(1))
             })
             .unwrap_or(16.0 / 9.0);
-        // Decoded one per ~224 px: a detail tile drawn wider than that is a
-        // scaled-up JPEG however recently it was decoded. This is independent of
-        // how many base tiles the strip holds, because at a deep zoom the base
-        // cache has only a couple of frames for the visible span.
-        let detail_count =
-            ((strip_width / CELL_WIDTH as f32).ceil() as usize).clamp(1, DETAIL_TILES);
+        // A frame is never stretched to fill its slot: it keeps the clip's own
+        // shape and is centred in it, so a deep zoom shows a narrow, sharp frame
+        // instead of a pancake. That means as many native-width cells as fit,
+        // not one cell per slot.
+        let frame_w = frame_width(strip.height(), aspect as f32);
+        let cells = (strip_width / frame_w).ceil().max(1.0) as usize;
+        let cells = cells.clamp(1, DETAIL_TILES);
+        // The base cache holds a handful of frames per second, which is thinner
+        // than the strip once the visible span is short: then the visible span is
+        // decoded again, cell by cell, each at exactly the moment it is drawn at.
+        let base_frames = view_span / self.scrub.interval.max(1e-6);
+        let stretched = base_frames < cells as f64;
         let detail = if stretched {
             let path = self.video.as_ref().map(|video| video.path.clone());
             self.detail.strip(
@@ -889,56 +890,61 @@ impl CutGutApp {
                 aspect,
                 view_start,
                 view_start + view_span,
-                detail_count,
+                cells,
             )
         } else {
             None
         };
-        // Rects are taken before the borrow: `detail.strip` hands back a strip
-        // that lives as long as the cache, and the painter below needs `self`.
+        // Rectangles are taken before the borrow: `detail.strip` hands back a
+        // strip that lives as long as the cache, and the painter needs `self`.
         let detail_tiles: Option<(egui::TextureId, Vec<(f64, Rect)>)> = detail.map(|strip| {
             let texture = strip.texture().id();
-            let slots = (0..detail_count)
-                .filter_map(|index| strip.tile(index))
-                .collect();
+            let slots = (0..cells).filter_map(|index| strip.tile(index)).collect();
             (texture, slots)
         });
+        // Every cell keeps the clip shape: `shown` is the frame's native width at
+        // this height, so a narrower slot crops the sides instead of squashing
+        // the picture, and a wider one leaves a strip of slab between frames.
+        let slot = strip_width / cells as f32;
+        let shown = slot.min(frame_w);
+        let crop = (shown / frame_w).clamp(0.05, 1.0);
+        let shrink = |uv: Rect| {
+            let inset = uv.width() * (1.0 - crop) * 0.5;
+            Rect::from_min_max(
+                egui::pos2(uv.left() + inset, uv.top()),
+                egui::pos2(uv.right() - inset, uv.bottom()),
+            )
+        };
+        let cell_rect = |index: usize| {
+            let center = strip.left() + slot * (index as f32 + 0.5);
+            Rect::from_min_max(
+                egui::pos2(center - shown * 0.5, strip.top()),
+                egui::pos2(center + shown * 0.5, strip.bottom()),
+            )
+        };
         if let Some((texture, slots)) = detail_tiles {
-            // Sharp tiles are pinned to their own timestamps, so the frame under
-            // the playhead is the frame at that moment — not the nearest one the
+            // Sharp cells are pinned to their own timestamps, so the frame under
+            // the playhead is the frame at that moment, not the nearest one the
             // base cache happens to hold.
-            let count = slots.len().max(1) as f64;
-            for (time, uv) in slots {
-                let half = view_span / count / 2.0;
-                let left = x_for(time - half);
-                let right = x_for(time + half).max(left + 1.0);
-                let cell = Rect::from_min_max(
-                    egui::pos2(left, strip.top()),
-                    egui::pos2(right, strip.bottom()),
-                );
-                painter.image(texture, cell, uv, Color32::WHITE);
+            for (index, (_, uv)) in slots.into_iter().enumerate() {
+                painter.image(texture, cell_rect(index), shrink(uv), Color32::WHITE);
             }
         } else if let Some((texture, atlas_size)) = atlas {
-            let slice = view_span / tiles as f64;
-            for tile in 0..tiles {
-                let from = view_start + tile as f64 * slice;
-                let left = x_for(from);
-                let right = x_for(from + slice).max(left + 1.0);
-                let cell = Rect::from_min_max(
-                    egui::pos2(left, strip.top()),
-                    egui::pos2(right, strip.bottom()),
-                );
-                // A tile waits for the frame that belongs to it. Borrowing the
+            let slice = view_span / cells as f64;
+            for index in 0..cells {
+                let from = view_start + index as f64 * slice;
+                let cell = cell_rect(index);
+                // A cell waits for the frame that belongs to it. Borrowing the
                 // nearest decoded one made the strip shuffle itself while the
                 // clip was still loading.
-                let index = self
+                let frame = self
                     .scrub
                     .nearest_index_within(from + slice * 0.5, self.scrub.interval * 1.2);
-                let Some(index) = index else {
+                let Some(frame) = frame else {
                     painter.rect_filled(cell, 0, palette.raised.gamma_multiply(0.35));
                     continue;
                 };
-                let (col, row) = (index % cols, index / cols);
+                let (col, row) = (frame % cols, frame / cols);
                 let uv = Rect::from_min_max(
                     egui::pos2(
                         (col * cell_w) as f32 / atlas_size.x,
@@ -949,7 +955,7 @@ impl CutGutApp {
                         ((row + 1) * cell_h) as f32 / atlas_size.y,
                     ),
                 );
-                painter.image(texture, cell, uv, Color32::WHITE);
+                painter.image(texture, cell, shrink(uv), Color32::WHITE);
             }
         }
         // How far the decode pass has got; gone once it is done. The number
@@ -998,8 +1004,8 @@ impl CutGutApp {
             );
         }
         // Playhead: a thin accent line over a dark hairline, so it stays
-        // visible on a white frame, with a clean tab at the top instead of a
-        // floating dot.
+        // visible on a white frame. Its marker sits in the empty band at the
+        // bottom of the ruler, under the labels rather than over them.
         let x = x_for(self.position);
         let y_range = egui::Rangef::new(ruler.top(), strip.bottom());
         painter.vline(
@@ -1008,29 +1014,43 @@ impl CutGutApp {
             Stroke::new(3.0_f32, Color32::from_black_alpha(70)),
         );
         painter.vline(x, y_range, Stroke::new(PLAYHEAD_W, palette.accent));
-        let tab = Rect::from_min_max(
-            egui::pos2(x - 3.5, ruler.top()),
-            egui::pos2(x + 3.5, ruler.top() + 7.0),
+        let tab = Rect::from_center_size(
+            egui::pos2(x, ruler.bottom() - PLAYHEAD_TAB_H * 0.5),
+            Vec2::new(7.0, PLAYHEAD_TAB_H),
         );
         painter.rect_filled(tab, 1, palette.accent);
 
-        // Trim handles: a full-height 4 px bar on each end of the kept range,
-        // green for IN and red for OUT, with a small square grip on top so the
-        // bar reads as something you can grab.
-        let in_handle = trim_handle_rect(x_in, strip);
-        let out_handle = trim_handle_rect(x_out, strip);
-        for bar in [in_handle, out_handle] {
-            let color = if bar == in_handle {
-                palette.good
-            } else {
-                palette.danger
-            };
-            painter.rect_filled(bar, 0, color);
-            let grip = Rect::from_min_max(
-                egui::pos2(bar.left() - 3.0, strip.top() + 2.0),
-                egui::pos2(bar.right() + 3.0, strip.top() + 8.0),
+        // Trim handles: the green IN and red OUT chips sitting in the bottom
+        // corner of the filmstrip, each on its own full-height line.
+        let handle = |x: f32, mode| {
+            let bottom = strip.bottom()
+                - if mode == DragMode::In && (x_out - x_in).abs() < 26.0 {
+                    21.0
+                } else {
+                    1.0
+                };
+            let center = x.clamp(rect.left() + 12.0, rect.right() - 12.0);
+            Rect::from_center_size(egui::pos2(center, bottom - 10.0), Vec2::new(22.0, 20.0))
+        };
+        let in_handle = handle(x_in, DragMode::In);
+        let out_handle = handle(x_out, DragMode::Out);
+        for (x, rect, color, icon) in [
+            (x_in, in_handle, palette.good, Icon::MarkIn),
+            (x_out, out_handle, palette.danger, Icon::MarkOut),
+        ] {
+            painter.vline(x, strip.y_range(), Stroke::new(1.7_f32, color));
+            painter.rect_filled(rect.shrink2(egui::vec2(2.0, 1.0)), 4, color);
+            icons::paint(
+                &painter,
+                icon,
+                Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
+                if palette.dark {
+                    Color32::from_rgb(18, 19, 20)
+                } else {
+                    Color32::WHITE
+                },
+                1.35,
             );
-            painter.rect_filled(grip, 2, color);
         }
 
         // Zoom badge; clicking it goes back to the whole clip.
@@ -3219,34 +3239,18 @@ const STARVED_BPPF: f64 = 0.055;
 const TIMELINE_HEIGHT: f32 = 108.0;
 /// Height of the ruler band above the filmstrip, in a 108 px timeline.
 pub(super) const RULER_HEIGHT: f32 = 23.0;
-/// Width of the handle sitting on the IN and the OUT line.
-const TRIM_HANDLE_W: f32 = 4.0;
 /// Accent line of the playhead, thin enough to read as a hairline and thick
 /// enough to find on a bright frame.
 const PLAYHEAD_W: f32 = 1.8;
-/// Detail tiles the zoomed strip may hold, shared with the LOD cache.
+/// Height of the playhead marker in the empty band under the ruler labels.
+const PLAYHEAD_TAB_H: f32 = 5.0;
+/// Cells the zoomed strip may hold.
 const DETAIL_TILES: usize = 8;
-/// Width a detail tile is decoded at; the LOD cache uses the same cell.
-const CELL_WIDTH: usize = crate::timeline_lod::CELL_WIDTH;
-/// A base tile stretched past this much of its decoded width reads as a smear
-/// and is replaced by a sharp one decoded for exactly its own moment.
-const STRETCH_LIMIT: f32 = 1.15;
 
-/// How many filmstrip tiles a strip of `strip_width` px holds: one per ~76 px,
-/// but never more than the cache can back with real frames.
-fn strip_tiles(strip_width: f32, view_span: f64, interval: f64) -> usize {
-    let fitted = ((strip_width / 76.0).floor() as usize).max(1);
-    let cached = (view_span / interval.max(1e-6)).ceil().max(1.0) as usize;
-    fitted.min(cached.max(1))
-}
-
-/// Vertical extent of a marker handle's grab area, drawn full height so the
-/// green/red ends of the kept range read at a glance.
-fn trim_handle_rect(x: f32, strip: Rect) -> Rect {
-    Rect::from_min_max(
-        egui::pos2(x - TRIM_HANDLE_W * 0.5, strip.top()),
-        egui::pos2(x + TRIM_HANDLE_W * 0.5, strip.bottom()),
-    )
+/// Width one frame occupies at a given strip height, keeping the clip's own
+/// shape. A cell never gets wider than this: the frame is cropped, not squashed.
+fn frame_width(strip_height: f32, aspect: f32) -> f32 {
+    (strip_height * aspect.max(0.1)).clamp(1.0, 4096.0)
 }
 
 /// Which codec hint (if any) a plan deserves.
