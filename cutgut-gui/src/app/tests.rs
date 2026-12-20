@@ -242,14 +242,24 @@ fn the_preview_mix_only_carries_checked_tracks() {
         preview_track_mix(&streams, Some(&[true, true, true]), None),
         Some(vec![(0, 100.0), (1, 100.0), (2, 100.0)])
     );
-    // No selection yet, a stale-length one, or a single-track clip keeps
-    // the player's plain stream (None).
+    // No selection yet or a stale-length one keeps the player's plain
+    // stream (None).
     assert_eq!(preview_track_mix(&streams, None, None), None);
     assert_eq!(
         preview_track_mix(&streams, Some(&[true, false]), None),
         None
     );
+    // A single track also keeps the plain stream while it is checked at
+    // 100%, but a mute or a level change has to reach the player.
     assert_eq!(preview_track_mix(&streams[..1], Some(&[true]), None), None);
+    assert_eq!(
+        preview_track_mix(&streams[..1], Some(&[false]), None),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        preview_track_mix(&streams[..1], Some(&[true]), Some(&[40.0])),
+        Some(vec![(0, 40.0)])
+    );
     // Card gains ride along per checked track; missing entries keep 100%.
     assert_eq!(
         preview_track_mix(&streams, Some(&[true, true, false]), Some(&[50.0, 150.0])),

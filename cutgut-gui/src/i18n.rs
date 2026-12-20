@@ -3212,6 +3212,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "{on}/{total} tracks"
             }
         }
+        "preview_tracks_count_one" => {
+            if pl {
+                "{on}/{total} ścieżka"
+            } else {
+                "{on}/{total} track"
+            }
+        }
         "tracks_system_double" => {
             if pl {
                 "„System output” zawiera już wszystkie aplikacje — łącząc go z utworami aplikacji, ich dźwięk słyszysz podwójnie. Odznacz go albo wyłącz utwory aplikacji."

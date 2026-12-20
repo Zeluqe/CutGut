@@ -695,15 +695,15 @@ impl CutGutApp {
         self.preview_tex = None;
         self.plan = None;
         self.audio_plan = None;
-        self.audio_track_selection = if info.audio_streams.len() > 1 {
+        self.audio_track_selection = if info.audio_streams.is_empty() {
+            None
+        } else {
             Some(crate::gallery::default_track_selection(&info.audio_streams))
-        } else {
-            None
         };
-        self.audio_track_gains = if info.audio_streams.len() > 1 {
-            Some(vec![100.0; info.audio_streams.len()])
-        } else {
+        self.audio_track_gains = if info.audio_streams.is_empty() {
             None
+        } else {
+            Some(vec![100.0; info.audio_streams.len()])
         };
         self.plan_error = None;
         self.last_output = None;

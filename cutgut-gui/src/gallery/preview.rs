@@ -1097,15 +1097,16 @@ impl Gallery {
     /// Lazily (re)initialise the preview track selection and gains for
     /// the opened clip: every track checked at the recorded level (the
     /// system-output track dropped when app tracks are present, see
-    /// `default_track_selection`). Returns the track count for
-    /// multi-track clips; `None` until the probe lands or when the clip
-    /// has a single audio track.
+    /// `default_track_selection`). Returns the track count; `None` until
+    /// the probe lands or when the clip carries no audio at all. A single
+    /// track gets the same pill and popover as a multi-track clip, so it
+    /// can be muted and levelled from the preview too.
     fn ensure_preview_tracks(&mut self) -> Option<usize> {
         let streams = self
             .selected_info
             .as_ref()
             .map(|info| info.audio_streams.clone())?;
-        if streams.len() < 2 {
+        if streams.is_empty() {
             return None;
         }
         if self
@@ -1123,8 +1124,9 @@ impl Gallery {
     }
 
     /// Pill button in the transport bar, right after the volume, that
-    /// opens the audio-tracks popover. Only multi-track clips get one;
-    /// the label counts the checked (active) tracks, e.g. "2/3 tracks".
+    /// opens the audio-tracks popover. Clips with audio get one, a single
+    /// track included; the label counts the checked (active) tracks,
+    /// e.g. "2/3 tracks" or "1/1 track".
     /// Its live rect is remembered every frame so the popover can anchor
     /// above it in the same frame.
     fn tracks_button(&mut self, ui: &mut egui::Ui, lang: Lang) {
@@ -1138,9 +1140,16 @@ impl Gallery {
             .map(|selection| selection.iter().filter(|checked| **checked).count())
             .unwrap_or(count);
         let palette = Palette::get(ui);
-        let label = t(lang, "preview_tracks_count")
-            .replace("{on}", &on.to_string())
-            .replace("{total}", &count.to_string());
+        let label = t(
+            lang,
+            if count == 1 {
+                "preview_tracks_count_one"
+            } else {
+                "preview_tracks_count"
+            },
+        )
+        .replace("{on}", &on.to_string())
+        .replace("{total}", &count.to_string());
         let galley =
             ui.painter()
                 .layout_no_wrap(label.clone(), FontId::proportional(12.0), palette.text);
@@ -1232,7 +1241,7 @@ impl Gallery {
         else {
             return;
         };
-        if streams.len() < 2 || self.ensure_preview_tracks().is_none() {
+        if streams.is_empty() || self.ensure_preview_tracks().is_none() {
             self.tracks_popover_open = false;
             return;
         }
@@ -1245,7 +1254,7 @@ impl Gallery {
         // leaves entirely, the kept ones collapse into one 128 kb/s
         // track (the runs are 160 kb/s each today).
         let estimate = (|| {
-            if audible == 0 {
+            if audible == 0 || streams.len() < 2 {
                 return None;
             }
             let current = self.selected.as_ref()?.size;
@@ -1348,17 +1357,19 @@ impl Gallery {
                                 } else {
                                     t(lang, "preview_merge_tracks")
                                 };
-                                ui.add_enabled_ui(!self.audio_merging && audible > 0, |ui| {
-                                    if action_button(
-                                        ui,
-                                        Icon::Merge,
-                                        merge_label,
-                                        BtnKind::Glass,
-                                        false,
-                                    ) {
-                                        merge_clicked = true;
-                                    }
-                                });
+                                if streams.len() > 1 {
+                                    ui.add_enabled_ui(!self.audio_merging && audible > 0, |ui| {
+                                        if action_button(
+                                            ui,
+                                            Icon::Merge,
+                                            merge_label,
+                                            BtnKind::Glass,
+                                            false,
+                                        ) {
+                                            merge_clicked = true;
+                                        }
+                                    });
+                                }
                                 if gains_reset_needed
                                     && action_button(
                                         ui,
