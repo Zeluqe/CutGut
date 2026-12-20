@@ -29,6 +29,7 @@ mod single_instance;
 mod steam_icons;
 mod still_preview;
 mod theme;
+mod timeline_lod;
 mod tray;
 mod update;
 mod widgets;

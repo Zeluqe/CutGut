@@ -29,6 +29,20 @@ fn the_ruler_buttons_never_overlap_the_scrub_area() {
     }
 }
 
+/// The ruler and the filmstrip are one slab: a gap between them showed the
+/// backdrop through the timeline, and a gap at the bottom left a bright line
+/// between the strip and the transport bar.
+#[test]
+fn the_timeline_is_one_slab_without_gaps() {
+    use eframe::egui::{pos2, vec2, Rect};
+    let rect = Rect::from_min_size(pos2(12.0, 40.0), vec2(1200.0, 108.0));
+    let (ruler, strip) = crate::app::CutGutApp::timeline_geometry(rect);
+    assert_eq!(ruler.bottom(), strip.top(), "the bands must touch");
+    assert_eq!(ruler.top(), rect.top(), "no backdrop above the ruler");
+    assert_eq!(strip.bottom(), rect.bottom(), "no backdrop below the strip");
+    assert_eq!(ruler.height(), crate::app::ui_chrome::RULER_HEIGHT);
+}
+
 /// The paper is generated once and then kept; a texture that changed per
 /// frame would make the ribbon crawl while the download spinner repaints.
 #[test]

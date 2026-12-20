@@ -657,13 +657,16 @@ impl CutGutApp {
     /// zoom buttons sit outside the scrubbing area: an interaction registered later
     /// on top of them swallows their clicks.
     pub(super) fn timeline_geometry(rect: Rect) -> (Rect, Rect) {
+        // One continuous slab: the ruler band and the filmstrip touch each
+        // other, and both run to the band's own top and bottom edge so the
+        // strip meets the transport bar below it without a sliver of backdrop.
         let ruler = Rect::from_min_max(
-            egui::pos2(rect.left() + 7.0, rect.top() + 3.0),
-            egui::pos2(rect.right() - 7.0, rect.top() + 26.0),
+            egui::pos2(rect.left() + 7.0, rect.top()),
+            egui::pos2(rect.right() - 7.0, rect.top() + RULER_HEIGHT),
         );
         let strip = Rect::from_min_max(
-            egui::pos2(ruler.left(), ruler.bottom() + 3.0),
-            egui::pos2(ruler.right(), rect.bottom() - 6.0),
+            egui::pos2(ruler.left(), ruler.bottom()),
+            egui::pos2(ruler.right(), rect.bottom()),
         );
         (ruler, strip)
     }
@@ -696,10 +699,15 @@ impl CutGutApp {
     fn timeline_ui(&mut self, ui: &mut egui::Ui) {
         let palette = Palette::get(ui);
         let duration = self.duration();
-        let (rect, _) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 108.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), TIMELINE_HEIGHT),
+            Sense::hover(),
+        );
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 6, palette.well);
+        // One continuous slab under the ruler and the filmstrip: no rounded
+        // corners, no frame, so it reads as the same glass as the transport
+        // bar it sits on top of.
+        painter.rect_filled(rect, 0, palette.well.gamma_multiply(0.92));
 
         // Fixed geometry: a ruler band above the filmstrip.
         let (ruler, strip) = Self::timeline_geometry(rect);
@@ -735,12 +743,16 @@ impl CutGutApp {
         let button = |center: egui::Pos2, label: Option<Icon>, text: &str, tip: &str| -> bool {
             let hit = Rect::from_center_size(center, Vec2::splat(19.0));
             let response = ui.interact(hit, ui.id().with(tip), Sense::click());
-            let base = if response.hovered() {
-                palette.raised
-            } else {
-                palette.raised.gamma_multiply(0.75)
-            };
-            painter.rect_filled(hit, 4, base);
+            // Flat controls: no box at rest, not even a 1 px frame — only a
+            // soft wash under the pointer, like every other control here.
+            let wash = ui
+                .ctx()
+                .animate_bool(response.id.with("hover"), response.hovered());
+            if wash > 0.0 {
+                let mut fill = palette.raised;
+                fill = fill.gamma_multiply(1.0).linear_multiply(wash);
+                painter.rect_filled(hit, 4, fill);
+            }
             let ink = if response.hovered() {
                 palette.text
             } else {
@@ -794,63 +806,119 @@ impl CutGutApp {
             view_start + f64::from(((x - strip.left()) / strip_width).clamp(0.0, 1.0)) * view_span
         };
 
-        // --- ruler: ticks on a step that still leaves room for its label
+        // --- ruler: one hierarchy of strokes. A labelled major tick drops a
+        // long line into the band, four shorter minors sit between it and the
+        // next. Only the majors run on into the filmstrip, faintly, so the tiles
+        // stay readable.
         let step = tick_step(f64::from(strip_width) / view_span);
-        let mut tick = (view_start / step).ceil() * step;
-        while tick <= view_start + view_span + 1e-9 {
+        let minor = step / 5.0;
+        let mut index = (view_start / minor).ceil() as i64;
+        while index as f64 * minor <= view_start + view_span + 1e-9 {
+            let tick = index as f64 * minor;
             let x = x_for(tick);
-            let index = (tick / step).round();
-            let strong = (index as i64) % 5 == 0;
+            let major = index.rem_euclid(5) == 0;
             painter.line_segment(
                 [
-                    egui::pos2(x, ruler.bottom() - if strong { 7.0 } else { 4.0 }),
+                    egui::pos2(x, ruler.bottom() - if major { 9.0 } else { 5.0 }),
                     egui::pos2(x, ruler.bottom()),
                 ],
                 Stroke::new(
                     1.0_f32,
-                    palette.muted.gamma_multiply(if strong { 0.9 } else { 0.5 }),
+                    palette
+                        .muted
+                        .gamma_multiply(if major { 0.95 } else { 0.42 }),
                 ),
             );
-            let label = tick_label(tick, step);
-            let width = painter
-                .layout_no_wrap(label.clone(), FontId::proportional(9.5), palette.muted)
-                .size()
-                .x;
-            // Skip labels that would collide with the buttons or the zoom badge.
-            let free = if self.zoom > 1.01 { 96.0 } else { 72.0 };
-            if x + width + free < ruler.right() && x > ruler.left() + 46.0 {
-                painter.text(
-                    egui::pos2(x + 3.0, ruler.top()),
-                    Align2::LEFT_TOP,
-                    label,
-                    FontId::proportional(9.5),
-                    palette.muted,
+            if major {
+                let label = tick_label(tick, step);
+                let width = painter
+                    .layout_no_wrap(label.clone(), FontId::proportional(9.5), palette.muted)
+                    .size()
+                    .x;
+                // Skip labels that would collide with the buttons or the zoom badge.
+                let free = if self.zoom > 1.01 { 96.0 } else { 72.0 };
+                if x + width + free < ruler.right() && x > ruler.left() + 46.0 {
+                    painter.text(
+                        egui::pos2(x + 3.0, ruler.top() + 3.0),
+                        Align2::LEFT_TOP,
+                        label,
+                        FontId::proportional(9.5),
+                        palette.muted,
+                    );
+                }
+                painter.line_segment(
+                    [egui::pos2(x, strip.top()), egui::pos2(x, strip.bottom())],
+                    Stroke::new(1.0_f32, Color32::from_white_alpha(20)),
                 );
             }
-            painter.line_segment(
-                [egui::pos2(x, strip.top()), egui::pos2(x, strip.bottom())],
-                Stroke::new(
-                    1.0_f32,
-                    Color32::from_white_alpha(if strong { 24 } else { 10 }),
-                ),
-            );
-            tick += step;
+            index += 1;
         }
 
-        // --- filmstrip from the scrub cache: real frames at any zoom level
+        // --- filmstrip: base tiles from the scrub cache, replaced tile by tile
+        // by sharp frames of exactly this span once the zoom settles.
         let ([cell_w, cell_h], cols) = self.scrub.atlas_layout();
         let atlas = self
             .scrub
             .atlas(ui.ctx())
             .map(|texture| (texture.id(), texture.size_vec2()));
-        if let Some((texture, atlas_size)) = atlas {
-            // One tile per ~76 px: at full zoom a frame per cache tick would be a
-            // sliver a few pixels wide, which reads as noise rather than footage.
-            let mut tiles = ((strip_width / 76.0).floor() as usize).max(1);
-            // Zoomed in past the cache rate, fewer tiles than the strip can hold
-            // beats repeating the same frame to fill the row.
-            let cached = (view_span / self.scrub.interval).ceil().max(1.0) as usize;
-            tiles = tiles.min(cached.max(1));
+        let tiles = strip_tiles(strip_width, view_span, self.scrub.interval);
+        // A tile drawn wider than the width a detail tile is decoded at is a
+        // stretched frame, whatever the cache happens to hold: that is the
+        // signal to decode the visible span again, tile by tile.
+        let displayed = strip_width / tiles as f32;
+        let stretched = displayed > CELL_WIDTH as f32 * STRETCH_LIMIT;
+        let aspect = self
+            .video
+            .as_ref()
+            .map(|video| {
+                let (width, height) = video.info.display_size();
+                f64::from(width.max(1)) / f64::from(height.max(1))
+            })
+            .unwrap_or(16.0 / 9.0);
+        // Decoded one per ~224 px: a detail tile drawn wider than that is a
+        // scaled-up JPEG however recently it was decoded. This is independent of
+        // how many base tiles the strip holds, because at a deep zoom the base
+        // cache has only a couple of frames for the visible span.
+        let detail_count =
+            ((strip_width / CELL_WIDTH as f32).ceil() as usize).clamp(1, DETAIL_TILES);
+        let detail = if stretched {
+            let path = self.video.as_ref().map(|video| video.path.clone());
+            self.detail.strip(
+                ui.ctx(),
+                path.as_deref(),
+                aspect,
+                view_start,
+                view_start + view_span,
+                detail_count,
+            )
+        } else {
+            None
+        };
+        // Rects are taken before the borrow: `detail.strip` hands back a strip
+        // that lives as long as the cache, and the painter below needs `self`.
+        let detail_tiles: Option<(egui::TextureId, Vec<(f64, Rect)>)> = detail.map(|strip| {
+            let texture = strip.texture().id();
+            let slots = (0..detail_count)
+                .filter_map(|index| strip.tile(index))
+                .collect();
+            (texture, slots)
+        });
+        if let Some((texture, slots)) = detail_tiles {
+            // Sharp tiles are pinned to their own timestamps, so the frame under
+            // the playhead is the frame at that moment — not the nearest one the
+            // base cache happens to hold.
+            let count = slots.len().max(1) as f64;
+            for (time, uv) in slots {
+                let half = view_span / count / 2.0;
+                let left = x_for(time - half);
+                let right = x_for(time + half).max(left + 1.0);
+                let cell = Rect::from_min_max(
+                    egui::pos2(left, strip.top()),
+                    egui::pos2(right, strip.bottom()),
+                );
+                painter.image(texture, cell, uv, Color32::WHITE);
+            }
+        } else if let Some((texture, atlas_size)) = atlas {
             let slice = view_span / tiles as f64;
             for tile in 0..tiles {
                 let from = view_start + tile as f64 * slice;
@@ -929,42 +997,40 @@ impl CutGutApp {
                 Color32::from_black_alpha(122),
             );
         }
+        // Playhead: a thin accent line over a dark hairline, so it stays
+        // visible on a white frame, with a clean tab at the top instead of a
+        // floating dot.
         let x = x_for(self.position);
-        painter.line_segment(
-            [egui::pos2(x, ruler.top()), egui::pos2(x, strip.bottom())],
-            Stroke::new(1.6_f32, palette.accent),
+        let y_range = egui::Rangef::new(ruler.top(), strip.bottom());
+        painter.vline(
+            x,
+            y_range,
+            Stroke::new(3.0_f32, Color32::from_black_alpha(70)),
         );
-        painter.circle_filled(egui::pos2(x, ruler.top() + 2.0), 3.4, palette.accent);
+        painter.vline(x, y_range, Stroke::new(PLAYHEAD_W, palette.accent));
+        let tab = Rect::from_min_max(
+            egui::pos2(x - 3.5, ruler.top()),
+            egui::pos2(x + 3.5, ruler.top() + 7.0),
+        );
+        painter.rect_filled(tab, 1, palette.accent);
 
-        let handle = |x: f32, mode| {
-            let bottom = strip.bottom()
-                - if mode == DragMode::In && (x_out - x_in).abs() < 26.0 {
-                    21.0
-                } else {
-                    1.0
-                };
-            let center = x.clamp(rect.left() + 12.0, rect.right() - 12.0);
-            Rect::from_center_size(egui::pos2(center, bottom - 10.0), Vec2::new(22.0, 20.0))
-        };
-        let in_handle = handle(x_in, DragMode::In);
-        let out_handle = handle(x_out, DragMode::Out);
-        for (x, rect, color, icon) in [
-            (x_in, in_handle, palette.good, Icon::MarkIn),
-            (x_out, out_handle, palette.danger, Icon::MarkOut),
-        ] {
-            painter.vline(x, strip.y_range(), Stroke::new(1.7_f32, color));
-            painter.rect_filled(rect.shrink2(egui::vec2(2.0, 1.0)), 4, color);
-            icons::paint(
-                &painter,
-                icon,
-                Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
-                if palette.dark {
-                    Color32::from_rgb(18, 19, 20)
-                } else {
-                    Color32::WHITE
-                },
-                1.35,
+        // Trim handles: a full-height 4 px bar on each end of the kept range,
+        // green for IN and red for OUT, with a small square grip on top so the
+        // bar reads as something you can grab.
+        let in_handle = trim_handle_rect(x_in, strip);
+        let out_handle = trim_handle_rect(x_out, strip);
+        for bar in [in_handle, out_handle] {
+            let color = if bar == in_handle {
+                palette.good
+            } else {
+                palette.danger
+            };
+            painter.rect_filled(bar, 0, color);
+            let grip = Rect::from_min_max(
+                egui::pos2(bar.left() - 3.0, strip.top() + 2.0),
+                egui::pos2(bar.right() + 3.0, strip.top() + 8.0),
             );
+            painter.rect_filled(grip, 2, color);
         }
 
         // Zoom badge; clicking it goes back to the whole clip.
@@ -1753,7 +1819,7 @@ impl CutGutApp {
 
     /// Volume percents aligned with `selected_audio_streams` (checked
     /// tracks only, in stream order). `None` when no selection applies
-    /// or no gains are kept — the export then leaves levels untouched.
+    /// or no gains are kept â€” the export then leaves levels untouched.
     pub(super) fn selected_audio_gains(&self) -> Option<Vec<f32>> {
         let video = self.video.as_ref()?;
         let selection = self.audio_track_selection.as_ref()?;
@@ -1785,7 +1851,7 @@ impl CutGutApp {
     }
 
     /// Total audio bitrate budget (kbps) behind the bitrate indicator in
-    /// the audio card. Zero when nothing re-encodes audio yet — a remux
+    /// the audio card. Zero when nothing re-encodes audio yet â€” a remux
     /// copy keeps the source bitrates, which the plan does not budget, so
     /// only a mix (which re-encodes over a copied video) reports one.
     fn audio_bitrate_total_kbps(&self) -> i32 {
@@ -2179,7 +2245,7 @@ impl CutGutApp {
                         // unchecked clip runs mute) instead of the preview
                         // playing everything until the export, and a slider
                         // release lands at its new level. No session while
-                        // paused — the next play starts with this mix anyway.
+                        // paused â€” the next play starts with this mix anyway.
                         let tracks = preview_track_mix(
                             &streams,
                             self.audio_track_selection.as_deref(),
@@ -2582,7 +2648,7 @@ fn audio_track_label(stream: &cutgut::plan::AudioStreamInfo) -> String {
 
 /// How a total audio bitrate budget lands on `selected` checked tracks:
 /// the total always, plus the per-track rate when tracks stay separate
-/// (the same even split — floored at 32 kbps — that
+/// (the same even split â€” floored at 32 kbps â€” that
 /// `ffmpeg::build_audio_stream_args_selected` encodes with). `None` when
 /// there is no budget or nothing is selected.
 pub(super) fn audio_bitrate_split(
@@ -2602,7 +2668,7 @@ pub(super) fn audio_bitrate_split(
 /// each at its card gain (100% when no gains are kept), summed by the
 /// player. `None` (a single-track clip or no selection yet) keeps the
 /// plain stream; an empty list means every track is unchecked, and
-/// the player runs the preview silent — what is not checked must not
+/// the player runs the preview silent â€” what is not checked must not
 /// be heard.
 pub(super) fn preview_track_mix(
     streams: &[cutgut::plan::AudioStreamInfo],
@@ -3148,6 +3214,40 @@ fn format_size(size: u64) -> String {
 /// Below this many bits per pixel an export is visibly starved, and the codec
 /// choice starts to matter more than anything else in the plan.
 const STARVED_BPPF: f64 = 0.055;
+
+/// Height of the whole timeline: the ruler band plus the filmstrip.
+const TIMELINE_HEIGHT: f32 = 108.0;
+/// Height of the ruler band above the filmstrip, in a 108 px timeline.
+pub(super) const RULER_HEIGHT: f32 = 23.0;
+/// Width of the handle sitting on the IN and the OUT line.
+const TRIM_HANDLE_W: f32 = 4.0;
+/// Accent line of the playhead, thin enough to read as a hairline and thick
+/// enough to find on a bright frame.
+const PLAYHEAD_W: f32 = 1.8;
+/// Detail tiles the zoomed strip may hold, shared with the LOD cache.
+const DETAIL_TILES: usize = 8;
+/// Width a detail tile is decoded at; the LOD cache uses the same cell.
+const CELL_WIDTH: usize = crate::timeline_lod::CELL_WIDTH;
+/// A base tile stretched past this much of its decoded width reads as a smear
+/// and is replaced by a sharp one decoded for exactly its own moment.
+const STRETCH_LIMIT: f32 = 1.15;
+
+/// How many filmstrip tiles a strip of `strip_width` px holds: one per ~76 px,
+/// but never more than the cache can back with real frames.
+fn strip_tiles(strip_width: f32, view_span: f64, interval: f64) -> usize {
+    let fitted = ((strip_width / 76.0).floor() as usize).max(1);
+    let cached = (view_span / interval.max(1e-6)).ceil().max(1.0) as usize;
+    fitted.min(cached.max(1))
+}
+
+/// Vertical extent of a marker handle's grab area, drawn full height so the
+/// green/red ends of the kept range read at a glance.
+fn trim_handle_rect(x: f32, strip: Rect) -> Rect {
+    Rect::from_min_max(
+        egui::pos2(x - TRIM_HANDLE_W * 0.5, strip.top()),
+        egui::pos2(x + TRIM_HANDLE_W * 0.5, strip.bottom()),
+    )
+}
 
 /// Which codec hint (if any) a plan deserves.
 ///
