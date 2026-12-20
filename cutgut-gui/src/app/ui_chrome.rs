@@ -1438,10 +1438,12 @@ impl CutGutApp {
                     export_clicked = true;
                 }
             });
+            // The tile carries no label, so the hover text names the action
+            // first and the path second.
             if widgets::glass_icon_tile(
                 ui,
                 Icon::Folder,
-                &export_dir,
+                &format!("{}\n{export_dir}", t(self.lang, "open_output")),
                 folder,
                 widgets::TOOLBAR_HEIGHT,
             )

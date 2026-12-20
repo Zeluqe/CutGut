@@ -15,6 +15,17 @@ const TOOLBAR_TINT: f32 = 0.065;
 /// Solid destructive fill (the move sheet's Cancel): a deep red with white
 /// text, the same in both themes.
 const DANGER_SOLID: Color32 = Color32::from_rgb(196, 83, 83);
+/// Label and glyph of a destructive glass control: the palette danger is a
+/// soft rose, which warns without reading as a delete, so the glass uses a
+/// saturated red instead (darker in the light theme, where red on white needs
+/// the weight).
+fn danger_glass_text(palette: Palette) -> Color32 {
+    if palette.dark {
+        Color32::from_rgb(255, 108, 102)
+    } else {
+        Color32::from_rgb(178, 30, 28)
+    }
+}
 /// Height of the editor transport strip, shared by its fill and controls row.
 const TRANSPORT_BAND_HEIGHT: f32 = 34.0;
 /// Padding of the editor's player surface. Both the transport strip and the
@@ -43,6 +54,13 @@ pub enum BtnKind {
     /// Semi-transparent dark glass action button: same top highlight, clear
     /// hover in accent color. Used for secondary actions (Export & copy, folder).
     GlassActionSecondary,
+    /// The dark glass turned red: a destructive action that keeps the glass
+    /// face but reads as a delete at a glance, with a saturating red hover.
+    GlassActionDanger,
+    /// Barely-there neutral glass: lighter than the dark action face and
+    /// without its accent hover, so a shortcut between two actions reads as a
+    /// utility rather than a third decision.
+    GlassActionQuiet,
 }
 
 /// One button in a modal's edge-to-edge action bar.
@@ -1141,6 +1159,11 @@ pub fn icon_button_sized(
             },
             Color32::TRANSPARENT,
         ),
+        BtnKind::GlassActionDanger => (
+            Color32::TRANSPARENT,
+            danger_glass_text(palette),
+            Color32::TRANSPARENT,
+        ),
         _ => (
             theme::modal::control(palette),
             palette.text,
@@ -1237,7 +1260,10 @@ pub fn icon_button_sized(
 fn glass_action(kind: BtnKind) -> bool {
     matches!(
         kind,
-        BtnKind::GlassActionPrimary | BtnKind::GlassActionSecondary
+        BtnKind::GlassActionPrimary
+            | BtnKind::GlassActionSecondary
+            | BtnKind::GlassActionDanger
+            | BtnKind::GlassActionQuiet
     )
 }
 
@@ -1260,7 +1286,7 @@ fn glass_action_paint(
     painter.add(top_rim(
         rect,
         radius.nw as f32,
-        glass_action_rim(palette, lit),
+        glass_action_rim(kind, palette, lit),
     ));
 }
 
@@ -1280,6 +1306,44 @@ fn glass_action_wash(kind: BtnKind, palette: Palette, lit: f32) -> (Color32, Col
                 icons::lerp_color(base, Color32::WHITE, 0.13 + 0.07 * lit),
                 icons::lerp_color(base, Color32::BLACK, 0.18 - 0.07 * lit),
             )
+        }
+        // Red glass: the same translucent ink as the secondary action, dyed
+        // toward a saturated red that deepens under the pointer, so deleting
+        // reads as destructive without turning into a solid red slab.
+        BtnKind::GlassActionDanger => {
+            let (base, hover) = if palette.dark {
+                (
+                    Color32::from_rgba_unmultiplied(74, 30, 32, 214),
+                    Color32::from_rgba_unmultiplied(142, 42, 44, 232),
+                )
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(255, 243, 242, 236),
+                    Color32::from_rgba_unmultiplied(255, 216, 214, 246),
+                )
+            };
+            let face = icons::lerp_color(base, hover, lit);
+            let lift = if palette.dark {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
+            (
+                icons::lerp_color(face, lift, 0.08 + 0.05 * lit),
+                icons::lerp_color(face, lift, 0.0),
+            )
+        }
+        // Quiet glass: the same ink without any accent, only a little
+        // lighter, so it separates from the actions around it instead of
+        // competing with them.
+        BtnKind::GlassActionQuiet => {
+            let (base, hover) = if palette.dark {
+                (Color32::from_white_alpha(14), Color32::from_white_alpha(30))
+            } else {
+                (Color32::from_black_alpha(9), Color32::from_black_alpha(20))
+            };
+            let face = icons::lerp_color(base, hover, lit);
+            (face, face)
         }
         // Dark glass: a translucent ink wash that keeps whatever the sheet
         // paints underneath visible, lifting under the pointer. The hover is
@@ -1313,7 +1377,14 @@ fn glass_action_wash(kind: BtnKind, palette: Palette, lit: f32) -> (Color32, Col
 
 /// The one-pixel light line that sits on the top edge only: the glass has no
 /// other edge, which is what keeps the buttons free of a full outline.
-fn glass_action_rim(palette: Palette, lit: f32) -> Color32 {
+fn glass_action_rim(kind: BtnKind, palette: Palette, lit: f32) -> Color32 {
+    if kind == BtnKind::GlassActionDanger {
+        return if palette.dark {
+            Color32::from_rgba_unmultiplied(255, 138, 132, 90 + (50.0 * lit) as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(196, 70, 64, 130)
+        };
+    }
     if palette.dark {
         Color32::from_white_alpha(45 + (15.0 * lit) as u8)
     } else {
@@ -2264,7 +2335,7 @@ pub fn glass_icon_tile(ui: &mut Ui, icon: Icon, label: &str, width: f32, height:
     glass_action_paint(
         ui,
         rect,
-        BtnKind::GlassActionSecondary,
+        BtnKind::GlassActionQuiet,
         palette,
         t,
         response.enabled(),
@@ -2280,6 +2351,150 @@ pub fn glass_icon_tile(ui: &mut Ui, icon: Icon, label: &str, width: f32, height:
     } else {
         response.on_hover_text(label)
     }
+}
+
+/// The label colour of a glass action, shared by the labelled button, the
+/// square and the favourite so a red delete and a white export stay in step.
+fn glass_action_color(kind: BtnKind, palette: Palette) -> Color32 {
+    match kind {
+        BtnKind::GlassActionPrimary => Color32::WHITE,
+        BtnKind::GlassActionDanger => danger_glass_text(palette),
+        _ => {
+            if palette.dark {
+                Color32::from_white_alpha(215)
+            } else {
+                palette.text
+            }
+        }
+    }
+}
+
+/// A labelled glass action at its natural width: the editor's export glass
+/// with a fixed padding on both sides, so a long label such as
+/// "Edit in CutGut" can never run into the right edge of its button.
+pub fn glass_action_button(ui: &mut Ui, icon: Icon, label: &str, kind: BtnKind) -> Response {
+    let palette = Palette::get(ui);
+    let font = FontId::proportional(13.0);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), palette.text)
+        .size()
+        .x;
+    const PAD: f32 = 15.0;
+    const ICON: f32 = 16.0;
+    const GAP: f32 = 7.0;
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(text_width + PAD * 2.0 + ICON + GAP, TOOLBAR_HEIGHT),
+        Sense::click(),
+    );
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let t = hover(ui, &response);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let rect = if response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
+    } else {
+        rect
+    };
+    glass_action_paint(ui, rect, kind, palette, t, response.enabled());
+    let color = glass_action_color(kind, palette);
+    let painter = ui.painter();
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + PAD + ICON * 0.5, rect.center().y),
+        Vec2::splat(ICON),
+    );
+    icons::paint_animated(painter, icon, icon_rect, color, 1.6, t);
+    painter.text(
+        pos2(rect.left() + PAD + ICON + GAP, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        color,
+    );
+    finish_shaped(ui, response, rect, radius)
+}
+
+/// Square glass button for a single glyph, the compact sibling of
+/// `glass_action_button`.
+pub fn glass_action_square(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    kind: BtnKind,
+    size: f32,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let palette = Palette::get(ui);
+    let t = hover(ui, &response);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let rect = if response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
+    } else {
+        rect
+    };
+    glass_action_paint(ui, rect, kind, palette, t, response.enabled());
+    icons::paint_animated(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        glass_action_color(kind, palette),
+        1.6,
+        t,
+    );
+    finish_shaped(ui, response, rect, radius).on_hover_text(label)
+}
+
+/// The favourite heart on a glass face: the gallery's favourite button with
+/// the same pop animation, painted like the actions beside it.
+pub fn glass_favorite(ui: &mut Ui, active: bool, lang: Lang, size: f32) -> Response {
+    let palette = Palette::get(ui);
+    let label = t(
+        lang,
+        if active {
+            "remove_favorite"
+        } else {
+            "add_favorite"
+        },
+    );
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), active, label)
+    });
+    let t = hover(ui, &response);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    glass_action_paint(ui, rect, BtnKind::GlassActionSecondary, palette, t, true);
+    let progress = ui.ctx().animate_bool(response.id.with("heart"), active);
+    let pop = (std::f32::consts::PI * progress).sin() * 2.5;
+    icons::heart(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(17.0 + pop + t)),
+        icons::lerp_color(
+            if palette.dark {
+                Color32::from_white_alpha(215)
+            } else {
+                palette.muted
+            },
+            palette.accent,
+            progress,
+        ),
+        progress,
+    );
+    finish_shaped(ui, response, rect, radius).on_hover_text(label)
+}
+
+/// A glass tab: the secondary action wash with only the top edge lit and the
+/// corners of the caller's choosing, so it reads as pulled out of the surface
+/// it rests on.
+pub fn glass_tab(ui: &Ui, rect: Rect, radius: CornerRadius) {
+    let palette = Palette::get(ui);
+    let (top, bottom) = glass_action_wash(BtnKind::GlassActionSecondary, palette, 0.0);
+    let painter = ui.painter();
+    painter.add(theme::vertical_wash(rect, radius, top, bottom));
+    painter.add(top_rim(
+        rect,
+        radius.nw as f32,
+        glass_action_rim(BtnKind::GlassActionSecondary, palette, 0.0),
+    ));
 }
 
 fn toolbar_surface(palette: Palette, accent: Color32, tint: f32, hover: f32) -> (Color32, Color32) {
@@ -4127,7 +4342,11 @@ mod tests {
         // The rim is a top-edge light only: every point of it sits on the top
         // half of the button, so nothing traces the sides or the bottom.
         let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(160.0, 34.0));
-        let rim = top_rim(rect, 0.0, glass_action_rim(palette, 0.0));
+        let rim = top_rim(
+            rect,
+            0.0,
+            glass_action_rim(BtnKind::GlassActionSecondary, palette, 0.0),
+        );
         let points = match rim {
             Shape::Path(path) => path.points,
             other => panic!("rim should be a path, got {other:?}"),
@@ -4137,5 +4356,15 @@ mod tests {
         assert!(points
             .iter()
             .any(|point| (point.y - rect.top()).abs() <= 1.0));
+        // The danger face keeps the same top-edge rim but tints it red, and
+        // its label is red too, so a delete never reads as a neutral action.
+        let danger = glass_action_rim(BtnKind::GlassActionDanger, palette, 0.0);
+        assert!(danger.r() > danger.b(), "{danger:?}");
+        let danger_text = glass_action_color(BtnKind::GlassActionDanger, palette);
+        assert!(danger_text.r() > danger_text.b(), "{danger_text:?}");
+        // The quiet face is the most transparent of the glass actions, so a
+        // tile between two labelled buttons stays in the background.
+        let (quiet, _) = glass_action_wash(BtnKind::GlassActionQuiet, palette, 0.0);
+        assert!(quiet.a() < 60, "{quiet:?}");
     }
 }

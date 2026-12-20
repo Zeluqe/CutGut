@@ -248,90 +248,137 @@ impl Gallery {
                         Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, height))
                     };
                     if !fullscreen {
-                        // The header row sticks directly above the picture
-                        // (4 px gap), clamped to the preview's top edge. The
-                        // buttons own the full height of the row, so they
-                        // read as targets rather than icons.
-                        const HEADER_BUTTON: f32 = 36.0;
-                        let header_top =
-                            (media_rect.top() - 4.0 - self.preview_header_h).max(view.top());
-                        let header_rect =
-                            bar_rect(header_top, self.preview_header_h.max(1.0), 300.0);
-                        let header =
-                            ui.scope_builder(egui::UiBuilder::new().max_rect(header_rect), |ui| {
-                                ui.add_space(7.0);
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        // Title and details sit close together: the gap is
-                                        // mostly wasted space above the picture.
-                                        ui.spacing_mut().item_spacing.y *= 0.3;
-                                        let reserved = 3.0 * HEADER_BUTTON
-                                            + 2.0 * ui.spacing().item_spacing.x
-                                            + 18.0;
-                                        ui.set_max_width(
-                                            (header_rect.width() - reserved).max(80.0),
-                                        );
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(clip.name()).size(19.0).strong(),
-                                            )
-                                            .truncate(),
-                                        )
-                                        .on_hover_text(&key);
-                                        let date = recording_date(&clip)
-                                            .unwrap_or_else(|| format_clip_date(clip.mtime));
-                                        let group = match clip.group.as_str() {
-                                            "" => t(lang, "imported"),
-                                            OUTPUT_GROUP => t(lang, "cutgut_output"),
-                                            game => game,
-                                        };
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 5.0;
-                                            ui.label(
-                                                theme::mono(format!(
-                                                    "{date}  ·  {:.1} MB  ·",
-                                                    clip.size as f64 / 1_000_000.0
-                                                ))
-                                                .size(11.0)
-                                                .color(palette.muted),
-                                            );
-                                            // The game's own icon, right before its name.
-                                            if !matches!(clip.group.as_str(), "" | OUTPUT_GROUP) {
-                                                let (rect, _) = ui.allocate_exact_size(
-                                                    Vec2::splat(13.0),
-                                                    Sense::hover(),
-                                                );
-                                                self.game_icons.paint(
-                                                    ui.painter(),
-                                                    &clip.group,
-                                                    rect,
-                                                );
-                                            }
-                                            ui.label(
-                                                RichText::new(group)
-                                                    .size(11.0)
-                                                    .family(egui::FontFamily::Monospace)
-                                                    .color(palette.muted),
-                                            );
-                                        });
-                                    });
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        close = self.preview_buttons(
-                                            ui,
-                                            lang,
-                                            &clip,
-                                            fullscreen,
-                                            hotkey,
-                                            HEADER_BUTTON,
-                                        );
-                                    });
-                                });
-                                ui.add_space(1.0);
-                            });
-                        let measured = header.response.rect.height();
-                        if measured > 0.0 {
-                            self.preview_header_h = measured;
+                        // Two tabs rest on the picture's top edge: rounded
+                        // above, square where they meet the video, so the
+                        // header reads as part of the frame instead of a
+                        // full-width bar.
+                        const TAB_BUTTON: f32 = 28.0;
+                        const TAB_PAD: f32 = 12.0;
+                        const TAB_HEIGHT: f32 = 46.0;
+                        let gap = 6.0;
+                        let tab_top = media_rect.top() - TAB_HEIGHT;
+                        let right_w = 3.0 * TAB_BUTTON + 2.0 * gap + TAB_PAD * 2.0;
+                        let left_max = (media_rect.width() - right_w - 8.0).max(0.0);
+                        let name_galley = fit_line(
+                            ui,
+                            &clip.name(),
+                            FontId::proportional(15.0),
+                            palette.text,
+                            (left_max - TAB_PAD * 2.0).max(1.0),
+                        );
+                        let date =
+                            recording_date(&clip).unwrap_or_else(|| format_clip_date(clip.mtime));
+                        let group = match clip.group.as_str() {
+                            "" => t(lang, "imported"),
+                            OUTPUT_GROUP => t(lang, "cutgut_output"),
+                            game => game,
+                        };
+                        let has_game_icon = !matches!(clip.group.as_str(), "" | OUTPUT_GROUP);
+                        let icon_w = if has_game_icon { 17.0 } else { 0.0 };
+                        let meta_galley = fit_line(
+                            ui,
+                            &format!(
+                                "{group}  ·  {date}  ·  {:.1} MB",
+                                clip.size as f64 / 1_000_000.0
+                            ),
+                            FontId::monospace(10.5),
+                            palette.muted,
+                            (left_max - TAB_PAD * 2.0 - icon_w).max(1.0),
+                        );
+                        let left_w = (name_galley.size().x.max(meta_galley.size().x + icon_w)
+                            + TAB_PAD * 2.0)
+                            .min(left_max);
+                        let left_rect = Rect::from_min_size(
+                            egui::pos2(media_rect.left(), tab_top),
+                            egui::vec2(left_w, TAB_HEIGHT),
+                        );
+                        let right_rect = Rect::from_min_size(
+                            egui::pos2(media_rect.right() - right_w, tab_top),
+                            egui::vec2(right_w, TAB_HEIGHT),
+                        );
+                        let radius = CornerRadius {
+                            nw: 9,
+                            ne: 9,
+                            sw: 0,
+                            se: 0,
+                        };
+                        widgets::glass_tab(ui, left_rect, radius);
+                        widgets::glass_tab(ui, right_rect, radius);
+                        let painter = ui.painter();
+                        let text_height = name_galley.size().y + 3.0 + meta_galley.size().y;
+                        let name_pos = egui::pos2(
+                            left_rect.left() + TAB_PAD,
+                            left_rect.center().y - text_height * 0.5,
+                        );
+                        painter.galley(name_pos, name_galley.clone(), palette.text);
+                        let meta_pos = egui::pos2(
+                            left_rect.left() + TAB_PAD + icon_w,
+                            name_pos.y + name_galley.size().y + 3.0,
+                        );
+                        if has_game_icon {
+                            let icon_rect = Rect::from_min_size(
+                                egui::pos2(left_rect.left() + TAB_PAD, meta_pos.y),
+                                Vec2::splat(13.0),
+                            );
+                            self.game_icons.paint(painter, &clip.group, icon_rect);
                         }
+                        painter.galley(meta_pos, meta_galley, palette.muted);
+                        ui.scope_builder(
+                            egui::UiBuilder::new()
+                                .max_rect(right_rect.shrink2(egui::vec2(TAB_PAD, 0.0)))
+                                .layout(Layout::right_to_left(Align::Center)),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                close = widgets::glass_action_square(
+                                    ui,
+                                    Icon::Close,
+                                    t(lang, "close"),
+                                    BtnKind::GlassActionSecondary,
+                                    TAB_BUTTON,
+                                )
+                                .clicked();
+                                let label = t(
+                                    lang,
+                                    if fullscreen {
+                                        "exit_fullscreen"
+                                    } else {
+                                        "fullscreen"
+                                    },
+                                );
+                                let icon = if fullscreen {
+                                    Icon::FullscreenExit
+                                } else {
+                                    Icon::Fullscreen
+                                };
+                                if widgets::glass_action_square(
+                                    ui,
+                                    icon,
+                                    label,
+                                    BtnKind::GlassActionSecondary,
+                                    TAB_BUTTON,
+                                )
+                                .clicked()
+                                    || hotkey
+                                {
+                                    ui.ctx()
+                                        .send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                                            !fullscreen,
+                                        ));
+                                    self.preview_fullscreen = !fullscreen;
+                                }
+                                if widgets::glass_favorite(
+                                    ui,
+                                    self.library.favorites.contains(&clip.path),
+                                    lang,
+                                    TAB_BUTTON,
+                                )
+                                .clicked()
+                                {
+                                    self.toggle_favorite(&clip.path, lang);
+                                }
+                            },
+                        );
+                        self.preview_header_h = TAB_HEIGHT;
                     }
                     let (preview_rect, preview_response) = ui
                         .scope_builder(egui::UiBuilder::new().max_rect(media_rect), |ui| {
@@ -530,8 +577,7 @@ impl Gallery {
                         );
                         let controls_h = ui
                             .scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
-                                let card_width = card_rect.width();
-                                self.control_panel(ui, lang, &key, is_image, is_audio, card_width)
+                                self.control_panel(ui, lang, &key, is_image, is_audio)
                             })
                             .inner;
                         // Card + a few px slack, fed back into next frame's
@@ -917,11 +963,8 @@ impl Gallery {
         key: &str,
         is_image: bool,
         is_audio: bool,
-        width: f32,
     ) -> f32 {
         let palette = Palette::get(ui);
-        // Narrow panels drop the action labels so both halves fit on one row.
-        let compact = width < 760.0;
         let frame = egui::Frame::new()
             .fill(palette.well)
             .corner_radius(0)
@@ -947,11 +990,15 @@ impl Gallery {
                     }
                     // Right to left: the first button added sits furthest right.
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // Icon-only buttons only when the labels would not
+                        // fit beside the transport: a clipped label is worse
+                        // than no label.
+                        let compact = ui.available_width() < actions_width(ui, lang);
                         if action_button(
                             ui,
                             Icon::Trash,
                             t(lang, "delete"),
-                            BtnKind::Danger,
+                            BtnKind::GlassActionDanger,
                             compact,
                         ) {
                             self.stop_playback();
@@ -961,7 +1008,7 @@ impl Gallery {
                             ui,
                             Icon::Folder,
                             t(lang, "open_folder"),
-                            BtnKind::Secondary,
+                            BtnKind::GlassActionSecondary,
                             compact,
                         ) {
                             reveal_path(key);
@@ -970,7 +1017,7 @@ impl Gallery {
                             ui,
                             Icon::Pencil,
                             t(lang, "rename"),
-                            BtnKind::Secondary,
+                            BtnKind::GlassActionSecondary,
                             compact,
                         ) {
                             let stem = Path::new(key)
@@ -988,7 +1035,7 @@ impl Gallery {
                                 ui,
                                 Icon::Scissors,
                                 t(lang, "edit"),
-                                BtnKind::Primary,
+                                BtnKind::GlassActionPrimary,
                                 compact,
                             )
                         {
@@ -1007,7 +1054,7 @@ impl Gallery {
                                 ui,
                                 Icon::Camera,
                                 t(lang, "snapshot"),
-                                BtnKind::Secondary,
+                                BtnKind::GlassActionSecondary,
                                 compact,
                             )
                         {
@@ -1019,7 +1066,7 @@ impl Gallery {
                             ui,
                             Icon::Copy,
                             t(lang, "copy_file"),
-                            BtnKind::Secondary,
+                            BtnKind::GlassActionSecondary,
                             compact,
                         ) {
                             self.notice = Some(
@@ -1633,4 +1680,29 @@ impl Gallery {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     }
+}
+/// One line of text, elided with an ellipsis at `max` width: the tabs shrink
+/// with the picture, so a long file name must never bleed over the video.
+fn fit_line(
+    ui: &egui::Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max: f32,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = egui::text::TextWrapping {
+        max_width: max.max(1.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
 }
