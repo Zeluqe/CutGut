@@ -1563,7 +1563,7 @@ impl Gallery {
     /// empty, which silences the preview.
     fn preview_track_ordinals(&self) -> Option<TrackMix> {
         let info = self.selected_info.as_ref()?;
-        if info.audio_streams.len() < 2 {
+        if info.audio_streams.is_empty() {
             return None;
         }
         let selection = self.preview_tracks.as_ref()?;
