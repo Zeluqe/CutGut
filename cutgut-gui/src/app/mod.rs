@@ -157,6 +157,8 @@ pub struct CutGutApp {
     /// Timeline zoom (1 = the whole clip) and the left edge of what is shown.
     zoom: f64,
     view_start: f64,
+    /// Sharp frames for the zoomed span; base tiles cover everything else.
+    detail: crate::timeline_lod::DetailCache,
     still: StillPreview,
     last_frame_request: Option<(Instant, f64)>,
     drag_mode: DragMode,
@@ -288,6 +290,12 @@ pub struct CutGutApp {
     /// Screenshot-QA hook (`CUTGUT_EDITOR_SCROLL`, pixels): pins the editor
     /// scroll area at this offset so below-the-fold cards can be shot.
     editor_qa_scroll: Option<f32>,
+    /// Screenshot-QA hook (`CUTGUT_SCREENSHOT_DELAY`, ms): how long the shot
+    /// waits before it fires, for states that need the decoders to settle.
+    screenshot_delay: Duration,
+    /// Screenshot-QA hook (`CUTGUT_TIMELINE_ZOOM`): opens the timeline already
+    /// zoomed, so the sharp-frame path can be shot without driving the wheel.
+    qa_zoom: Option<f64>,
     screenshot_path: Option<PathBuf>,
     screenshot_at: Instant,
     screenshot_requested: bool,
@@ -377,6 +385,7 @@ impl CutGutApp {
             preview_cached: None,
             zoom: 1.0,
             view_start: 0.0,
+            detail: crate::timeline_lod::DetailCache::default(),
             still: StillPreview::new(ctx),
             last_frame_request: None,
             drag_mode: DragMode::None,
@@ -447,9 +456,11 @@ impl CutGutApp {
             audio_track_mode: AudioTrackMode::Mix,
             toast: None,
             editor_qa_scroll: None,
+            qa_zoom: None,
             settings,
             settings_dirty: false,
             settings_changed_at: None,
+            screenshot_delay: Duration::from_millis(4200),
             screenshot_path: None,
             screenshot_at: Instant::now(),
             screenshot_requested: false,
@@ -488,6 +499,10 @@ impl CutGutApp {
             // cards below the fold are in frame.
             if let Some(scroll) = qa_env("CUTGUT_EDITOR_SCROLL") {
                 app.editor_qa_scroll = scroll.parse().ok();
+            }
+            app.qa_zoom = qa_env("CUTGUT_TIMELINE_ZOOM").and_then(|zoom| zoom.parse().ok());
+            if let Some(delay) = qa_env("CUTGUT_SCREENSHOT_DELAY").and_then(|ms| ms.parse().ok()) {
+                app.screenshot_delay = Duration::from_millis(delay);
             }
             // Lets UI QA land on a filtered settings view without typing.
             if let Some(query) = qa_env("CUTGUT_SETTINGS_QUERY") {
@@ -698,6 +713,17 @@ impl CutGutApp {
 
         self.zoom = 1.0;
         self.view_start = 0.0;
+        // Screenshot hook: open already zoomed around the playhead, so the
+        // sharp-frame path can be shot without driving the wheel.
+        if let Some(zoom) = self.qa_zoom.take() {
+            let duration = self.video.as_ref().map_or(1.0, |video| video.info.duration);
+            if zoom > 1.0 {
+                let anchor = self.position;
+                let (zoom, start) = zoomed_window(1.0, 0.0, duration, zoom, anchor);
+                self.zoom = zoom;
+                self.view_start = start;
+            }
+        }
         self.preview_cached = None;
         self.request_frame(true);
         if let Some(video) = &self.video {
@@ -713,6 +739,7 @@ impl CutGutApp {
         self.playback = None;
         self.playback_end = 0.0;
         self.scrub.clear();
+        self.detail.clear();
         self.still.clear();
         self.preview_tex = None;
         self.preview_cached = None;
@@ -1089,8 +1116,9 @@ impl eframe::App for CutGutApp {
 
         if let Some(path) = self.screenshot_path.clone() {
             if !self.screenshot_requested {
-                let remaining =
-                    Duration::from_millis(4200).saturating_sub(self.screenshot_at.elapsed());
+                let remaining = self
+                    .screenshot_delay
+                    .saturating_sub(self.screenshot_at.elapsed());
                 if remaining.is_zero() {
                     self.screenshot_requested = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
