@@ -17,6 +17,9 @@ const TOOLBAR_TINT: f32 = 0.065;
 const DANGER_SOLID: Color32 = Color32::from_rgb(196, 83, 83);
 /// Height of the editor transport strip, shared by its fill and controls row.
 const TRANSPORT_BAND_HEIGHT: f32 = 34.0;
+/// Padding of the editor's player surface. The transport bleeds by exactly
+/// this much so its fill meets the neighbouring sections.
+const SURFACE_PADDING: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnKind {
@@ -398,25 +401,23 @@ pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// capsule's content row so it can pin the trim group to the exact centre and
 /// the frame controls to the right edge while the playback group starts left.
 pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
-    // The editor transport is a full-bleed bar: the fill is painted across the
-    // whole row from the window's left edge to its right edge, while the
-    // controls keep a small side inset. Painting the band by hand (instead of
-    // through a Frame) lets the fill escape this widget's clip rect, so the
-    // bar reaches the borders of the window instead of stopping inside the
-    // panel's margin.
-    let inset = 6.0;
-    let pad = ui.spacing().item_spacing.x + inset;
-    let band = Rect::from_min_max(
-        pos2(ui.max_rect().left() - pad, ui.cursor().top()),
-        pos2(
-            ui.max_rect().right() + pad,
-            ui.cursor().top() + TRANSPORT_BAND_HEIGHT,
-        ),
-    );
+    // The editor transport is one continuous strip: the fill spans the full
+    // width of the sheet (the same width as the export and audio sections) and
+    // bleeds past the row by the panel's own padding, so it meets the timeline
+    // above and the export section below instead of leaving pale slivers. The
+    // controls keep a small side inset.
+    let bleed = SURFACE_PADDING;
     let (rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width(), TRANSPORT_BAND_HEIGHT),
         Sense::hover(),
     );
+    // Horizontally the strip matches the export and audio sections, which are
+    // one surface padding wider than this row on each side.
+    let band = Rect::from_min_max(
+        pos2(ui.max_rect().left() - bleed, rect.top() - bleed),
+        pos2(ui.max_rect().right() + bleed, rect.bottom() + bleed),
+    );
+    let inset = 6.0;
     // Near-black and mostly opaque, so the controls read as one continuous
     // strip under the timeline.
     ui.painter().with_clip_rect(band).rect_filled(
