@@ -11,6 +11,8 @@
 //! while every pixel is painted from here. Methods and the helpers
 //! shared with `settings_ui`/tests are `pub(super)`.
 
+use eframe::egui::pos2;
+
 use super::*;
 
 impl CutGutApp {
@@ -1338,57 +1340,72 @@ impl CutGutApp {
             && self.cleanup.is_none();
         let mut export_clicked = false;
         let mut export_copy_clicked = false;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            ui.visuals_mut().widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
-            // Export, the output folder and Export & copy tile the row edge
-            // to edge: square corners, one shared height, no seams. The
-            // folder tile is wider than it is tall so it reads as a proper
-            // button between the two labelled ones.
-            let folder = 52.0;
-            let button_width = ((ui.available_width() - folder) / 2.0).max(80.0);
-            ui.add_enabled_ui(enabled, |ui| {
-                if widgets::icon_button(
+        // The action row is the bottom edge of the editor: it spans the whole
+        // window, past the sheet's own padding, so the buttons own every pixel
+        // instead of floating inside a margin.
+        let clip = ui.clip_rect();
+        let top = ui.cursor().top();
+        let full = Rect::from_min_max(
+            pos2(clip.left(), top),
+            pos2(clip.right(), top + widgets::TOOLBAR_HEIGHT),
+        );
+        ui.advance_cursor_after_rect(full);
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(full)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.visuals_mut().widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
+                // Export, the output folder and Export & copy tile the row edge
+                // to edge: square corners, one shared height, no seams. The
+                // folder tile is wider than it is tall so it reads as a proper
+                // button between the two labelled ones.
+                let folder = 52.0;
+                let button_width = ((ui.available_width() - folder) / 2.0).max(80.0);
+                ui.add_enabled_ui(enabled, |ui| {
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Scissors,
+                        t(self.lang, "export_btn"),
+                        BtnKind::Primary,
+                        button_width,
+                    )
+                    .clicked()
+                    {
+                        export_clicked = true;
+                    }
+                });
+                if widgets::icon_tile(
                     ui,
-                    Icon::Scissors,
-                    t(self.lang, "export_btn"),
-                    BtnKind::Primary,
-                    button_width,
+                    Icon::Folder,
+                    &export_dir,
+                    folder,
+                    widgets::TOOLBAR_HEIGHT,
                 )
                 .clicked()
                 {
-                    export_clicked = true;
+                    let _ = std::process::Command::new("explorer")
+                        .arg(&export_dir)
+                        .spawn();
                 }
-            });
-            if widgets::icon_tile(
-                ui,
-                Icon::Folder,
-                &export_dir,
-                folder,
-                widgets::TOOLBAR_HEIGHT,
-            )
-            .clicked()
-            {
-                let _ = std::process::Command::new("explorer")
-                    .arg(&export_dir)
-                    .spawn();
-            }
-            ui.add_enabled_ui(enabled, |ui| {
-                // One click export + clipboard: Discord pastes the
-                // file from Ctrl+V straight off the CF_HDROP.
-                if widgets::icon_button(
-                    ui,
-                    Icon::Copy,
-                    t(self.lang, "export_copy"),
-                    BtnKind::Secondary,
-                    button_width,
-                )
-                .clicked()
-                {
-                    export_copy_clicked = true;
-                }
-            });
-        });
+                ui.add_enabled_ui(enabled, |ui| {
+                    // One click export + clipboard: Discord pastes the
+                    // file from Ctrl+V straight off the CF_HDROP.
+                    if widgets::icon_button(
+                        ui,
+                        Icon::Copy,
+                        t(self.lang, "export_copy"),
+                        BtnKind::Secondary,
+                        button_width,
+                    )
+                    .clicked()
+                    {
+                        export_copy_clicked = true;
+                    }
+                });
+            },
+        );
         if export_clicked {
             self.start_export();
         } else if export_copy_clicked {

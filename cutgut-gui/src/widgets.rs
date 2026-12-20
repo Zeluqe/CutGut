@@ -9,6 +9,14 @@ use crate::player::PlaybackRate;
 use crate::theme::{self, Palette};
 
 pub const TOOLBAR_HEIGHT: f32 = 34.0;
+
+/// The editor transport veil: near-black, mostly opaque, so the bar reads as
+/// one continuous band between the timeline and the export sheet.
+const TRANSPORT_VEIL: Color32 = Color32::from_rgba_premultiplied(6, 8, 9, 200);
+
+/// How far above the bar the veil reaches to swallow the seam the timeline
+/// leaves under the filmstrip, so the band starts flush with the clips.
+const TRANSPORT_SEAM: f32 = 6.0;
 pub(crate) const SETTINGS_CONTROL_HEIGHT: f32 = 28.0;
 pub(crate) const SETTINGS_CONTROLS_TAG: &str = "settings_controls";
 const TOOLBAR_TINT: f32 = 0.065;
@@ -396,33 +404,40 @@ pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// capsule's content row so it can pin the trim group to the exact centre and
 /// the frame controls to the right edge while the playback group starts left.
 pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
-    // The editor transport is a full-bleed bar: the veil covers the whole
-    // band edge to edge, top to bottom, with only a small side inset for the
-    // controls. No vertical margin: the controls themselves are the full
-    // height of the band.
-    egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(4, 5, 7, 200))
-        .stroke(Stroke::NONE)
-        .corner_radius(0)
-        .inner_margin(egui::Margin {
-            left: 6,
-            right: 6,
-            top: 0,
-            bottom: 0,
-        })
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.set_min_width(ui.available_width());
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-            let mut row = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(rect)
-                    .layout(Layout::left_to_right(egui::Align::Center)),
-            );
-            add(&mut row, rect)
-        })
-        .inner
+    // The editor transport is a full-bleed bar: the veil is painted across the
+    // whole row, edge to edge, and the controls keep only a small side inset.
+    // It also swallows the layout gap above and below itself, so no lighter
+    // seam is left between the timeline, the bar and the export sheet.
+    let gap = ui.spacing().item_spacing.y;
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
+    let side_inset = ui.available_width() - width;
+    let band = Rect::from_min_max(
+        pos2(
+            rect.left() - side_inset.max(0.0) - ui.spacing().item_spacing.x,
+            rect.top() - gap - TRANSPORT_SEAM,
+        ),
+        pos2(
+            rect.right() + side_inset.max(0.0) + ui.spacing().item_spacing.x,
+            rect.bottom() + gap + 1.0,
+        ),
+    );
+    // The band reaches past this widget's own clip rect, so the layout gaps
+    // it swallows above and below are painted instead of left light.
+    ui.painter()
+        .with_clip_rect(band)
+        .rect_filled(band, 0, TRANSPORT_VEIL);
+    let controls = Rect::from_min_max(
+        pos2(band.left() + 6.0, rect.top()),
+        pos2(band.right() - 6.0, rect.bottom()),
+    );
+    ui.spacing_mut().item_spacing.x = 5.0;
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(controls)
+            .layout(Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut row, controls)
 }
 
 pub fn capsule_separator(ui: &mut Ui) {
