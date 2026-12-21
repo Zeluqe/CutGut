@@ -432,14 +432,14 @@ fn cmd_plan(args: &[String]) -> Result<(), String> {
         p.duration_s
     );
     println!(
-        "{}:  {:.2} MB",
+        "{}:  {}",
         cli_text::t("label_hard_limit"),
-        p.hard_limit_bytes as f64 / 1_000_000.0
+        plan::format_size_mb_and_mib(p.hard_limit_bytes as u64)
     );
     println!(
-        "{}:   {:.2} MB",
+        "{}:   {}",
         cli_text::t("label_budget"),
-        p.target_bytes as f64 / 1_000_000.0
+        plan::format_size_mb_and_mib(p.target_bytes as u64)
     );
     println!(
         "{}:         {}x{} @ {:.0} FPS, {} kb/s",
@@ -544,8 +544,9 @@ fn cmd_encode(args: &[String]) -> Result<(), String> {
 
     println!("{}:  {input}", cli_text::t("label_input"));
     println!("{}:  {output}", cli_text::t("label_output"));
+    let target_mib = target * 1_000_000.0 / 1_048_576.0;
     println!(
-        "{}:    {target:.1} MB · {} {codec:?} · {speed}",
+        "{}:    {target:.2} MB ({target_mib:.2} MiB) · {} {codec:?} · {speed}",
         cli_text::t("label_limit"),
         cli_text::t("label_codec")
     );
@@ -571,10 +572,10 @@ fn cmd_encode(args: &[String]) -> Result<(), String> {
 
     let size = std::fs::metadata(&result).map(|m| m.len()).unwrap_or(0);
     println!(
-        "{}: {} ({:.2} MB)",
+        "{}: {} · {}",
         cli_text::t("done"),
         result.display(),
-        size as f64 / 1_000_000.0
+        plan::format_size_mb_and_mib(size)
     );
     Ok(())
 }
@@ -624,10 +625,10 @@ fn cmd_audio(args: &[String]) -> Result<(), String> {
     }
     let size = std::fs::metadata(&result).map(|m| m.len()).unwrap_or(0);
     println!(
-        "{}: {} ({:.2} MB)",
+        "{}: {} · {}",
         cli_text::t("done"),
         result.display(),
-        size as f64 / 1_000_000.0
+        plan::format_size_mb_and_mib(size)
     );
     Ok(())
 }
@@ -706,9 +707,9 @@ fn cmd_gallery(args: &[String]) -> Result<(), String> {
         );
         for clip in clips {
             println!(
-                "  {}  ({:.1} MB)",
+                "  {}  {}",
                 clip.name(),
-                clip.size as f64 / 1_000_000.0
+                plan::format_size_mb_and_mib(clip.size)
             );
         }
     }

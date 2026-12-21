@@ -925,6 +925,42 @@ pub fn container_mux_args(output_path: &str) -> Vec<String> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OutputSizeDecision {
+    Accept,
+    Retry,
+    Fail,
+}
+
+fn output_size_decision(
+    actual_size: i64,
+    hard_limit_bytes: i64,
+    attempt: i32,
+    max_attempts: i32,
+) -> OutputSizeDecision {
+    if actual_size <= hard_limit_bytes {
+        OutputSizeDecision::Accept
+    } else if attempt < max_attempts {
+        OutputSizeDecision::Retry
+    } else {
+        OutputSizeDecision::Fail
+    }
+}
+
+fn corrected_video_kbps(
+    current_vkbps: i32,
+    actual_size: i64,
+    fixed_overhead: i64,
+    hard_limit_bytes: i64,
+    attempt: i32,
+) -> i32 {
+    let measured_video = (actual_size - fixed_overhead).max(1000);
+    let safety = if attempt == 1 { 0.99 } else { 0.995 };
+    let target_video = ((hard_limit_bytes as f64 * safety) as i64 - fixed_overhead).max(1000);
+    let scale = (target_video as f64 / measured_video as f64).min(0.98);
+    ((current_vkbps as f64 * scale) as i32).max(25)
+}
+
 /// Whether a stream copy really covers only the requested range.
 ///
 /// `-c copy` can only start on a keyframe, so a cut that misses one arrives with
@@ -2206,42 +2242,42 @@ pub fn encode_video_with_game_mode(
             let actual_size = std::fs::metadata(&temp_output)
                 .map(|m| m.len())
                 .unwrap_or(0) as i64;
-            let safe_limit = (hard_limit_bytes as f64 * 0.995) as i64;
 
-            if actual_size <= safe_limit
-                || (actual_size <= hard_limit_bytes && attempt >= max_attempts)
-            {
-                if actual_size < 1000 {
-                    return Err(i18n::t("err_encode_corrupt").to_string());
+            match output_size_decision(actual_size, hard_limit_bytes, attempt, max_attempts) {
+                OutputSizeDecision::Accept => {
+                    if actual_size < 1000 {
+                        return Err(i18n::t("err_encode_corrupt").to_string());
+                    }
+                    replace_file(&temp_output, Path::new(output_path))?;
+                    copy_modified_time(Path::new(input_path), Path::new(output_path));
+                    return Ok(PathBuf::from(output_path));
                 }
-                replace_file(&temp_output, Path::new(output_path))?;
-                copy_modified_time(Path::new(input_path), Path::new(output_path));
-                return Ok(PathBuf::from(output_path));
-            }
-
-            if attempt < max_attempts {
-                let _ = std::fs::remove_file(&temp_output);
-                let fixed_overhead = audio_bytes + overhead_bytes;
-                let measured_video = (actual_size - fixed_overhead).max(1000);
-                let safety = if attempt == 1 { 0.96 } else { 0.93 };
-                let target_video =
-                    ((hard_limit_bytes as f64 * safety) as i64 - fixed_overhead).max(1000);
-                let scale = (target_video as f64 / measured_video as f64).min(0.95);
-                current_vkbps = ((current_vkbps as f64 * scale) as i32).max(25);
-                attempt += 1;
-            } else {
-                let _ = std::fs::remove_file(&temp_output);
-                return Err(i18n::fill(
-                    i18n::t("err_output_too_large"),
-                    &[
-                        &format!("{:.2}", actual_size as f64 / 1_000_000.0),
-                        &format!("{target_mb:.2}"),
-                        &format!("{:.2}", hard_limit_bytes as f64 / 1_000_000.0),
-                        &max_attempts.to_string(),
-                        actual_codec.upper(),
-                        i18n::t("err_encode_too_large"),
-                    ],
-                ));
+                OutputSizeDecision::Retry => {
+                    let _ = std::fs::remove_file(&temp_output);
+                    let fixed_overhead = audio_bytes + overhead_bytes;
+                    current_vkbps = corrected_video_kbps(
+                        current_vkbps,
+                        actual_size,
+                        fixed_overhead,
+                        hard_limit_bytes,
+                        attempt,
+                    );
+                    attempt += 1;
+                }
+                OutputSizeDecision::Fail => {
+                    let _ = std::fs::remove_file(&temp_output);
+                    return Err(i18n::fill(
+                        i18n::t("err_output_too_large"),
+                        &[
+                            &format!("{:.2}", actual_size as f64 / 1_000_000.0),
+                            &format!("{target_mb:.2}"),
+                            &format!("{:.2}", hard_limit_bytes as f64 / 1_000_000.0),
+                            &max_attempts.to_string(),
+                            actual_codec.upper(),
+                            i18n::t("err_encode_too_large"),
+                        ],
+                    ));
+                }
             }
         }
 
@@ -2849,7 +2885,42 @@ mod tests {
     #[test]
     fn container_mux_for_mp4() {
         assert_eq!(container_mux_args("a.mp4"), vec!["-movflags", "+faststart"]);
+        assert_eq!(container_mux_args("a.MP4"), vec!["-movflags", "+faststart"]);
         assert!(container_mux_args("a.mkv").is_empty());
+    }
+
+    #[test]
+    fn output_size_accepts_19_950_000_bytes_without_retry() {
+        for attempt in 1..=2 {
+            assert_eq!(
+                output_size_decision(19_950_000, 20_000_000, attempt, 3),
+                OutputSizeDecision::Accept
+            );
+        }
+    }
+
+    #[test]
+    fn output_size_20_050_000_bytes_retries_and_corrects_bitrate() {
+        assert_eq!(
+            output_size_decision(20_050_000, 20_000_000, 1, 3),
+            OutputSizeDecision::Retry
+        );
+        let corrected = corrected_video_kbps(2000, 20_050_000, 0, 20_000_000, 1);
+        assert!(corrected < 2000);
+        let larger_correction = corrected_video_kbps(2000, 25_000_000, 0, 20_000_000, 1);
+        assert!(larger_correction < corrected);
+    }
+
+    #[test]
+    fn output_size_over_limit_fails_on_third_attempt() {
+        assert_eq!(
+            output_size_decision(20_050_000, 20_000_000, 2, 3),
+            OutputSizeDecision::Retry
+        );
+        assert_eq!(
+            output_size_decision(20_050_000, 20_000_000, 3, 3),
+            OutputSizeDecision::Fail
+        );
     }
 
     #[test]

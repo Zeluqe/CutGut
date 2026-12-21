@@ -406,9 +406,9 @@ impl CutGutApp {
                     crate::log::write(
                         "export",
                         format!(
-                            "done: {} ({:.2} MB)",
+                            "done: {} · {}",
                             path.display(),
-                            size as f64 / 1_000_000.0
+                            plan::format_size_mb_and_mib(size)
                         ),
                     );
                     let state = self.encoding.take();
@@ -430,10 +430,10 @@ impl CutGutApp {
                     self.progress = 100.0;
                     self.stage = t(self.lang, "done").to_string();
                     self.status = format!(
-                        "{}: {} ({:.2} MB)",
+                        "{}: {} · {}",
                         t(self.lang, "done"),
                         path.file_name().unwrap_or_default().to_string_lossy(),
-                        size as f64 / 1_000_000.0
+                        plan::format_size_mb_and_mib(size)
                     );
                     self.last_output = Some(path.clone());
                     self.show_toast_kind(ToastKind::Success, self.status.clone());

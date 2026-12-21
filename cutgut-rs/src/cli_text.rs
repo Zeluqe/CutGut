@@ -24,7 +24,7 @@ Komendy:
 Opcje wspólne:
   --start <s>      Początek (domyślnie 0)
   --end <s>        Koniec (domyślnie długość pliku)
-  --target <MB>    Limit rozmiaru w MB (domyślnie 20)
+  --target <MB>    Limit w MB dziesiętnych (20 MB = 19.07 MiB; domyślnie 20)
   --codec <c>      h264 | hevc | av1 (domyślnie h264)
   --speed <s>      hq | fast | balanced (domyślnie hq)
   --cpu / --gpu    Wymuś enkoder programowy / sprzętowy
@@ -58,7 +58,7 @@ Commands:
 Common options:
   --start <s>      Start (default 0)
   --end <s>        End (default: full file length)
-  --target <MB>    Size limit in MB (default 20)
+  --target <MB>    Size limit in decimal MB (20 MB = 19.07 MiB; default 20)
   --codec <c>      h264 | hevc | av1 (default h264)
   --speed <s>      hq | fast | balanced (default hq)
   --cpu / --gpu    Force software / hardware encoder
@@ -234,9 +234,9 @@ pub fn t(key: &str) -> &'static str {
         }
         "prompt_target" => {
             if pl {
-                "Limit rozmiaru w MB"
+                "Limit rozmiaru w MB dziesiętnych (1 MB = 1 000 000 B)"
             } else {
-                "Size limit in MB"
+                "Size limit in decimal MB (1 MB = 1,000,000 B)"
             }
         }
         "prompt_codec" => {

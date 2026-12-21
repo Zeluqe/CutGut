@@ -9,8 +9,8 @@ use std::path::Path;
 use crate::ffmpeg;
 use crate::i18n;
 
-pub const TARGET_MARGIN: f64 = 0.960;
-pub const TARGET_MARGIN_AV1: f64 = 0.940;
+pub const TARGET_MARGIN: f64 = 0.980;
+pub const TARGET_MARGIN_AV1: f64 = 0.970;
 
 /// Bits per pixel above which a bigger target stops buying quality and starts
 /// asking hardware encoders for a bitrate they refuse to open: a 4 s 360p clip
@@ -291,6 +291,13 @@ pub enum AudioTrackMode {
 
 pub fn get_hard_limit_bytes(target_mb: f64) -> i64 {
     (target_mb * 1_000_000.0) as i64
+}
+
+/// Formats a byte count using decimal MB and its binary MiB equivalent.
+pub fn format_size_mb_and_mib(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    let mib = bytes as f64 / 1_048_576.0;
+    format!("{mb:.2} MB ({mib:.2} MiB)")
 }
 
 pub fn calculate_target_bytes(target_mb: f64, codec: VideoCodec) -> i64 {
@@ -827,10 +834,18 @@ mod tests {
 
     #[test]
     fn av1_uses_stricter_margin() {
+        assert_eq!(calculate_target_bytes(20.0, VideoCodec::H264), 19_600_000);
+        assert_eq!(calculate_target_bytes(20.0, VideoCodec::Av1), 19_400_000);
         assert!(
             calculate_target_bytes(20.0, VideoCodec::Av1)
                 < calculate_target_bytes(20.0, VideoCodec::H264)
         );
+    }
+
+    #[test]
+    fn size_format_shows_decimal_mb_and_binary_mib() {
+        assert_eq!(format_size_mb_and_mib(19_600_000), "19.60 MB (18.69 MiB)");
+        assert_eq!(format_size_mb_and_mib(20_000_000), "20.00 MB (19.07 MiB)");
     }
 
     #[test]

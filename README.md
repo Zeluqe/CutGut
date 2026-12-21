@@ -265,7 +265,7 @@ five-second clip would otherwise ask NVENC for a gigabit per second. After encod
 is measured and the whole thing is retried with a corrected plan if needed.
 
 The full write-up, including measured VMAF numbers for AV1/HEVC/H.264 and the reasoning
-behind the 4% safety margin, is in
+behind the 2% H.264/HEVC and 3% AV1 safety margins, is in
 [docs/EXPORT_QUALITY_AND_HARD_LIMIT.md](docs/EXPORT_QUALITY_AND_HARD_LIMIT.md).
 
 ### Known limitations

@@ -14,6 +14,11 @@
 use super::*;
 use crate::timeline_lod;
 
+fn format_limit_tooltip(mb: f64) -> String {
+    let mib = mb * 1_000_000.0 / 1_048_576.0;
+    format!("{mb:.0} MB = {mib:.2} MiB")
+}
+
 impl CutGutApp {
     pub(super) fn switch_view(&mut self, gallery: bool) {
         if self.show_gallery == gallery {
@@ -1604,11 +1609,19 @@ impl CutGutApp {
                     Vec2::new(bar_width, Self::LIMIT_ROW_HEIGHT),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        let (picked, _response) = widgets::segmented_sized(
+                        let (picked, response) = widgets::segmented_sized(
                             ui,
                             &["10 MB", "20 MB", "50 MB", t(self.lang, "no_limit")],
                             selected,
                             Self::LIMIT_ROW_HEIGHT,
+                        );
+                        response.on_hover_text(
+                            [
+                                format_limit_tooltip(10.0),
+                                format_limit_tooltip(20.0),
+                                format_limit_tooltip(50.0),
+                            ]
+                            .join(" · "),
                         );
                         if let Some(index) = picked {
                             let value = [0, 1, 2, 5][index];
@@ -1722,6 +1735,8 @@ impl CutGutApp {
                     if !response.has_focus() {
                         text = value.to_string();
                     }
+                    let hover_mb = text.parse::<f64>().unwrap_or(value as f64);
+                    response.on_hover_text(format_limit_tooltip(hover_mb));
                 });
             });
         ui.data_mut(|data| data.insert_temp(id, text));

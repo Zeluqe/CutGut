@@ -33,19 +33,20 @@ not silently keep a hardware plan for a software encoder.
 
 ## The byte budget
 
-CutGut uses decimal megabytes, because that is what Discord and the file properties dialog
-show:
+CutGut uses decimal megabytes for the hard limit:
 
 ```text
 hard_limit_bytes = target_mb × 1,000,000
 ```
 
-So 20 MB is exactly 20,000,000 bytes. The first plan leaves a safety margin, because an MP4
-has a `moov` atom, audio packets and keyframe variance that are hard to predict exactly:
+So 20 MB is exactly 20,000,000 bytes. CLI and GUI also show the binary equivalent
+(`1 MiB = 1,048,576 bytes`); Windows Explorer may display binary values with an `MB` label.
+The first plan leaves a safety margin, because an MP4 has a `moov` atom, audio packets and
+keyframe variance that are hard to predict exactly:
 
 ```text
-planning_bytes = hard_limit_bytes × 0.96   (H.264 and HEVC)
-planning_bytes = hard_limit_bytes × 0.94   (AV1)
+planning_bytes = hard_limit_bytes × 0.98   (H.264 and HEVC)
+planning_bytes = hard_limit_bytes × 0.97   (AV1)
 ```
 
 AV1 gets a slightly larger margin because SVT-AV1 and NVENC AV1 VBR can overshoot a little
@@ -162,22 +163,27 @@ cancelled export or a permission error leaves the user's previous file intact.
 Temporary files are cleaned up per job, so a second CutGut instance cannot delete an encode
 that is still running.
 
+MP4 outputs use `-movflags +faststart`, placing the `moov` atom before `mdat` for progressive
+playback. The same muxing helper covers the other MOV-family formats already supported by
+CutGut.
+
 ### When the file is still too large
 
-The file is accepted when its real size is at most 99.5% of the hard limit; the final attempt
-may use the full limit. If the first attempt overshoots, only the video budget is corrected,
-because audio and container overhead are effectively fixed:
+The file is accepted as soon as its real size is at most the hard limit, including on the
+first and second attempts. Only an overshoot triggers another attempt, and only the video
+budget is corrected because audio and container overhead are effectively fixed:
 
 ```text
 measured_video = max(actual_size - audio_bytes - overhead_bytes, 1000)
 target_video   = max(hard_limit_bytes × safety - audio_bytes - overhead_bytes, 1000)
-new_vkbps      = max(floor(current_vkbps × min(target_video / measured_video, 0.95)), 25)
+new_vkbps      = max(floor(current_vkbps × min(target_video / measured_video, 0.98)), 25)
 ```
 
-The safety factor is 0.96 on the second attempt and 0.93 on the third. Each retry starts from
-the original source and keeps the same codec, preset and VBR settings. There are at most three
-attempts. If the file is still over the limit after that, the export fails with the measured
-size and the target in the error. A file over the limit is never reported as a success.
+The safety factor is 0.99 when preparing the second attempt and 0.995 when preparing the
+third. Each retry starts from the original source and keeps the same codec, preset and VBR
+settings. There are at most three attempts. If the file is still over the limit after that,
+the export fails with the measured size and the target in the error. A file over the limit is
+never reported as a success.
 
 ## Remux instead of re-encode
 

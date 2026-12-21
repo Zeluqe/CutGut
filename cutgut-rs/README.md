@@ -61,10 +61,11 @@ Common options: `--start`, `--end`, `--target` (MB), `--codec h264|hevc|av1`,
 
 ## Engine behavior
 
-- Hard limit = `target_mb × 1,000,000` bytes, verified after encoding.
-- AV1 plans to 94% of the limit (SVT-AV1 / NVENC AV1 VBR can overshoot); other codecs use 96%.
+- Hard limit = `target_mb × 1,000,000` bytes, verified after encoding; CLI/GUI also show MiB.
+- AV1 plans to 97% of the limit (SVT-AV1 / NVENC AV1 VBR can overshoot); other codecs use 98%.
+- MP4 outputs use `-movflags +faststart`.
 - Remux (`-c copy`) when the clip already fits and does not need cropping.
-- Up to three attempts, each starting from the source, with the same codec.
+- Up to three attempts, each starting from the source, with the same codec; retry only on overshoot.
 - Hardware encoder detection by a real one-frame encode (NVENC, AMF, CPU), with fallback.
 
 Details: [`../docs/EXPORT_QUALITY_AND_HARD_LIMIT.md`](../docs/EXPORT_QUALITY_AND_HARD_LIMIT.md).
