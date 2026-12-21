@@ -29,31 +29,39 @@ I started building CutGut because editing my own gameplay clips was getting anno
 So I made it.
 
 <p align="center">
-  <a href="docs/INSTALL.md">
-    <img src="https://img.shields.io/badge/Download_%26_Install-2563EB?style=for-the-badge" alt="Download and installation">
-  </a>
-  &nbsp;
-  <a href="docs/TECHNOLOGIES.md">
-    <img src="https://img.shields.io/badge/Technologies-374151?style=for-the-badge" alt="Technologies">
-  </a>
-  &nbsp;
-  <a href="docs/BUILDING.md">
-    <img src="https://img.shields.io/badge/Building_from_Source-374151?style=for-the-badge" alt="Building from source">
-  </a>
-  &nbsp;
-  <a href="docs/ADVANCED.md">
-    <img src="https://img.shields.io/badge/Advanced_Docs-374151?style=for-the-badge" alt="Advanced documentation">
-  </a>
+  <a href="docs/INSTALL.md"><img src="https://img.shields.io/badge/-Download%20%26%20Install-0078D6?style=for-the-badge" alt="Download &amp; Install"></a>
+</p>
+<p align="center">
+  <a href="docs/BUILDING.md">Building from source</a> ·
+  <a href="docs/ADVANCED.md">Advanced documentation</a>
 </p>
 
 ## What can you do with CutGut?
 
-- **Find your clips easily**
-- **Cut out the good parts**
-- **Get the right format**
-- **Keep files under a size limit**
-- **Save moments you almost missed**
-- **Control your audio**
+- **Find your clips easily** – recordings are grouped by game, with thumbnails, search and favourites.
+- **Cut out the good parts** – trim your recordings and fine-tune the start and end down to individual frames.
+- **Get the right format** – crop clips for TikTok, YouTube Shorts, Instagram or wherever you want to share them.
+- **Keep files under a size limit** – make your clips fit Discord's 20 MB limit or any other target you choose.
+- **Save moments you almost missed** – use Instant Replay to save the last few seconds of gameplay with a shortcut.
+- **Control your audio** – adjust individual audio tracks, mute what you don't need or mix everything together.
+
+## Technologies
+
+| Area | Technologies |
+|---|---|
+| Core | Rust |
+| Interface | eframe / egui |
+| Media | FFmpeg |
+| Windows | Windows APIs |
+| Linux | Wayland, KDE Plasma, gpu-screen-recorder, VA-API |
+
+## Documentation
+
+- [Download and installation](docs/INSTALL.md)
+- [Building from source](docs/BUILDING.md)
+- [Advanced documentation](docs/ADVANCED.md)
+- [Recorder](docs/RECORDER.md)
+- [Export quality and hard limit](docs/EXPORT_QUALITY_AND_HARD_LIMIT.md)
 
 ## License
 

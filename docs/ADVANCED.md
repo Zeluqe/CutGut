@@ -3,23 +3,9 @@
 ## Documentation
 
 - [Download and installation](INSTALL.md)
-- [Technologies](TECHNOLOGIES.md)
 - [Building from source](BUILDING.md)
 - [Export quality and hard limit](EXPORT_QUALITY_AND_HARD_LIMIT.md)
 - [Recorder](RECORDER.md)
-
-## About
-
-CutGut is a solo project built around something I wanted to use myself. It's still evolving, and I'm making it better with every update.
-
-## Features
-
-- **Find your clips easily** – recordings are grouped by game, with thumbnails, search and favourites. No more digging through folders and trying to remember filenames.
-- **Cut out the good parts** – trim your recordings and fine-tune the start and end down to individual frames.
-- **Get the right format** – crop your clips for TikTok, YouTube Shorts, Instagram or wherever you want to share them.
-- **Keep files under a size limit** – make your clips fit Discord's 20 MB limit or any other target you choose.
-- **Save moments you almost missed** – use Instant Replay to save the last few seconds of gameplay with a shortcut.
-- **Control your audio** – adjust individual audio tracks, mute what you don't need or mix everything together.
 
 ## What it does
 

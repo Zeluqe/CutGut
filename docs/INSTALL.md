@@ -27,7 +27,6 @@ CutGut supports Windows 10/11. Linux-specific requirements are in [Linux port](#
 
 ## Linux port
 
-> **CutGut supports Windows 10/11 and has a native Linux port** for Wayland / KDE Plasma.
 > The project is developed in [Zeluqe/CutGut](https://github.com/Zeluqe/CutGut).
 > [Linux port](#linux-port) lists Linux-specific behavior; Windows and advanced technical
 > documentation is in [Advanced documentation](ADVANCED.md).
