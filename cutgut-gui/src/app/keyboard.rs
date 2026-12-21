@@ -568,6 +568,7 @@ impl KeyboardEditor {
                         self.clips_tab = false;
                     }
                 }
+                // The Clips tab edits the global recorder hotkey.
                 if context_chip(ui, t(lang, "kb_clips"), self.clips_tab, palette) {
                     self.clips_tab = true;
                 }

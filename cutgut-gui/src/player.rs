@@ -18,17 +18,6 @@ unsafe extern "system" {
     fn timeEndPeriod(period: u32) -> u32;
 }
 
-/// Reference-counted switch to the system timer's 1 ms resolution.
-///
-/// Frames are paced with `park_timeout`, and Windows rounds those waits up to the
-/// current timer tick — 15.6 ms by default, which is more than a whole frame at
-/// 60 fps. Without this the preview judders no matter how fast the decoder is.
-/// The resolution is raised by the first live guard and restored when the last
-/// one drops, so idle/tray time does not pay for the finer timer tick.
-pub struct TimerResolution {
-    _active: bool,
-}
-
 #[cfg(windows)]
 const TIMERR_NOERROR: u32 = 0;
 
@@ -48,11 +37,19 @@ fn timer_active_after_raise() -> bool {
     state.1
 }
 
-#[cfg(not(windows))]
-fn timer_active_after_raise() -> bool {
-    false
+/// Reference-counted switch to the system timer's 1 ms resolution.
+///
+/// Frames are paced with `park_timeout`, and Windows rounds those waits up to the
+/// current timer tick — 15.6 ms by default, which is more than a whole frame at
+/// 60 fps. Without this the preview judders no matter how fast the decoder is.
+/// The resolution is raised by the first live guard and restored when the last
+/// one drops, so idle/tray time does not pay for the finer timer tick.
+#[cfg(windows)]
+pub struct TimerResolution {
+    _active: bool,
 }
 
+#[cfg(windows)]
 impl TimerResolution {
     pub fn raise() -> Self {
         Self {
@@ -61,19 +58,30 @@ impl TimerResolution {
     }
 }
 
+#[cfg(windows)]
 impl Drop for TimerResolution {
     fn drop(&mut self) {
-        #[cfg(windows)]
-        {
-            let mut state = timer_state().lock().unwrap_or_else(|e| e.into_inner());
-            state.0 = state.0.saturating_sub(1);
-            if state.0 == 0 && state.1 {
-                unsafe {
-                    timeEndPeriod(1);
-                }
-                state.1 = false;
+        let mut state = timer_state().lock().unwrap_or_else(|e| e.into_inner());
+        state.0 = state.0.saturating_sub(1);
+        if state.0 == 0 && state.1 {
+            unsafe {
+                timeEndPeriod(1);
             }
+            state.1 = false;
         }
+    }
+}
+
+/// Frame pacing guard. There is nothing to switch on this platform:
+/// `park_timeout` waits are not rounded up to a coarse system timer tick,
+/// so raising a timer resolution would only add wakeups.
+#[cfg(not(windows))]
+pub struct TimerResolution;
+
+#[cfg(not(windows))]
+impl TimerResolution {
+    pub fn raise() -> Self {
+        Self
     }
 }
 
@@ -300,7 +308,15 @@ pub struct Player {
     retired_audio: Vec<JoinHandle<()>>,
     position: Option<f64>,
     volume: Arc<AtomicU32>,
+    /// The running sound stream no longer matches the volume or the tracks
+    /// the player holds: `poll` rebuilds it, throttled.
+    audio_dirty: bool,
+    last_audio_rebuild: Instant,
 }
+
+/// A slider drag sends a value every frame and every stream costs two
+/// processes, so the sound is rebuilt at most this often.
+const AUDIO_REBUILD_EVERY: Duration = Duration::from_millis(120);
 
 impl Player {
     pub fn new(ctx: egui::Context) -> Self {
@@ -312,14 +328,25 @@ impl Player {
             retired_audio: Vec::new(),
             position: None,
             volume: Arc::new(AtomicU32::new(1.0_f32.to_bits())),
+            audio_dirty: false,
+            last_audio_rebuild: Instant::now(),
         }
     }
 
+    /// Levels are baked into the decoder's filter graph, so a change only
+    /// reaches the ears with a new stream; `poll` builds it.
     pub fn set_volume(&mut self, percent: f32) {
-        self.volume.store(
-            (percent / 100.0).clamp(0.0, 1.0).to_bits(),
-            Ordering::Relaxed,
-        );
+        let level = (percent / 100.0).clamp(0.0, 1.0);
+        #[cfg(not(windows))]
+        let previous = f32::from_bits(self.volume.load(Ordering::Relaxed));
+        self.volume.store(level.to_bits(), Ordering::Relaxed);
+        // Linux bakes the gain into the decoder's filter graph, so the running
+        // stream has to be rebuilt; Windows applies it per buffer in
+        // `audio::run`, where a rebuild would only restart playback.
+        #[cfg(not(windows))]
+        if (level - previous).abs() > 0.001 {
+            self.audio_dirty = true;
+        }
     }
 
     pub fn position(&self) -> Option<f64> {
@@ -595,7 +622,48 @@ impl Player {
             }
             return;
         }
+        // The stream itself is rebuilt by `poll`: a slider drag sends a value
+        // every frame and every stream costs two processes.
+        self.audio_dirty = true;
+    }
+
+    /// Rebuilds the sound stream once the volume or the tracks changed.
+    ///
+    /// Both are baked into the decoder's filter graph, so nothing short of a
+    /// new stream reaches the ears; the picture is never touched.
+    fn apply_audio_change(&mut self) {
+        if !self.audio_dirty || self.last_audio_rebuild.elapsed() < AUDIO_REBUILD_EVERY {
+            return;
+        }
+        let Some(session) = self.session.as_mut() else {
+            self.audio_dirty = false;
+            return;
+        };
+        let tracks = session.tracks.clone();
+        if let Some((_, _, rate)) = session.audio_only {
+            let path = session.source.clone();
+            let end = session.span.1;
+            let position = self.position.unwrap_or(session.span.0);
+            self.audio_dirty = false;
+            self.last_audio_rebuild = Instant::now();
+            self.start_audio(&path, position, end, rate, tracks);
+            return;
+        }
+        if tracks.as_ref().is_some_and(|list| list.is_empty()) {
+            self.audio_dirty = false;
+            return;
+        }
+        self.audio_dirty = false;
+        self.last_audio_rebuild = Instant::now();
         let rate = PlaybackRate::from_scale(scale_of(&session.rate));
+        crate::log::write(
+            "player",
+            format!(
+                "sound rebuilt at volume {:.0}% · tracks {:?}",
+                f32::from_bits(self.volume.load(Ordering::Relaxed)) * 100.0,
+                tracks
+            ),
+        );
         if session.audio_stop.is_none() && session.pending_audio.is_none() {
             // Nothing was playing (every track was deselected): start a
             // plain stream at the picture, no handover needed.
@@ -609,7 +677,7 @@ impl Player {
                     start: picture_media(session, Instant::now()),
                     end: session.span.1,
                     rate,
-                    tracks: tracks.clone(),
+                    tracks,
                     clock: session.clock.clone(),
                     cursor: session.cursor.clone(),
                     handover: None,
@@ -676,6 +744,8 @@ impl Player {
         }
         self.position = None;
         self.timer = None;
+        // Whatever the next stream is built with is what the player holds.
+        self.audio_dirty = false;
         self.retired.retain(|(video, audio)| {
             !video.is_finished() || audio.as_ref().is_some_and(|thread| !thread.is_finished())
         });
@@ -715,6 +785,7 @@ impl Player {
     }
 
     pub fn poll(&mut self) -> Option<Frame> {
+        self.apply_audio_change();
         self.swap_audio_if_ready();
         let session = self.session.as_mut()?;
         if let Some((start, end, _)) = session.audio_only {
@@ -785,21 +856,19 @@ fn spawn_audio(ctx: egui::Context, volume: Arc<AtomicU32>, job: AudioJob) -> Joi
             job.decoder,
         );
         #[cfg(not(windows))]
-        {
-            let _ = volume;
-            play_audio(
-                &job.path,
-                job.start,
-                job.end,
-                job.rate,
-                job.tracks,
-                job.clock,
-                job.cursor,
-                job.handover,
-                job.stop,
-                job.decoder,
-            );
-        }
+        play_audio(
+            &job.path,
+            job.start,
+            job.end,
+            job.rate,
+            job.tracks,
+            volume,
+            job.clock,
+            job.cursor,
+            job.handover,
+            job.stop,
+            job.decoder,
+        );
         ctx.request_repaint();
     })
 }
@@ -1028,6 +1097,7 @@ fn play_audio(
     end: f64,
     rate: PlaybackRate,
     tracks: Option<TrackMix>,
+    volume: Arc<AtomicU32>,
     clock: Arc<OnceLock<Instant>>,
     cursor: Arc<Mutex<Option<Cursor>>>,
     handover: Option<Handover>,
@@ -1059,39 +1129,87 @@ fn play_audio(
         return;
     }
     let remaining = (end - from).max(0.05);
-    let mut command = cutgut::ffmpeg::command(&cutgut::ffmpeg::ffplay_path());
-    // ffplay cannot sum several tracks (no filter_complex); on this
-    // fallback path the first selected track is the one that plays.
-    let map_arg = tracks
-        .as_ref()
-        .and_then(|list| list.first())
-        .map(|(only, _gain)| format!("0:a:{only}"));
-    let mut args: Vec<String> = vec![
-        "-nodisp".into(),
-        "-vn".into(),
-        "-autoexit".into(),
-        "-loglevel".into(),
-        "quiet".into(),
-        "-ss".into(),
-        format!("{from:.6}"),
-        "-t".into(),
-        format!("{remaining:.6}"),
-    ];
-    if let Some(map) = map_arg {
-        args.extend(["-map".into(), map]);
+    // ffplay has neither `-map` nor a filter graph, so it cannot pick or sum
+    // tracks: ffmpeg mixes the selected ones into a WAV stream and ffplay
+    // only plays what it is handed.
+    let mix: Vec<(u32, f32)> = match tracks {
+        Some(list) if !list.is_empty() => list,
+        _ => vec![(0, 100.0)],
+    };
+    let master = f32::from_bits(volume.load(Ordering::Relaxed));
+    let tempo = rate.audio_filter(remaining);
+    let mut graph = String::new();
+    for (index, (ordinal, gain)) in mix.iter().enumerate() {
+        let level = (gain / 100.0) * master;
+        graph.push_str(&format!("[0:a:{ordinal}]volume={level:.4}[t{index}];"));
     }
-    args.extend(["-af".into(), rate.audio_filter(remaining), path.to_string()]);
-    command
-        .args(&args)
+    if mix.len() == 1 {
+        graph.push_str(&format!("[t0]{tempo}[aout]"));
+    } else {
+        let inputs: String = (0..mix.len()).map(|index| format!("[t{index}]")).collect();
+        graph.push_str(&format!(
+            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[mixed];[mixed]{tempo}[aout]",
+            mix.len()
+        ));
+    }
+
+    let mixer = Process::default();
+    let seek = format!("{from:.6}");
+    let span = format!("{remaining:.6}");
+    let mut mixer_command = cutgut::ffmpeg::command(&cutgut::ffmpeg::ffmpeg_path());
+    mixer_command
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "quiet",
+            "-ss",
+            &seek,
+            "-t",
+            &span,
+            "-i",
+            path,
+            "-filter_complex",
+            &graph,
+            "-map",
+            "[aout]",
+            "-f",
+            "wav",
+            "-c:a",
+            "pcm_s16le",
+            "pipe:1",
+        ])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if mixer.spawn(&mut mixer_command).is_err() {
+        return;
+    }
+    let Some(stream) = mixer.stdout() else {
+        mixer.finish();
+        return;
+    };
+    let mut command = cutgut::ffmpeg::command(&cutgut::ffmpeg::ffplay_path());
+    command
+        .args([
+            "-nodisp",
+            "-vn",
+            "-autoexit",
+            "-loglevel",
+            "quiet",
+            "-f",
+            "wav",
+            "pipe:0",
+        ])
+        .stdin(Stdio::from(stream))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     if process.spawn(&mut command).is_ok() {
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(10));
         }
-        process.finish();
     }
+    process.finish();
+    mixer.finish();
 }
 
 impl Drop for Player {

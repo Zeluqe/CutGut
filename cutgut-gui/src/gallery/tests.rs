@@ -98,7 +98,14 @@ fn overlapping_recording_folders_list_each_clip_once() {
         |(groups, _), finished| {
             assert!(finished);
             assert_eq!(groups.len(), 1);
+            // Windows groups a whole top-level folder under its own name;
+            // elsewhere the clip is grouped by the folder that holds it, so a
+            // nested library keeps its sessions apart. The second root must
+            // not list the clip again on either platform.
+            #[cfg(windows)]
             assert_eq!(groups[0].0, "Match");
+            #[cfg(not(windows))]
+            assert_eq!(groups[0].0, "Session");
             assert_eq!(groups[0].1.len(), 1);
             assert_eq!(groups[0].1[0].path, clip);
             true
@@ -129,19 +136,21 @@ fn a_custom_game_override_moves_a_desktop_clip() {
 #[test]
 fn clip_navigation_follows_the_filtered_gallery_order() {
     let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
-    let clip = |path: &str| Clip {
+    let clip = |path: &str, mtime: u64| Clip {
         path: PathBuf::from(path),
         group: "Game".into(),
         size: 0,
-        mtime: 0,
+        mtime,
     };
     gallery.groups.push((
         "Game".into(),
-        vec![clip("one.mp4"), clip("two.mp4"), clip("three.mp4")],
+        vec![clip("one.mp4", 1), clip("two.mp4", 2), clip("three.mp4", 3)],
     ));
     gallery
         .groups
-        .push(("Other".into(), vec![clip("four.mp4")]));
+        .push(("Other".into(), vec![clip("four.mp4", 4)]));
+    // Oldest first, so the pushed order is also the displayed order.
+    gallery.set_sort(0, false);
     let selected = Path::new("three.mp4");
     let (previous, next) = gallery.neighbors(selected, Lang::En);
     assert_eq!(previous.unwrap().path, Path::new("two.mp4"));
@@ -151,6 +160,113 @@ fn clip_navigation_follows_the_filtered_gallery_order() {
     let (previous, next) = gallery.neighbors(selected, Lang::En);
     assert_eq!(previous.unwrap().path, Path::new("one.mp4"));
     assert!(next.is_none());
+}
+
+#[test]
+fn recorder_clip_names_sort_newest_first_across_groups() {
+    let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+    let clip = |path: &str, group: &str| Clip {
+        path: PathBuf::from(path),
+        group: group.into(),
+        size: 0,
+        mtime: 0,
+    };
+    gallery.groups.push((
+        "Desktop".into(),
+        vec![clip(
+            "/clips/Desktop/Desktop_20261216-220537_62s.mkv",
+            "Desktop",
+        )],
+    ));
+    gallery.groups.push((
+        "Necesse".into(),
+        vec![clip(
+            "/clips/Necesse/Necesse_20261216-221000_30s.mkv",
+            "Necesse",
+        )],
+    ));
+    let names = |gallery: &Gallery| -> Vec<String> {
+        gallery
+            .sections(Lang::En)
+            .into_iter()
+            .flat_map(|section| section.clips)
+            .map(|clip| clip.name())
+            .collect()
+    };
+    let newest_first = vec![
+        "Necesse_20261216-221000_30s.mkv".to_string(),
+        "Desktop_20261216-220537_62s.mkv".to_string(),
+    ];
+    // The stamp in the file name wins over the scan order, so the newer
+    // clip leads even though its group was scanned second.
+    gallery.set_sort(0, true);
+    assert_eq!(names(&gallery), newest_first);
+    // The flat view is one sorted list, not group after group.
+    gallery.group_by = GroupBy::None;
+    assert_eq!(names(&gallery), newest_first);
+}
+
+#[test]
+fn date_sort_splits_a_category_around_a_clip_from_another() {
+    let mut gallery = Gallery::new(Vec::new(), egui::Context::default());
+    let clip = |path: &str, group: &str| Clip {
+        path: PathBuf::from(path),
+        group: group.into(),
+        size: 0,
+        mtime: 0,
+    };
+    gallery.groups.push((
+        "Counter-Strike 2".into(),
+        vec![
+            clip(
+                "/clips/Counter-Strike 2/CS_20261216-220000_30s.mkv",
+                "Counter-Strike 2",
+            ),
+            clip(
+                "/clips/Counter-Strike 2/CS_20261216-230000_30s.mkv",
+                "Counter-Strike 2",
+            ),
+        ],
+    ));
+    gallery.groups.push((
+        "Fortnite".into(),
+        vec![clip(
+            "/clips/Fortnite/FN_20261216-221500_30s.mkv",
+            "Fortnite",
+        )],
+    ));
+    gallery.group_by = GroupBy::Game;
+    gallery.set_sort(0, true);
+    let layout: Vec<(String, Vec<String>)> = gallery
+        .sections(Lang::En)
+        .into_iter()
+        .map(|section| {
+            (
+                section.name.to_string(),
+                section.clips.iter().map(|clip| clip.name()).collect(),
+            )
+        })
+        .collect();
+    // Newest first across the whole gallery, and no section mixes two
+    // categories: the Fortnite clip recorded between the CS clips splits
+    // the CS category instead of being pushed below it.
+    assert_eq!(
+        layout,
+        vec![
+            (
+                "Counter-Strike 2".to_string(),
+                vec!["CS_20261216-230000_30s.mkv".to_string()]
+            ),
+            (
+                "Fortnite".to_string(),
+                vec!["FN_20261216-221500_30s.mkv".to_string()]
+            ),
+            (
+                "Counter-Strike 2".to_string(),
+                vec!["CS_20261216-220000_30s.mkv".to_string()]
+            ),
+        ]
+    );
 }
 
 #[test]

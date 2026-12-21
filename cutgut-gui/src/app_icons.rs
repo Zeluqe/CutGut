@@ -44,6 +44,7 @@ pub fn cache_dir() -> PathBuf {
     crate::settings::config_dir().join("app-icons")
 }
 
+#[allow(dead_code)]
 pub fn cache_path(name: &str) -> PathBuf {
     cache_dir().join(format!("{}.png", slug(name)))
 }
@@ -60,6 +61,7 @@ pub fn generation() -> u64 {
 /// whether a PNG is available afterwards. Cheap when already cached:
 /// a single `is_file` check, which is what makes it safe to call from
 /// the recorder's continuous scans.
+#[allow(dead_code)]
 pub fn ensure_cached(name: &str, exe: &Path) -> bool {
     let path = cache_path(name);
     if path.is_file() {
@@ -103,6 +105,7 @@ pub fn request(name: &str) -> bool {
     false
 }
 
+#[allow(dead_code)]
 fn save_icon_png(source: &Path, icon_index: i32, path: &Path) -> bool {
     #[cfg(windows)]
     {
@@ -152,6 +155,7 @@ mod shortcut {
     pub(super) struct Entry {
         /// Normalized file stem, see [`key`].
         pub(super) key: String,
+        #[cfg_attr(not(windows), allow(dead_code))]
         pub(super) path: PathBuf,
     }
 

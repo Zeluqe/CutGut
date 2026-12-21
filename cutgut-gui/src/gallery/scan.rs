@@ -18,6 +18,7 @@ use eframe::egui::{Pos2, Rect};
 
 use crate::game_icons;
 
+use super::usage::clip_sidecar_path;
 use super::{dated_name, original_export_name, GalleryScan, GameCache, Groups, OUTPUT_GROUP};
 
 pub(super) fn scan_gallery(
@@ -50,6 +51,7 @@ pub(super) fn scan_gallery(
     if cancel.load(Ordering::Relaxed) {
         return;
     }
+    let groups = regroup_by_recorded_game(groups);
     let exports = if output.as_os_str().is_empty() {
         Vec::new()
     } else {
@@ -316,6 +318,32 @@ pub(super) fn chip_insertion_index(rects: &[(String, Rect)], center: Pos2, dragg
         }
     }
     others.len()
+}
+
+/// A clip CutGut recorded knows which game was in front when it was saved;
+/// the folder it happens to sit in says nothing about that. Clips without a
+/// manifest keep the folder they were found in.
+fn regroup_by_recorded_game(folders: Vec<(String, Vec<Clip>)>) -> Vec<(String, Vec<Clip>)> {
+    let mut buckets: Vec<(String, Vec<Clip>)> = Vec::new();
+    for (folder, clips) in folders {
+        for mut clip in clips {
+            let name = recorded_game(&clip.path).unwrap_or_else(|| folder.clone());
+            clip.group = name.clone();
+            match buckets.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, existing)) => existing.push(clip),
+                None => buckets.push((name, vec![clip])),
+            }
+        }
+    }
+    buckets
+}
+
+/// The game label the recorder wrote next to the clip.
+fn recorded_game(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(clip_sidecar_path(path)).ok()?;
+    let manifest: cutgut::clipcap::ClipManifest = serde_json::from_slice(&bytes).ok()?;
+    let label = manifest.label.trim();
+    (!label.is_empty()).then(|| label.to_owned())
 }
 
 pub(super) fn group_games(folders: Vec<(String, Vec<Clip>)>) -> Vec<(String, Vec<Clip>)> {

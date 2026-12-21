@@ -550,11 +550,24 @@ impl Default for Settings {
 }
 
 pub fn config_dir() -> PathBuf {
+    // Windows keeps the ini in the roaming profile; everywhere else the
+    // freedesktop XDG config dir.
+    #[cfg(windows)]
     let base = std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("USERPROFILE")
                 .map(|h| PathBuf::from(h).join("AppData").join("Roaming"))
+        })
+        .unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| PathBuf::from(home).join(".config"))
         })
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("CutGut")
@@ -980,10 +993,12 @@ background_blur=99
         assert_eq!(restored.recorder, settings.recorder);
         assert_eq!(restored.recorder.encoder_name(), "nvenc");
         // Defaults: recorder off until the user opts in; the auto-
-        // monitor follow defaults on (absent key included).
+        // monitor follow defaults on (absent key included); games-only
+        // capture stays off until it is asked for.
         let fresh = Settings::default();
         assert!(!fresh.recorder.enabled);
         assert!(fresh.recorder.monitor_follow_focus);
+        assert!(!fresh.recorder.only_in_games);
         // Audio list parsing: trim/case/`.exe` normalized, junk dropped.
         let mut lists = RecorderSettings::default();
         lists.read("recorder_audio_include", " Chrome.exe ; ;SPOTIFY;");

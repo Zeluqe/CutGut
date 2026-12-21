@@ -807,6 +807,26 @@ impl CutGutApp {
                         }
                     }
                 });
+                // The desktop owns the shortcut: its editor can rebind it, so
+                // what is in effect may differ from the combination above.
+                #[cfg(target_os = "linux")]
+                if let Some(bound) = self.recorder_bound_hotkey.as_deref() {
+                    let asked =
+                        crate::recorder_hotkey::portal_trigger(&self.settings.recorder.hotkey)
+                            .unwrap_or_default();
+                    let same = !asked.is_empty()
+                        && bound
+                            .replace(' ', "")
+                            .eq_ignore_ascii_case(&asked.replace(' ', ""));
+                    if !same {
+                        let text = if bound.trim().is_empty() {
+                            t(lang, "recorder_hotkey_unavailable").to_string()
+                        } else {
+                            t(lang, "recorder_hotkey_bound").replace("{keys}", bound)
+                        };
+                        ui.label(RichText::new(text).size(11.5).color(palette.muted));
+                    }
+                }
                 settings_row(ui, t(lang, "recorder_seconds"), |ui| {
                     // 10 s to 5 min on a slider: the value applies live
                     // while dragging, and the recorder restarts once when
@@ -887,7 +907,7 @@ impl CutGutApp {
                         }
                     });
                 });
-                if self.settings.recorder.monitor < 0 {
+                if cfg!(windows) && self.settings.recorder.monitor < 0 {
                     // Auto is an option, not a fixed behaviour: with the
                     // follow switch off, auto resolves once at recorder
                     // start; on, capture moves to the focused window's
@@ -1566,6 +1586,7 @@ impl CutGutApp {
             Status::UpToDate => ("update_current", palette.good),
             Status::LocalAhead => ("update_local_ahead", palette.good),
             Status::Available(_) => ("update_available", palette.accent),
+            Status::Unsupported => ("update_unsupported", palette.muted),
             Status::Failed(_) => ("update_failed", palette.danger),
         };
         let available = match &self.update_status {
@@ -2542,15 +2563,15 @@ fn folder_picker(title: &str, path: Option<&str>) -> rfd::FileDialog {
     }
 }
 
-/// Opens a settings folder in Explorer; a missing folder becomes a toast
-/// instead of a silent no-op.
+/// Opens a settings folder in the file manager; a missing folder becomes a
+/// toast instead of a silent no-op.
 fn open_settings_folder(path: &str, lang: Lang) -> Option<String> {
     let folder = Path::new(path);
     if !folder.is_dir() {
         return Some(t(lang, "folder_missing").to_owned());
     }
-    match std::process::Command::new("explorer").arg(folder).spawn() {
-        Ok(_) => None,
+    match crate::shell::open_folder(folder) {
+        Ok(()) => None,
         Err(error) => Some(format!("{} · {error}", t(lang, "open_failed"))),
     }
 }

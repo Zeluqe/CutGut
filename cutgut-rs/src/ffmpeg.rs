@@ -31,6 +31,7 @@ const SUPPORT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const REMUX_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub fn command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new(program);
     #[cfg(windows)]
     {
@@ -43,6 +44,7 @@ pub fn command(program: &str) -> Command {
 /// [`command`] at below-normal priority (see
 /// [`below_normal_creation_flags`]).
 pub fn below_normal_command(program: &str) -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = command(program);
     #[cfg(windows)]
     {
@@ -174,6 +176,12 @@ fn find_binary(name: &str) -> Option<String> {
     }
 
     None
+}
+
+/// Where a first-run setup should put a managed FFmpeg install so the
+/// engine finds it: the first directory `managed_binary_dirs` searches.
+pub fn managed_binary_dir() -> Option<PathBuf> {
+    managed_binary_dirs().into_iter().next()
 }
 
 /// True when both binaries the engine needs can be found.
@@ -439,6 +447,35 @@ fn nvenc_cache() -> &'static Mutex<HashMap<String, Vec<String>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn is_vaapi_encoder(encoder_name: &str) -> bool {
+    encoder_name.to_ascii_lowercase().ends_with("_vaapi")
+}
+
+/// First sorted `/dev/dri/renderD*` node on Linux/Unix.
+pub fn vaapi_device() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
+            .ok()?
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                if name.starts_with("renderD") {
+                    Some(format!("/dev/dri/{name}"))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        nodes.sort();
+        nodes.into_iter().next()
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
 /// Verifies an encoder by actually encoding a single 256x256 frame, in the
 /// same 8-bit 4:2:0 format every export asks for: NVENC refuses anything
 /// else ("YUV444P not supported", "No capable devices found"), so probing
@@ -450,24 +487,55 @@ pub fn probe_encoder(encoder_name: &str) -> Result<(), String> {
         return value.clone();
     }
 
-    let args: Vec<String> = [
-        "-y",
-        "-hide_banner",
-        "-f",
-        "lavfi",
-        "-i",
-        "color=c=black:s=256x256:d=0.04",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:v",
-        encoder_name,
-        "-f",
-        "null",
-        "-",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let args: Vec<String> = if is_vaapi_encoder(encoder_name) {
+        let Some(device) = vaapi_device() else {
+            let result = Err("no /dev/dri/renderD* device found".to_string());
+            support_cache()
+                .lock()
+                .unwrap()
+                .insert(encoder_name.to_string(), result.clone());
+            return result;
+        };
+        [
+            "-y",
+            "-hide_banner",
+            "-vaapi_device",
+            device.as_str(),
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x256:d=0.04",
+            "-vf",
+            "format=nv12,hwupload",
+            "-c:v",
+            encoder_name,
+            "-f",
+            "null",
+            "-",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    } else {
+        [
+            "-y",
+            "-hide_banner",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=256x256:d=0.04",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            encoder_name,
+            "-f",
+            "null",
+            "-",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+    };
 
     let result = match run_process_timeout_capped(
         &ffmpeg_path(),
@@ -688,6 +756,9 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
             if prefer_hardware && test_encoder_support("av1_amf") {
                 return resolved("av1_amf", codec, true, false, None);
             }
+            if cfg!(unix) && prefer_hardware && test_encoder_support("av1_vaapi") {
+                return resolved("av1_vaapi", codec, true, false, None);
+            }
             if test_encoder_support("libsvtav1") {
                 return resolved(
                     "libsvtav1",
@@ -695,9 +766,14 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                     false,
                     prefer_hardware,
                     prefer_hardware.then(|| {
+                        let probed = if cfg!(unix) && vaapi_device().is_some() {
+                            "av1_vaapi"
+                        } else {
+                            "av1_nvenc"
+                        };
                         format!(
                             "GPU does not support hardware AV1 encoding ({}) — using CPU (libsvtav1).",
-                            encoder_unavailable("av1_nvenc")
+                            encoder_unavailable(probed)
                         )
                     }),
                 );
@@ -709,6 +785,15 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                     true,
                     true,
                     Some("AV1 encoder unavailable — switched to HEVC NVENC.".into()),
+                );
+            }
+            if cfg!(unix) && prefer_hardware && test_encoder_support("hevc_vaapi") {
+                return resolved(
+                    "hevc_vaapi",
+                    VideoCodec::Hevc,
+                    true,
+                    true,
+                    Some("AV1 encoder unavailable — switched to HEVC VA-API.".into()),
                 );
             }
             resolved(
@@ -726,6 +811,9 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
             if prefer_hardware && test_encoder_support("hevc_amf") {
                 return resolved("hevc_amf", codec, true, false, None);
             }
+            if cfg!(unix) && prefer_hardware && test_encoder_support("hevc_vaapi") {
+                return resolved("hevc_vaapi", codec, true, false, None);
+            }
             if test_encoder_support("libx265") {
                 return resolved(
                     "libx265",
@@ -733,9 +821,14 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                     false,
                     prefer_hardware,
                     prefer_hardware.then(|| {
+                        let probed = if cfg!(unix) && vaapi_device().is_some() {
+                            "hevc_vaapi"
+                        } else {
+                            "hevc_nvenc"
+                        };
                         format!(
                             "GPU does not support hardware HEVC encoding ({}) — using CPU (libx265).",
-                            encoder_unavailable("hevc_nvenc")
+                            encoder_unavailable(probed)
                         )
                     }),
                 );
@@ -755,13 +848,21 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
             if prefer_hardware && test_encoder_support("h264_amf") {
                 return resolved("h264_amf", codec, true, false, None);
             }
+            if cfg!(unix) && prefer_hardware && test_encoder_support("h264_vaapi") {
+                return resolved("h264_vaapi", codec, true, false, None);
+            }
             resolved(
                 "libx264",
                 codec,
                 false,
                 prefer_hardware,
                 prefer_hardware.then(|| {
-                    "No hardware H.264 encoder (NVENC/AMF) — using CPU (libx264).".to_string()
+                    if cfg!(unix) {
+                        "No hardware H.264 encoder (NVENC/AMF/VA-API) — using CPU (libx264)."
+                            .to_string()
+                    } else {
+                        "No hardware H.264 encoder (NVENC/AMF) — using CPU (libx264).".to_string()
+                    }
                 }),
             )
         }
@@ -1121,6 +1222,25 @@ pub fn build_encoder_video_args(
             format!("{bufsize}k"),
             s("-pix_fmt"),
             s("yuv420p"),
+        ];
+    }
+
+    if enc.contains("vaapi") {
+        let maxrate = (v_kbps as f64 * 1.5) as i32;
+        let bufsize = (v_kbps as f64 * 2.0) as i32;
+        // Frames are uploaded to VA-API surfaces via `format=nv12,hwupload`,
+        // so `-pix_fmt yuv420p` must not be forced here.
+        return vec![
+            s("-c:v"),
+            s(encoder_name),
+            s("-rc_mode"),
+            s("VBR"),
+            s("-b:v"),
+            format!("{v_kbps}k"),
+            s("-maxrate"),
+            format!("{maxrate}k"),
+            s("-bufsize"),
+            format!("{bufsize}k"),
         ];
     }
 
@@ -1903,9 +2023,25 @@ pub fn encode_video_with_game_mode(
             }
         }
 
-        let vf_args: Vec<String> = match &filter_str {
-            Some(f) => vec!["-vf".into(), f.clone()],
-            None => Vec::new(),
+        let is_vaapi = is_vaapi_encoder(&encoder_name);
+        let vaapi_args: Vec<String> = if is_vaapi {
+            vaapi_device()
+                .map(|device| vec!["-vaapi_device".into(), device])
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let vf_args: Vec<String> = if is_vaapi {
+            let chain = match &filter_str {
+                Some(f) => format!("{f},format=nv12,hwupload"),
+                None => "format=nv12,hwupload".to_string(),
+            };
+            vec!["-vf".into(), chain]
+        } else {
+            match &filter_str {
+                Some(f) => vec!["-vf".into(), f.clone()],
+                None => Vec::new(),
+            }
         };
         // A tone-mapped export is plain SDR, so it has to say so: untagged frames
         // are guessed by players, and players guess badly.
@@ -1949,6 +2085,8 @@ pub fn encode_video_with_game_mode(
                 format!("NVIDIA NVENC {}", actual_codec.upper())
             } else if encoder_name.contains("amf") {
                 format!("AMD AMF {}", actual_codec.upper())
+            } else if is_vaapi {
+                format!("VA-API {}", actual_codec.upper())
             } else {
                 format!("CPU {}", actual_codec.upper())
             };
@@ -2019,6 +2157,7 @@ pub fn encode_video_with_game_mode(
                     "-progress".into(),
                     "pipe:1".into(),
                 ];
+                args.extend(vaapi_args.clone());
                 args.extend(common);
                 args.extend(vf_args.clone());
                 args.extend(color_args.clone());
@@ -2049,6 +2188,7 @@ pub fn encode_video_with_game_mode(
                     "-progress".into(),
                     "pipe:1".into(),
                 ];
+                args.extend(vaapi_args.clone());
                 args.extend(common);
                 args.extend(vf_args.clone());
                 args.extend(color_args.clone());
@@ -2402,10 +2542,26 @@ fn send_to_recycle_bin(path: &Path, warn_permanent: bool) -> bool {
 }
 
 #[cfg(not(windows))]
-fn send_to_recycle_bin(_path: &Path, _warn_permanent: bool) -> bool {
-    false
+fn send_to_recycle_bin(path: &Path, _warn_permanent: bool) -> bool {
+    let Some(target) = path.to_str() else {
+        return false;
+    };
+    // No shell API to call: the desktop's own trash mover does it. `gio
+    // trash` implements the freedesktop.org trash spec through GIO;
+    // `kioclient5` is KDE's mover for setups without a working GIO trash.
+    let attempts: [(&str, Vec<String>); 2] = [
+        ("gio", vec!["trash".into(), target.into()]),
+        (
+            "kioclient5",
+            vec!["move".into(), target.into(), "trash:/".into()],
+        ),
+    ];
+    attempts.iter().any(|(program, args)| {
+        run_process(program, args).is_ok_and(|out| out.status.success()) && !path.exists()
+    })
 }
 
+#[cfg(windows)]
 fn powershell_recycle(path: &Path) -> bool {
     let escaped = path.to_string_lossy().replace('\'', "''");
     let script = format!(
@@ -2426,13 +2582,24 @@ fn powershell_recycle(path: &Path) -> bool {
     }
 }
 
-/// Sends a file to the Windows Recycle Bin (with PowerShell fallback).
+/// Sends a file to the desktop's trash (with a PowerShell fallback on
+/// Windows).
 pub fn recycle_path(path: &str) -> bool {
     let p = Path::new(path);
     if !p.exists() {
         return true;
     }
-    send_to_recycle_bin(p, false) || powershell_recycle(p)
+    if send_to_recycle_bin(p, false) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        powershell_recycle(p)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 pub fn cleanup_source_file(
@@ -2615,6 +2782,20 @@ mod tests {
         assert!(joined.contains("-b:v 2000k"));
         assert!(joined.contains("-maxrate 3000k"));
         assert!(joined.contains("-bufsize 4000k"));
+    }
+
+    #[test]
+    fn vaapi_args_use_vbr_without_software_pix_fmt() {
+        for encoder in ["h264_vaapi", "hevc_vaapi", "av1_vaapi"] {
+            let args = build_encoder_video_args(encoder, 2000, "balanced", 0, "stats");
+            let joined = args.join(" ");
+            assert!(joined.contains(&format!("-c:v {encoder}")), "{joined}");
+            assert!(joined.contains("-rc_mode VBR"), "{joined}");
+            assert!(joined.contains("-b:v 2000k"), "{joined}");
+            assert!(joined.contains("-maxrate 3000k"), "{joined}");
+            assert!(joined.contains("-bufsize 4000k"), "{joined}");
+            assert!(!joined.contains("-pix_fmt"), "{joined}");
+        }
     }
 
     #[test]

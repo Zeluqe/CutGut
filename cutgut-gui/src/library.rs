@@ -386,19 +386,28 @@ mod tests {
 
     #[test]
     fn keys_are_relative_to_the_best_root_and_normalized() {
-        let roots = normalize_roots(vec![
-            PathBuf::from(r"C:\Clips"),
-            PathBuf::from(r"C:\Clips\Overwatch 2"),
-        ]);
-        let path = Path::new(r"C:\Clips\Overwatch 2\match\clip.mp4");
-        assert_eq!(key_for(path, &roots), "match/clip.mp4");
-        let outside = Path::new(r"D:\Elsewhere\clip.mp4");
-        assert_eq!(key_for(outside, &roots), "D:/Elsewhere/clip.mp4");
+        #[cfg(windows)]
+        let (base, nested, clip, outside, outside_key) = (
+            r"C:\Clips",
+            r"C:\Clips\Overwatch 2",
+            r"C:\Clips\Overwatch 2\match\clip.mp4",
+            r"D:\Elsewhere\clip.mp4",
+            "D:/Elsewhere/clip.mp4",
+        );
+        #[cfg(not(windows))]
+        let (base, nested, clip, outside, outside_key) = (
+            "/Clips",
+            "/Clips/Overwatch 2",
+            "/Clips/Overwatch 2/match/clip.mp4",
+            "/Elsewhere/clip.mp4",
+            "/Elsewhere/clip.mp4",
+        );
+        let roots = normalize_roots(vec![PathBuf::from(base), PathBuf::from(nested)]);
+        assert_eq!(key_for(Path::new(clip), &roots), "match/clip.mp4");
+        assert_eq!(key_for(Path::new(outside), &roots), outside_key);
         assert_eq!(
             path_for("match/clip.mp4", &roots),
-            PathBuf::from(r"C:\Clips\Overwatch 2")
-                .join("match")
-                .join("clip.mp4")
+            PathBuf::from(nested).join("match").join("clip.mp4")
         );
     }
 
@@ -411,15 +420,19 @@ mod tests {
         assert!(meta.favorite);
         assert_eq!(meta.tags, ["clutch", "funny"]);
         // Relative key resolves under the clips root, never as a cwd path.
-        let root = PathBuf::from(r"C:\Clips");
+        #[cfg(windows)]
+        let (root_str, outside_key) = (r"C:\Clips", "D:/Elsewhere/clip.mp4");
+        #[cfg(not(windows))]
+        let (root_str, outside_key) = ("/Clips", "/Elsewhere/clip.mp4");
+        let root = PathBuf::from(root_str);
         assert_eq!(
             path_for("Overwatch 2/match/clip.mp4", std::slice::from_ref(&root)),
             root.join("Overwatch 2").join("match").join("clip.mp4")
         );
         // Absolute fallback keys survive untouched (other drive / added clip).
         assert_eq!(
-            path_for("D:/Elsewhere/clip.mp4", std::slice::from_ref(&root)),
-            PathBuf::from("D:/Elsewhere/clip.mp4")
+            path_for(outside_key, std::slice::from_ref(&root)),
+            PathBuf::from(outside_key)
         );
     }
 

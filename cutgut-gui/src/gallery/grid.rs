@@ -845,9 +845,99 @@ impl Gallery {
                     lang,
                 );
             }
+            let group_count = self
+                .groups
+                .iter()
+                .filter(|(name, _)| name != OUTPUT_GROUP)
+                .count();
+            if group_count > 0 {
+                // The game chips are the bulk of this row; the pill folds
+                // them away and the chevron points where they will go.
+                let collapsed = self.groups_collapsed;
+                let chevron = |p: &egui::Painter, rect: Rect| {
+                    let tip = if collapsed { 2.0 } else { -2.0 };
+                    let center = rect.center();
+                    let stroke = egui::Stroke::new(1.5_f32, palette.muted);
+                    p.line_segment(
+                        [
+                            center + egui::vec2(-4.0, -tip),
+                            center + egui::vec2(0.0, tip),
+                        ],
+                        stroke,
+                    );
+                    p.line_segment(
+                        [
+                            center + egui::vec2(0.0, tip),
+                            center + egui::vec2(4.0, -tip),
+                        ],
+                        stroke,
+                    );
+                };
+                let response = widgets::filter_tab(
+                    ui,
+                    t(lang, "games"),
+                    group_count,
+                    group_count.to_string().len(),
+                    false,
+                    Some(&chevron),
+                );
+                if response.clicked() {
+                    self.groups_collapsed = !collapsed;
+                    self.groups_touched = true;
+                    self.chip_drag = None;
+                }
+                response.on_hover_text(t(
+                    lang,
+                    if collapsed {
+                        "show_games"
+                    } else {
+                        "hide_games"
+                    },
+                ));
+            }
+
             let mut frame_rects: Vec<(String, Rect)> = Vec::new();
             let mut drag_stopped = false;
-            for (name, clips) in &self.groups {
+            if self.groups_collapsed {
+                // Folded, the row still has to say which category is being
+                // shown, so the active one stays as a chip of its own.
+                if let Filter::Group(name) = &self.filter {
+                    if let Some((_, clips)) = self.groups.iter().find(|(known, _)| known == name) {
+                        let count = clips.len();
+                        let icon = |p: &egui::Painter, rect| self.game_icons.paint(p, name, rect);
+                        let response = widgets::filter_tab(
+                            ui,
+                            &truncate_middle(name, 24),
+                            count,
+                            count.to_string().len(),
+                            true,
+                            Some(&icon),
+                        );
+                        if response.clicked() {
+                            filter = Some(self.chip_filter(name, true));
+                        }
+                        usage_menu(
+                            &response,
+                            name,
+                            Some(name.as_str()),
+                            &self.game_icons,
+                            || {
+                                (
+                                    self.category_stats(&Filter::Group(name.clone())),
+                                    self.total_bytes(),
+                                )
+                            },
+                            lang,
+                        );
+                    }
+                }
+            }
+            let groups: &[(String, Vec<Clip>)] = if self.groups_collapsed {
+                &[]
+            } else {
+                &self.groups
+            };
+            for (name, clips) in groups {
                 if name == OUTPUT_GROUP {
                     continue;
                 }
@@ -1290,44 +1380,15 @@ impl Gallery {
         if !std::mem::take(&mut self.sort_dirty) {
             return;
         }
+        let sort_by = self.sort_by;
+        let descending = self.descending;
         for clips in self
             .groups
             .iter_mut()
             .map(|(_, clips)| clips)
             .chain([&mut self.imported])
         {
-            let descending = self.descending;
-            match self.sort_by {
-                SortBy::Date => sort_clips(clips, descending, |clip| {
-                    recording_datetime(clip)
-                        .map(|date| date.and_utc().timestamp())
-                        .or_else(|| {
-                            chrono::Local
-                                .timestamp_opt(clip.mtime as i64, 0)
-                                .single()
-                                .map(|date| date.naive_local().and_utc().timestamp())
-                        })
-                }),
-                SortBy::Name => {
-                    sort_clips(clips, descending, |clip| Some(clip.name().to_lowercase()))
-                }
-                SortBy::FileType => sort_clips(clips, descending, |clip| {
-                    Some((
-                        clip.path
-                            .extension()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_ascii_lowercase(),
-                        clip.name().to_lowercase(),
-                    ))
-                }),
-                SortBy::Size => sort_clips(clips, descending, |clip| Some(clip.size)),
-                SortBy::Duration => sort_clips(clips, descending, |clip| {
-                    self.durations
-                        .get(clip.path.to_string_lossy().as_ref())
-                        .map(|seconds| (seconds * 1_000_000.0) as u64)
-                }),
-            }
+            sort_items(sort_by, descending, &self.durations, clips, |clip| clip);
         }
     }
     pub(super) fn sections(&self, lang: Lang) -> Vec<Section<'_>> {
@@ -1369,6 +1430,15 @@ impl Gallery {
         if entries.is_empty() {
             return Vec::new();
         }
+        // One order for the whole gallery, so sections (and the flat view)
+        // always read newest first instead of group by group.
+        sort_items(
+            self.sort_by,
+            self.descending,
+            &self.durations,
+            &mut entries,
+            |(_, clip)| clip,
+        );
         if self.group_by == GroupBy::None {
             return vec![Section {
                 name: Cow::Borrowed(""),
@@ -1413,16 +1483,19 @@ impl Gallery {
                 ),
                 GroupBy::Date => (Cow::Owned(date_label(clip)), false, Some(Icon::Calendar)),
             };
-            match buckets.iter_mut().find(|(known, _, _, _)| *known == name) {
-                Some((_, _, _, clips)) => clips.push(clip),
-                None => buckets.push((name, is_imported, icon, vec![clip])),
+            // A section is a run of one category in the sorted order: a clip
+            // from another category in between starts a new block rather
+            // than being pushed below the whole category.
+            let continues = buckets
+                .last()
+                .is_some_and(|(known, _, _, _)| known == &name);
+            if continues {
+                if let Some((_, _, _, clips)) = buckets.last_mut() {
+                    clips.push(clip);
+                }
+            } else {
+                buckets.push((name, is_imported, icon, vec![clip]));
             }
-        }
-        // Dates read newest first, names alphabetically; games keep scan order.
-        match self.group_by {
-            GroupBy::Date => buckets.sort_by(|a, b| b.0.cmp(&a.0)),
-            GroupBy::Folder | GroupBy::FileType => buckets.sort_by(|a, b| a.0.cmp(&b.0)),
-            _ => {}
         }
         buckets
             .into_iter()

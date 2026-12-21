@@ -245,7 +245,15 @@ impl SortBy {
     }
 }
 
-fn sort_clips<K: Ord>(clips: &mut [Clip], descending: bool, key: impl Fn(&Clip) -> Option<K>) {
+/// Orders any slice of clips (or clip references) by one criterion. Clips
+/// without a value for the criterion always sink to the bottom, and the path
+/// breaks ties so the order never flickers between equal entries.
+fn sort_clips<T, K: Ord>(
+    clips: &mut [T],
+    descending: bool,
+    path: impl Fn(&T) -> &Path,
+    key: impl Fn(&T) -> Option<K>,
+) {
     clips.sort_by_cached_key(|clip| {
         let value = key(clip);
         let missing = value.is_none();
@@ -254,8 +262,78 @@ fn sort_clips<K: Ord>(clips: &mut [Clip], descending: bool, key: impl Fn(&Clip) 
         } else {
             (value, None)
         };
-        (missing, order, clip.path.clone())
+        (missing, order, path(clip).to_path_buf())
     });
+}
+
+/// Applies a criterion and direction to a slice of clips or clip references,
+/// so the per-group sort and the gallery-wide section order cannot drift.
+fn sort_items<T>(
+    sort_by: SortBy,
+    descending: bool,
+    durations: &HashMap<String, f64>,
+    items: &mut [T],
+    clip: impl Fn(&T) -> &Clip,
+) {
+    match sort_by {
+        SortBy::Date => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| recording_timestamp(clip(item)),
+        ),
+        SortBy::Name => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| Some(clip(item).name().to_lowercase()),
+        ),
+        SortBy::FileType => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| {
+                let clip = clip(item);
+                Some((
+                    clip.path
+                        .extension()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_ascii_lowercase(),
+                    clip.name().to_lowercase(),
+                ))
+            },
+        ),
+        SortBy::Size => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| Some(clip(item).size),
+        ),
+        SortBy::Duration => sort_clips(
+            items,
+            descending,
+            |item| clip(item).path.as_path(),
+            |item| {
+                durations
+                    .get(clip(item).path.to_string_lossy().as_ref())
+                    .map(|seconds| (seconds * 1_000_000.0) as u64)
+            },
+        ),
+    }
+}
+
+/// Recording time as a comparable timestamp: the stamp in the file name when
+/// there is one, the file's modification time otherwise.
+fn recording_timestamp(clip: &Clip) -> Option<i64> {
+    recording_datetime(clip)
+        .map(|date| date.and_utc().timestamp())
+        .or_else(|| {
+            chrono::Local
+                .timestamp_opt(clip.mtime as i64, 0)
+                .single()
+                .map(|date| date.naive_local().and_utc().timestamp())
+        })
 }
 struct ThumbMsg {
     clip: Clip,
@@ -397,6 +475,11 @@ pub struct Gallery {
     backdrop: Option<TextureHandle>,
     search: String,
     filters_open: bool,
+    /// The game chips are folded away: the row keeps the fixed filters and
+    /// the active category only.
+    groups_collapsed: bool,
+    /// The user chose the folded state, so a scan must not override it.
+    groups_touched: bool,
     scroll_anchor: f32,
     scroll_height: f32,
     scroll_pending: f32,
@@ -874,6 +957,8 @@ impl Gallery {
             backdrop: None,
             search: String::new(),
             filters_open: true,
+            groups_collapsed: false,
+            groups_touched: false,
             scroll_anchor: 0.0,
             scroll_height: 0.0,
             scroll_pending: 0.0,
@@ -2023,6 +2108,19 @@ impl Gallery {
         let (groups, output_paths) = update.result;
         self.groups = apply_game_overrides(groups, &self.library.game_overrides);
         apply_category_order(&mut self.groups, &self.library.category_order);
+        // A library with dozens of categories pushes the grid off the screen,
+        // so the chips start folded until the user asks for them.
+        if !self.groups_touched
+            && self
+                .groups
+                .iter()
+                .filter(|(name, _)| name != OUTPUT_GROUP)
+                .take(7)
+                .count()
+                > 6
+        {
+            self.groups_collapsed = true;
+        }
         self.sort_dirty = true;
         self.output_paths = output_paths;
         self.game_icons.request_steam(
@@ -3484,9 +3582,24 @@ fn recording_date(clip: &Clip) -> Option<String> {
     recording_datetime(clip).map(|date| date.format("%Y-%m-%d %H:%M").to_string())
 }
 
+/// CutGut's own recorder names: `<label>_<YYYYMMDD-HHMMSS>_<n>s`.
+fn cutgut_stamp(stem: &str) -> Option<chrono::NaiveDateTime> {
+    let (head, seconds) = stem.rsplit_once('_')?;
+    let (_, stamp) = head.rsplit_once('_')?;
+    let digits = seconds.strip_suffix('s')?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S").ok()
+}
+
 fn recording_datetime(clip: &Clip) -> Option<chrono::NaiveDateTime> {
     let stem = clip.path.file_stem()?.to_str()?;
-    let (name, date) = dated_name(original_export_name(stem))?;
+    let stem = original_export_name(stem);
+    if let Some(date) = cutgut_stamp(stem) {
+        return Some(date);
+    }
+    let (name, date) = dated_name(stem)?;
     let folder = clip.path.parent()?.file_name()?.to_str()?;
     if game_icons::game_name(name).eq_ignore_ascii_case(&clip.group)
         || name.eq_ignore_ascii_case(folder)
@@ -3651,11 +3764,8 @@ fn truncate_middle(text: &str, max: usize) -> String {
 }
 
 pub(crate) fn open_folder(path: &str) -> bool {
-    Path::new(path).is_dir()
-        && std::process::Command::new("explorer")
-            .arg(path)
-            .spawn()
-            .is_ok()
+    let folder = Path::new(path);
+    folder.is_dir() && crate::shell::open_folder(folder).is_ok()
 }
 
 /// One clip action: a labelled button, or a plain square icon when the panel is
@@ -3687,8 +3797,5 @@ fn actions_width(ui: &egui::Ui, lang: Lang) -> f32 {
 }
 
 fn reveal_path(path: &str) {
-    let _ = std::process::Command::new("explorer")
-        .arg("/select,")
-        .arg(path)
-        .spawn();
+    let _ = crate::shell::reveal_file(Path::new(path));
 }

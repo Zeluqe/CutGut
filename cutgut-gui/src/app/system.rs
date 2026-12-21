@@ -3,12 +3,35 @@
 //! drag-and-drop, and the auto-update plumbing (check/download/poll)
 //! with its dormant popup painting helpers.
 //!
-//! Extracted from `app/mod.rs` as the system slice, so the Windows
-//! touchpoints of `app/` collect in one layer (the `unsafe` audit
-//! will find them here next to `recorder_engine/`, `drag_out.rs`,
-//! `audio.rs`, `single_instance.rs` and `tray.rs`).
+//! Extracted from `app/mod.rs` as the system slice, so the OS
+//! touchpoints of `app/` collect in one layer.
 
 use super::*;
+
+/// How the window is currently off screen while the app keeps running.
+#[cfg(not(windows))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrayHide {
+    /// On screen; nothing has hidden it.
+    Shown,
+    /// KWin minimized it and dropped it from the taskbar and the switcher.
+    /// `retries` more requests follow, because a window that starts hidden
+    /// (`--autostart`) may not be mapped yet when the first one lands.
+    Compositor { retries: u8, next_at: Instant },
+    /// Unmapped by winit (X11), which eframe undoes after the first painted
+    /// frame, so invisibility is re-asserted every frame.
+    Unmapped,
+}
+
+#[cfg(not(windows))]
+impl TrayHide {
+    fn compositor() -> Self {
+        TrayHide::Compositor {
+            retries: 6,
+            next_at: Instant::now() + Duration::from_millis(250),
+        }
+    }
+}
 
 /// The registry command line the `Run` entry carries: the exe path,
 /// quoted, plus `--autostart` so the login launch lands in the tray
@@ -18,12 +41,8 @@ pub(super) fn autostart_command(exe: &std::path::Path) -> String {
     format!("\"{}\" --autostart", exe.display())
 }
 
-/// Keeps the Windows autostart entry in sync with `enabled`: while on,
-/// `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` holds
-/// `CutGut = "<running exe>" --autostart`; while off the value is gone.
-/// Either way, legacy `CutGut*.lnk` / `CutGut*.bat` shortcuts in the
-/// user's Startup folder are swept, so the registry entry stays the
-/// single source of truth. No-op off Windows.
+/// Keeps the autostart entry in sync with `enabled`: the HKCU Run value
+/// on Windows, the XDG autostart entry on Linux.
 pub(super) fn sync_autostart(enabled: bool) {
     match std::env::current_exe() {
         Ok(exe) => sync_autostart_at(enabled, &exe),
@@ -49,8 +68,9 @@ pub(crate) fn sync_autostart_at(enabled: bool, exe: &std::path::Path) {
     }
     #[cfg(not(windows))]
     {
-        let _ = enabled;
-        let _ = exe;
+        if let Err(error) = sync_autostart_desktop_entry(enabled, exe) {
+            crate::log::write("app", format!("autostart: {error}"));
+        }
     }
 }
 
@@ -170,6 +190,44 @@ fn remove_startup_shortcuts() {
             );
         }
     }
+}
+
+/// `$XDG_CONFIG_HOME/autostart/cutgut.desktop` (XDG Autostart spec): on
+/// while the option is on, gone while it is off. The entry launches with
+/// `--autostart`, so a login starts the app hidden in the tray.
+#[cfg(not(windows))]
+fn sync_autostart_desktop_entry(
+    enabled: bool,
+    exe: &std::path::Path,
+) -> Result<(), std::io::Error> {
+    let directory = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|value| !value.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
+                .map(|home| std::path::PathBuf::from(home).join(".config"))
+        })
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("autostart");
+    let entry = directory.join("cutgut.desktop");
+    if !enabled {
+        return match std::fs::remove_file(&entry) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        };
+    }
+    std::fs::create_dir_all(&directory)?;
+    // Desktop-entry Exec values are shell-quoted: double quotes with
+    // backslash escapes keep a path with spaces intact.
+    let exec = exe
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let contents = format!(
+        "[Desktop Entry]\nType=Application\nName=CutGut\nExec=\"{exec}\" --autostart\nIcon=cutgut\nTerminal=false\n"
+    );
+    std::fs::write(entry, contents)
 }
 
 /// Ink for the painted ribbon: warm dark brown rather than black, so it stays
@@ -680,6 +738,9 @@ impl CutGutApp {
                         t(self.lang, "recorder_clip_saved").to_string(),
                     );
                 }
+                RecorderEvent::Hotkey { trigger } => {
+                    self.recorder_bound_hotkey = Some(trigger);
+                }
                 RecorderEvent::Warning(message) => {
                     self.show_toast(message);
                 }
@@ -700,12 +761,9 @@ impl CutGutApp {
         }
     }
 
-    /// The clips-folder storage-limit heartbeat: pushes the current
-    /// settings into the gallery, polls it (snapshot refresh, auto-
-    /// delete trimming, alert-flag edge detection), and turns a fresh
-    /// crossing into exactly one tray balloon. The balloon is the only
-    /// signal sent while the window is hidden to the tray or a game
-    /// has focus — this code never raises/focuses the window for it.
+    /// Pushes the storage-limit settings into the gallery, lets it poll the
+    /// clips folder, and surfaces the one-shot notification raised when the
+    /// limit is crossed.
     pub(super) fn poll_clip_storage_limit(&mut self, ctx: &egui::Context) {
         let (limit_gb, action, enabled, clips_dir) = (
             self.settings.recorder.clip_storage_limit_gb,
@@ -726,9 +784,7 @@ impl CutGutApp {
                 .replace("{limit}", &limit_gb.to_string());
             match &mut self.tray {
                 Some(tray) => tray.notify(&title, &body),
-                // No tray icon (recorder off and window open): the
-                // in-window alert is already on its way, so there is
-                // nobody to notify and nothing to wake.
+                // No tray icon: the in-window alert is already on its way.
                 None => crate::log::write(
                     "app",
                     format!("storage limit exceeded ({body}); no tray icon to notify"),
@@ -750,36 +806,49 @@ impl CutGutApp {
         ]
     }
 
-    /// Keeps the notification-area icon in sync with the recorder: visible
-    /// (behind the taskbar chevron) while the recorder process is starting
-    /// or running, gone as soon as it stops.
+    /// Keeps the tray icon in sync with the recorder state. The icon itself
+    /// lives for as long as the app does, so the window can always be hidden
+    /// into it and reopened from it.
     pub(super) fn sync_tray(&mut self) {
-        // The icon lives while the recorder runs, and also while the main
-        // window is hidden to the tray (even if clips were then turned off
-        // from the tray menu, so the user can re-enable or exit).
-        let want_tray = self.recorder.is_active() || self.window_hidden_to_tray;
-        if want_tray {
-            if self.tray.is_none() && !self.tray_failed {
-                match TrayIcon::new(self.tray_tx.clone(), self.ctx.clone()) {
-                    Ok(mut tray) => {
-                        let labels = self.tray_labels();
-                        tray.set_labels(labels.clone());
-                        tray.show("CutGut");
-                        self.tray_menu_labels = Some(labels);
-                        self.tray = Some(tray);
-                    }
-                    Err(error) => {
-                        crate::log::write("app", format!("tray icon creation failed: {error}"));
-                        self.tray_failed = true;
+        // Windows: the notification-area icon lives while the recorder runs,
+        // and also while the main window is hidden to the tray (even if
+        // clips were then turned off from the tray menu, so the user can
+        // re-enable or exit). Linux keeps the icon for the whole session.
+        #[cfg(windows)]
+        if !(self.recorder.is_active() || self.window_hidden_to_tray) {
+            if let Some(mut tray) = self.tray.take() {
+                tray.hide();
+            }
+            return;
+        }
+        if self.tray.is_none() && !self.tray_failed {
+            match TrayIcon::new(self.tray_tx.clone(), self.ctx.clone()) {
+                Ok(mut tray) => {
+                    let labels = self.tray_labels();
+                    tray.set_labels(labels.clone());
+                    tray.show("CutGut");
+                    self.tray_menu_labels = Some(labels);
+                    self.tray = Some(tray);
+                }
+                Err(error) => {
+                    crate::log::write("app", format!("tray icon creation failed: {error}"));
+                    self.tray_failed = true;
+                    // A window hidden for the tray has nothing to come back
+                    // to without an icon; show it instead of leaving the app
+                    // running unseen.
+                    if self.window_hidden_to_tray {
+                        self.show_from_tray();
                     }
                 }
             }
-            if let Some(tray) = &self.tray {
-                let labels = self.tray_labels();
-                if self.tray_menu_labels.as_ref() != Some(&labels) {
+        }
+        if self.tray.is_some() {
+            let labels = self.tray_labels();
+            if self.tray_menu_labels.as_ref() != Some(&labels) {
+                if let Some(tray) = &self.tray {
                     tray.set_labels(labels.clone());
-                    self.tray_menu_labels = Some(labels);
                 }
+                self.tray_menu_labels = Some(labels);
             }
             let buffered = match self.recorder.state() {
                 RecorderState::Running { buffered_s, .. } => *buffered_s,
@@ -807,8 +876,6 @@ impl CutGutApp {
             }
             // No periodic repaint while hidden: tray window-proc messages and
             // recorder events already wake egui when something changes.
-        } else if let Some(mut tray) = self.tray.take() {
-            tray.hide();
         }
     }
 
@@ -816,14 +883,7 @@ impl CutGutApp {
         while let Ok(event) = self.tray_rx.try_recv() {
             crate::log::write("app", format!("tray event: {event:?}"));
             match event {
-                TrayEvent::Open => {
-                    self.window_hidden_to_tray = false;
-                    self.ctx
-                        .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    self.ctx
-                        .send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                }
+                TrayEvent::Open => self.show_from_tray(),
                 TrayEvent::SaveClip => self.recorder.clip_now(),
                 TrayEvent::ToggleRecorder => {
                     self.set_recorder_enabled(!self.settings.recorder.enabled)
@@ -851,11 +911,36 @@ impl CutGutApp {
         }
     }
 
-    /// Closing the window while clips are enabled hides it to the tray
-    /// instead of quitting, so clip recording continues in the background.
-    /// The tray window proc wakes egui with a paint message after every
-    /// tray interaction, so tray actions are handled promptly while hidden.
-    /// The tray icon then offers reopening, toggling clips and exiting.
+    /// The session is ending (shutdown, logout): quit for real, recorder
+    /// included, instead of answering the compositor with hide-to-tray — a
+    /// window left behind is what the desktop then offers to force.
+    pub(super) fn poll_shutdown(&mut self, ctx: &egui::Context) {
+        if !crate::shutdown::requested() || self.exit_requested {
+            return;
+        }
+        crate::log::write("app", "session is ending: quitting with the system");
+        self.exit_requested = true;
+        self.settings.save();
+        self.settings_dirty = false;
+        self.settings_changed_at = None;
+        self.recorder.stop(ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// A second launch asked this instance to come forward (see
+    /// `instance_guard`): the same thing the tray's Open does. Windows
+    /// gets the same request through the single-instance listener, which
+    /// feeds the tray channel instead.
+    #[cfg(not(windows))]
+    pub(super) fn poll_instance_request(&mut self) {
+        if crate::instance_guard::take_show_request() {
+            self.show_from_tray();
+        }
+    }
+
+    /// Closing the window hides it to the tray instead of quitting, so the
+    /// app (and clip recording) keeps running in the background. The tray
+    /// menu reopens it, toggles clips and exits for real.
     pub(super) fn handle_close_request(&mut self, ctx: &egui::Context) {
         if !ctx.input(|input| input.viewport().close_requested()) {
             return;
@@ -864,16 +949,137 @@ impl CutGutApp {
             self.recorder.stop(ctx);
             return;
         }
-        if self.settings.recorder.enabled && self.tray.is_some() {
+        // Windows only hides while clips are enabled: the icon exists for
+        // the recorder run, so a close with clips off is a real quit.
+        #[cfg(windows)]
+        let can_hide = self.settings.recorder.enabled && self.tray.is_some();
+        #[cfg(not(windows))]
+        let can_hide = self.tray.is_some();
+        if can_hide {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            // Nothing may keep playing while hidden: stop the editor
-            // clip and the gallery preview (positions are kept).
-            self.pause_playback();
-            self.gallery.stop_preview();
+            // Already hidden: a close that queued while the window was
+            // minimized must not undo the tray's Open on the same frame.
+            if !self.window_hidden_to_tray {
+                self.hide_to_tray(ctx);
+            }
+        }
+    }
+
+    /// Hides the window into the tray, the same way closing it does: the
+    /// app and the recorder keep running, the tray menu brings it back.
+    pub(super) fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        if self.tray.is_none() {
+            return;
+        }
+        // Nothing may keep playing while hidden: stop the editor
+        // clip and the gallery preview (positions are kept).
+        self.pause_playback();
+        self.gallery.stop_preview();
+        #[cfg(not(windows))]
+        if crate::kwin::wayland_session() {
+            match crate::kwin::hide() {
+                crate::kwin::Outcome::Applied => self.tray_hide = TrayHide::compositor(),
+                crate::kwin::Outcome::Unavailable => {
+                    // Minimizing would take the window off screen with no way
+                    // back from the tray, so it stays where it is.
+                    crate::log::write(
+                        "app",
+                        "hide to tray unavailable: this Wayland session has no KWin scripting",
+                    );
+                    self.window_hidden_to_tray = false;
+                    self.show_toast(t(self.lang, "hide_to_tray_unsupported").to_string());
+                    return;
+                }
+            }
+        } else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.window_hidden_to_tray = true;
-            crate::log::write("app", "window hidden to tray (clips keep recording)");
-            ctx.request_repaint_after(Duration::from_millis(50));
+            self.tray_hide = TrayHide::Unmapped;
+        }
+        // Windows has no compositor to ask: the tray icon is the way back
+        // in, so unmapping the window is all it takes.
+        #[cfg(windows)]
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.window_hidden_to_tray = true;
+        crate::log::write("app", "window hidden to tray (clips keep recording)");
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
+
+    /// Brings the window back from the tray (or from a plain minimize: the
+    /// tray's Open always raises it, whatever put it away).
+    pub(super) fn show_from_tray(&mut self) {
+        self.window_hidden_to_tray = false;
+        #[cfg(not(windows))]
+        {
+            self.tray_hide = TrayHide::Shown;
+        }
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        self.ctx
+            .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        #[cfg(not(windows))]
+        if crate::kwin::wayland_session() {
+            crate::kwin::show();
+        }
+        crate::log::write("app", "window shown from tray");
+    }
+
+    /// Keeps a hidden window hidden: re-asserts the X11 unmap eframe undoes,
+    /// repeats the compositor request until the window is mapped, and notices
+    /// when the user brings a hidden window back by another route.
+    #[cfg(not(windows))]
+    pub(super) fn poll_tray_hide(&mut self, ctx: &egui::Context) {
+        if !self.window_hidden_to_tray || self.tray.is_none() {
+            return;
+        }
+        match self.tray_hide {
+            TrayHide::Shown => self.hide_to_tray(ctx),
+            TrayHide::Unmapped => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                if ctx.input(|input| input.time) < 1.0 {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            }
+            TrayHide::Compositor { retries, next_at } => {
+                if retries == 0 {
+                    if ctx.input(|input| input.viewport().focused == Some(true)) {
+                        self.show_from_tray();
+                    }
+                    return;
+                }
+                let now = Instant::now();
+                if now < next_at {
+                    ctx.request_repaint_after(next_at - now);
+                    return;
+                }
+                self.tray_hide = match crate::kwin::hide() {
+                    crate::kwin::Outcome::Applied => TrayHide::Compositor {
+                        retries: retries - 1,
+                        next_at: now + Duration::from_millis(250),
+                    },
+                    crate::kwin::Outcome::Unavailable => TrayHide::Compositor {
+                        retries: 0,
+                        next_at,
+                    },
+                };
+            }
+        }
+    }
+
+    /// eframe force-shows the window after the first painted frame
+    /// (`post_rendering`), whatever the builder asked for, so a tray-hidden
+    /// window (close-to-tray, `--autostart`) re-asserts its invisibility
+    /// every frame until it is opened from the tray. During the first second
+    /// of uptime also keep frames coming: the event loop would otherwise go
+    /// to sleep right after the forced show, before a later frame could hide
+    /// the window.
+    #[cfg(windows)]
+    pub(super) fn poll_tray_hide(&mut self, ctx: &egui::Context) {
+        if self.window_hidden_to_tray {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            if ctx.input(|input| input.time) < 1.0 {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
         }
     }
 

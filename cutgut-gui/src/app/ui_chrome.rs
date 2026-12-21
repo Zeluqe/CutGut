@@ -1456,9 +1456,7 @@ impl CutGutApp {
             )
             .clicked()
             {
-                let _ = std::process::Command::new("explorer")
-                    .arg(&export_dir)
-                    .spawn();
+                let _ = crate::shell::open_folder(std::path::Path::new(&export_dir));
             }
             ui.add_enabled_ui(enabled, |ui| {
                 // One click export + clipboard: Discord pastes the
@@ -1495,7 +1493,7 @@ impl CutGutApp {
                 .clicked()
                 {
                     if let Some(parent) = output.parent() {
-                        let _ = std::process::Command::new("explorer").arg(parent).spawn();
+                        let _ = crate::shell::open_folder(parent);
                     }
                 }
                 if widgets::icon_button(
@@ -2537,9 +2535,7 @@ impl CutGutApp {
             self.show_toast_kind(ToastKind::Success, t(lang, "report_copied"));
         }
         if open_logs {
-            let _ = std::process::Command::new("explorer")
-                .arg(crate::log::directory())
-                .spawn();
+            let _ = crate::shell::open_folder(&crate::log::directory());
         }
         if close || modal.should_close() {
             self.export_error = None;

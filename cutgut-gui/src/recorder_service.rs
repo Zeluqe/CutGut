@@ -46,6 +46,11 @@ pub enum RecorderEvent {
         #[allow(dead_code)]
         path: PathBuf,
     },
+    /// Trigger the desktop really bound for the clip hotkey; empty when no
+    /// global shortcut could be registered.
+    Hotkey {
+        trigger: String,
+    },
     Warning(String),
     Error(String),
     Exited,
@@ -198,6 +203,13 @@ impl RecorderService {
                                 }
                             })
                         }
+                        Some("hotkey") => Some(RecorderEvent::Hotkey {
+                            trigger: value
+                                .get("trigger")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default()
+                                .to_string(),
+                        }),
                         Some("warning") => Some(RecorderEvent::Warning(
                             value
                                 .get("message")

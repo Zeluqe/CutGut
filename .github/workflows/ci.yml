@@ -18,8 +18,8 @@ env:
 
 jobs:
   windows:
-    # The app is Windows-only (winmm, OLE drag-out, %APPDATA%), so the tests
-    # run where the product runs.
+    # Windows keeps its own platform code (winmm, OLE drag-out, %APPDATA%),
+    # so it is built and tested here next to the Linux port below.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -56,6 +56,51 @@ jobs:
           path: |
             target/release/cutgut-gui.exe
             target/release/cutgut.exe
+            cutgut-gui/assets/backgrounds/**
+
+  linux:
+    # The Linux port (Wayland/KDE Plasma, gpu-screen-recorder) is what this
+    # branch adds; without a job here it would never be compiled in CI.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all -- --check
+
+      # The export tests shell out to ffmpeg for real, and the GUI links
+      # against the X11/Wayland/xkb libraries its backends use.
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libx11-dev \
+            libxcursor-dev libxrandr-dev libxi-dev libxkbcommon-dev \
+            libwayland-dev libgl1-mesa-dev libudev-dev
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Release build
+        run: cargo build --release --workspace
+
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: CutGut-linux
+          path: |
+            target/release/cutgut-gui
+            target/release/cutgut
             cutgut-gui/assets/backgrounds/**
 
   release:
