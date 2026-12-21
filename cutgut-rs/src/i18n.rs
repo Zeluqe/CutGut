@@ -197,16 +197,16 @@ fn lookup(pl: bool, key: &str) -> &'static str {
         }
         "err_output_too_large" => {
             if pl {
-                "Plik wyjściowy ({} MB) przekracza dopuszczalny limit {} MB (maksimum: {} MB) po {} próbach z kodekiem {}. {}"
+                "Plik wyjściowy ({}) przekracza dopuszczalny limit {} (maksimum: {}) po {} próbach z kodekiem {}. {}"
             } else {
-                "The output file ({} MB) exceeds the allowed limit of {} MB (maximum: {} MB) after {} attempts with the {} codec. {}"
+                "The output file ({}) exceeds the allowed limit of {} (maximum: {}) after {} attempts with the {} codec. {}"
             }
         }
         "err_audio_too_large" => {
             if pl {
-                "Plik audio ({} MB) przekracza limit {} MB. {}"
+                "Plik audio ({}) przekracza limit {}. {}"
             } else {
-                "The audio file ({} MB) exceeds the {} MB limit. {}"
+                "The audio file ({}) exceeds the {} limit. {}"
             }
         }
         "err_audio_too_large_advice" => {

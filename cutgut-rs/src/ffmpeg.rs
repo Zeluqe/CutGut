@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::i18n;
-use crate::plan::{self, AudioPlan, AudioTrackMode, CropBox, Plan, VideoCodec};
+use crate::plan::{self, AudioPlan, AudioTrackMode, CropBox, Plan, SizeUnit, VideoCodec};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// `BELOW_NORMAL_PRIORITY_CLASS`: the process runs only on scheduler
@@ -961,6 +961,11 @@ fn corrected_video_kbps(
     ((current_vkbps as f64 * scale) as i32).max(25)
 }
 
+fn format_target_for_unit(target_mb: f64, unit: SizeUnit) -> String {
+    let bytes = plan::get_hard_limit_bytes(target_mb, unit).max(0) as u64;
+    plan::format_size_for_unit(bytes, unit)
+}
+
 /// Whether a stream copy really covers only the requested range.
 ///
 /// `-c copy` can only start on a keyframe, so a cut that misses one arrives with
@@ -1799,6 +1804,7 @@ pub fn encode_video_with_game(
         start_s,
         end_s,
         target_mb,
+        SizeUnit::Megabyte,
         preset_mode,
         codec,
         speed,
@@ -1820,6 +1826,7 @@ pub fn encode_video_with_game_mode(
     start_s: f64,
     end_s: f64,
     target_mb: f64,
+    unit: SizeUnit,
     preset_mode: &str,
     codec: Option<VideoCodec>,
     speed: &str,
@@ -1878,6 +1885,7 @@ pub fn encode_video_with_game_mode(
         start_s,
         end_s,
         target_mb,
+        unit,
         actual_codec,
         &speed_choice,
         prefer_hw,
@@ -2269,9 +2277,9 @@ pub fn encode_video_with_game_mode(
                     return Err(i18n::fill(
                         i18n::t("err_output_too_large"),
                         &[
-                            &format!("{:.2}", actual_size as f64 / 1_000_000.0),
-                            &format!("{target_mb:.2}"),
-                            &format!("{:.2}", hard_limit_bytes as f64 / 1_000_000.0),
+                            &plan::format_size_for_unit(actual_size.max(0) as u64, unit),
+                            &format_target_for_unit(target_mb, unit),
+                            &plan::format_size_for_unit(hard_limit_bytes.max(0) as u64, unit),
                             &max_attempts.to_string(),
                             actual_codec.upper(),
                             i18n::t("err_encode_too_large"),
@@ -2316,6 +2324,7 @@ pub fn encode_audio(
         start_s,
         end_s,
         target_mb,
+        SizeUnit::Megabyte,
         audio_format,
         bitrate_kbps,
         include_audio,
@@ -2333,6 +2342,7 @@ pub fn encode_audio_mode(
     start_s: f64,
     end_s: f64,
     target_mb: Option<f64>,
+    unit: SizeUnit,
     audio_format: &str,
     bitrate_kbps: Option<i32>,
     include_audio: Option<&[u32]>,
@@ -2357,6 +2367,7 @@ pub fn encode_audio_mode(
         start_s,
         end_s,
         target_mb,
+        unit,
         audio_format,
         bitrate_kbps,
     )?;
@@ -2501,8 +2512,8 @@ pub fn encode_audio_mode(
                 return Err(i18n::fill(
                     i18n::t("err_audio_too_large"),
                     &[
-                        &format!("{:.2}", actual_size as f64 / 1_000_000.0),
-                        &format!("{:.2}", target_mb.unwrap_or(0.0)),
+                        &plan::format_size_for_unit(actual_size.max(0) as u64, unit),
+                        &format_target_for_unit(target_mb.unwrap_or(0.0), unit),
                         i18n::t("err_audio_too_large_advice"),
                     ],
                 ));
@@ -3290,6 +3301,7 @@ mod tests {
                 0.5,
                 2.5,
                 5.0,
+                SizeUnit::Megabyte,
                 "cpu_balanced",
                 Some(VideoCodec::H264),
                 "balanced",

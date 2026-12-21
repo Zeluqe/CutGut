@@ -11,7 +11,7 @@ use super::*;
 
 enum EncodeMsg {
     Progress(ProgressUpdate),
-    Done(PathBuf, u64),
+    Done(PathBuf, u64, plan::SizeUnit),
     Error(String),
 }
 
@@ -66,6 +66,7 @@ pub(super) enum Cleanup {
 }
 
 impl CutGutApp {
+    /// Numeric target in the selected size unit (legacy method name).
     pub(super) fn target_mb(&self) -> f64 {
         // Index 5 is the quick-bar's `No limit`: an infinite target,
         // which the plan caps at the source's own quality ceiling.
@@ -130,6 +131,7 @@ impl CutGutApp {
         };
 
         let target = self.target_mb();
+        let unit = self.settings.export.size_unit;
         let crop = self.crop_box();
         let format = FORMATS[self.settings.export.format];
 
@@ -141,6 +143,7 @@ impl CutGutApp {
                 self.in_s,
                 self.out_s,
                 Some(target),
+                unit,
                 format,
                 None,
             ) {
@@ -181,6 +184,7 @@ impl CutGutApp {
                 start,
                 end,
                 target,
+                unit,
                 codec,
                 &speed,
                 hw,
@@ -271,6 +275,7 @@ impl CutGutApp {
         let start = self.in_s;
         let end = self.out_s;
         let target = self.target_mb();
+        let unit = self.settings.export.size_unit;
         let codec = self.settings.export.codec;
         let (speed, hw) = self.speed_hw();
         let speed = speed.to_string();
@@ -292,12 +297,12 @@ impl CutGutApp {
         let target_label = if target.is_infinite() {
             "\u{221e}".to_string()
         } else {
-            format!("{target}")
+            format!("{target} {}", unit.suffix())
         };
         crate::log::write(
             "export",
             format!(
-                "{path} -> {} · {start:.3}-{end:.3} s · limit {target_label} MB · codec {codec:?} · {speed}{} · {}{}{crop_note}",
+                "{path} -> {} · {start:.3}-{end:.3} s · limit {target_label} · codec {codec:?} · {speed}{} · {}{}{crop_note}",
                 output.display(),
                 if hw { "GPU" } else { "CPU" },
                 if audio_only { "audio only" } else { "video" },
@@ -325,6 +330,7 @@ impl CutGutApp {
                     start,
                     end,
                     Some(target),
+                    unit,
                     format,
                     None,
                     include_audio_for_thread.as_deref(),
@@ -341,6 +347,7 @@ impl CutGutApp {
                     start,
                     end,
                     target,
+                    unit,
                     "auto",
                     Some(codec),
                     &speed,
@@ -358,7 +365,7 @@ impl CutGutApp {
             match result {
                 Ok(path) => {
                     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                    let _ = tx.send(EncodeMsg::Done(path, size));
+                    let _ = tx.send(EncodeMsg::Done(path, size, unit));
                 }
                 Err(error) => {
                     let _ = tx.send(EncodeMsg::Error(error));
@@ -402,13 +409,13 @@ impl CutGutApp {
                     self.progress = update.percent as f32;
                     self.stage = update.stage;
                 }
-                EncodeMsg::Done(path, size) => {
+                EncodeMsg::Done(path, size, unit) => {
                     crate::log::write(
                         "export",
                         format!(
                             "done: {} · {}",
                             path.display(),
-                            plan::format_size_mb_and_mib(size)
+                            plan::format_size_for_unit(size, unit)
                         ),
                     );
                     let state = self.encoding.take();
@@ -433,7 +440,7 @@ impl CutGutApp {
                         "{}: {} · {}",
                         t(self.lang, "done"),
                         path.file_name().unwrap_or_default().to_string_lossy(),
-                        plan::format_size_mb_and_mib(size)
+                        plan::format_size_for_unit(size, unit)
                     );
                     self.last_output = Some(path.clone());
                     self.show_toast_kind(ToastKind::Success, self.status.clone());

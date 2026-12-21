@@ -262,7 +262,8 @@ Common options: `--start`, `--end`, `--target` (MB), `--codec h264|hevc|av1`,
 The target is converted to bytes, audio and container overhead are subtracted, and the rest
 becomes the video bitrate. The plan also caps bits per pixel, because a 500 MB limit on a
 five-second clip would otherwise ask NVENC for a gigabit per second. After encoding, the file
-is measured and the whole thing is retried with a corrected plan if needed.
+is measured and the whole thing is retried with a corrected plan if needed. The GUI export
+unit setting supports MB (1000) and MiB (1024), defaulting to MB; CLI `--target` remains decimal MB.
 
 The full write-up, including measured VMAF numbers for AV1/HEVC/H.264 and the reasoning
 behind the 2% H.264/HEVC and 3% AV1 safety margins, is in

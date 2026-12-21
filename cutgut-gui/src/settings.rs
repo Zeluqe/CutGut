@@ -2,7 +2,7 @@
 
 use std::{io::Write, path::PathBuf};
 
-use cutgut::plan::VideoCodec;
+use cutgut::plan::{SizeUnit, VideoCodec};
 
 use crate::i18n::Lang;
 
@@ -65,7 +65,9 @@ pub struct ExportSettings {
     pub profile: usize,
     pub crop: usize,
     pub limit: usize,
+    /// Numeric custom limit in `size_unit`; the name is kept for settings compatibility.
     pub custom_mb: f64,
+    pub size_unit: SizeUnit,
     pub codec: VideoCodec,
     pub engine: usize,
     pub format: usize,
@@ -376,6 +378,7 @@ impl Default for ExportSettings {
             crop: 0,
             limit: 1,
             custom_mb: 30.0,
+            size_unit: SizeUnit::Megabyte,
             codec: VideoCodec::H264,
             engine: 0,
             format: 0,
@@ -392,6 +395,11 @@ impl ExportSettings {
             "export_limit" => self.limit = index(5).unwrap_or(self.limit),
             "export_engine" => self.engine = index(4).unwrap_or(self.engine),
             "export_format" => self.format = index(5).unwrap_or(self.format),
+            "export_size_unit" => {
+                if let Some(unit) = SizeUnit::from_code(value) {
+                    self.size_unit = unit;
+                }
+            }
             "export_codec" => self.codec = VideoCodec::parse(value).unwrap_or(self.codec),
             "export_custom_mb" => {
                 if let Ok(mb) = value.parse::<f64>() {
@@ -406,8 +414,15 @@ impl ExportSettings {
 
     fn encode(self) -> String {
         format!(
-            "export_profile={}\nexport_crop={}\nexport_limit={}\nexport_custom_mb={}\nexport_codec={}\nexport_engine={}\nexport_format={}\n",
-            self.profile, self.crop, self.limit, self.custom_mb, self.codec.as_str(), self.engine, self.format,
+            "export_profile={}\nexport_crop={}\nexport_limit={}\nexport_custom_mb={}\nexport_size_unit={}\nexport_codec={}\nexport_engine={}\nexport_format={}\n",
+            self.profile,
+            self.crop,
+            self.limit,
+            self.custom_mb,
+            self.size_unit.code(),
+            self.codec.as_str(),
+            self.engine,
+            self.format,
         )
     }
 }
@@ -1098,11 +1113,13 @@ background_blur=99
 
     #[test]
     fn export_preferences_round_trip_and_ignore_invalid_values() {
+        assert_eq!(ExportSettings::default().size_unit, SizeUnit::Megabyte);
         let chosen = ExportSettings {
             profile: 5,
             crop: 3,
             limit: 4,
             custom_mb: 73.5,
+            size_unit: SizeUnit::Mebibyte,
             codec: VideoCodec::Av1,
             engine: 2,
             format: 1,

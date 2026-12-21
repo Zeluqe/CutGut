@@ -33,16 +33,17 @@ not silently keep a hardware plan for a software encoder.
 
 ## The byte budget
 
-CutGut uses decimal megabytes for the hard limit:
+The CLI uses decimal megabytes by default. The GUI export unit setting chooses between
+MB (`1,000,000` bytes) and MiB (`1,048,576` bytes):
 
 ```text
-hard_limit_bytes = target_mb × 1,000,000
+hard_limit_bytes = target × unit_bytes
 ```
 
-So 20 MB is exactly 20,000,000 bytes. CLI and GUI also show the binary equivalent
-(`1 MiB = 1,048,576 bytes`); Windows Explorer may display binary values with an `MB` label.
-The first plan leaves a safety margin, because an MP4 has a `moov` atom, audio packets and
-keyframe variance that are hard to predict exactly:
+For example, 20 MB is exactly 20,000,000 bytes and 20 MiB is 20,971,520 bytes. CLI output
+shows both units; GUI output uses the selected unit. The first plan leaves a safety margin,
+because an MP4 has a `moov` atom, audio packets and keyframe variance that are hard to predict
+exactly:
 
 ```text
 planning_bytes = hard_limit_bytes × 0.98   (H.264 and HEVC)

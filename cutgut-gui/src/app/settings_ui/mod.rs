@@ -115,6 +115,12 @@ const SEARCH_INDEX: &[SearchEntry] = &[
         page: SettingsPage::General,
         section: "playback",
         group: "settings_playback_export",
+        label: "export_size_unit",
+    },
+    SearchEntry {
+        page: SettingsPage::General,
+        section: "playback",
+        group: "settings_playback_export",
         label: "original_cleanup",
     },
     SearchEntry {

@@ -52,6 +52,46 @@ impl VideoCodec {
     }
 }
 
+/// Unit used by export targets. Legacy `target_mb` and `custom_mb` names are retained
+/// at API and settings boundaries for compatibility.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SizeUnit {
+    #[default]
+    Megabyte,
+    Mebibyte,
+}
+
+impl SizeUnit {
+    pub fn bytes_per_unit(self) -> f64 {
+        match self {
+            Self::Megabyte => 1_000_000.0,
+            Self::Mebibyte => 1_048_576.0,
+        }
+    }
+
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Self::Megabyte => "MB",
+            Self::Mebibyte => "MiB",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Megabyte => "mb",
+            Self::Mebibyte => "mib",
+        }
+    }
+
+    pub fn from_code(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "mb" | "1000" => Some(Self::Megabyte),
+            "mib" | "1024" => Some(Self::Mebibyte),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct VideoInfo {
     pub duration: f64,
@@ -289,8 +329,8 @@ pub enum AudioTrackMode {
     Separate,
 }
 
-pub fn get_hard_limit_bytes(target_mb: f64) -> i64 {
-    (target_mb * 1_000_000.0) as i64
+pub fn get_hard_limit_bytes(target_mb: f64, unit: SizeUnit) -> i64 {
+    (target_mb * unit.bytes_per_unit()) as i64
 }
 
 /// Formats a byte count using decimal MB and its binary MiB equivalent.
@@ -300,13 +340,18 @@ pub fn format_size_mb_and_mib(bytes: u64) -> String {
     format!("{mb:.2} MB ({mib:.2} MiB)")
 }
 
-pub fn calculate_target_bytes(target_mb: f64, codec: VideoCodec) -> i64 {
+pub fn format_size_for_unit(bytes: u64, unit: SizeUnit) -> String {
+    let value = bytes as f64 / unit.bytes_per_unit();
+    format!("{value:.2} {}", unit.suffix())
+}
+
+pub fn calculate_target_bytes(target_mb: f64, codec: VideoCodec, unit: SizeUnit) -> i64 {
     let margin = if codec == VideoCodec::Av1 {
         TARGET_MARGIN_AV1
     } else {
         TARGET_MARGIN
     };
-    (target_mb * 1_000_000.0 * margin) as i64
+    (target_mb * unit.bytes_per_unit() * margin) as i64
 }
 
 pub fn can_stream_copy(
@@ -315,6 +360,7 @@ pub fn can_stream_copy(
     start_s: f64,
     end_s: f64,
     target_mb: f64,
+    unit: SizeUnit,
     target_codec: Option<VideoCodec>,
 ) -> bool {
     if input_path.is_empty() || !Path::new(input_path).exists() {
@@ -333,7 +379,7 @@ pub fn can_stream_copy(
         }
     }
 
-    let hard_limit = get_hard_limit_bytes(target_mb);
+    let hard_limit = get_hard_limit_bytes(target_mb, unit);
     let total_size = std::fs::metadata(input_path).map(|m| m.len()).unwrap_or(0) as i64;
     let dur_s = (end_s - start_s).max(0.1);
 
@@ -463,6 +509,7 @@ pub fn calculate_plan(
     start_s: f64,
     end_s: f64,
     target_mb: f64,
+    unit: SizeUnit,
     codec: VideoCodec,
     speed: &str,
     prefer_hardware: bool,
@@ -474,8 +521,8 @@ pub fn calculate_plan(
     let actual_codec = resolved.codec;
 
     let dur_s = (end_s - start_s).max(0.1);
-    let hard_limit_bytes = get_hard_limit_bytes(target_mb);
-    let target_bytes = calculate_target_bytes(target_mb, actual_codec);
+    let hard_limit_bytes = get_hard_limit_bytes(target_mb, unit);
+    let target_bytes = calculate_target_bytes(target_mb, actual_codec, unit);
     let (source_w, source_h) = video_info.display_size();
 
     let has_crop = crop_box
@@ -491,6 +538,7 @@ pub fn calculate_plan(
             start_s,
             end_s,
             target_mb,
+            unit,
             Some(actual_codec),
         )
     } else {
@@ -518,8 +566,9 @@ pub fn calculate_plan(
     let net_video_bytes = target_bytes - audio_bytes - overhead_bytes;
 
     if net_video_bytes <= 0 || (net_video_bytes as f64 * 8.0 / dur_s) < 30_000.0 {
+        let unit_label = unit.suffix();
         return Err(format!(
-            "{} ({target_mb:.1} MB) - {} ({dur_s:.1} s). {}",
+            "{} ({target_mb:.1} {unit_label}) - {} ({dur_s:.1} s). {}",
             i18n::t_for(lang, "plan_target_too_small_title"),
             i18n::t_for(lang, "plan_target_too_small_clip"),
             i18n::t_for(lang, "plan_target_too_small")
@@ -710,6 +759,7 @@ pub fn calculate_audio_plan(
     start_s: f64,
     end_s: f64,
     target_mb: Option<f64>,
+    unit: SizeUnit,
     audio_format: &str,
     bitrate_kbps: Option<i32>,
 ) -> Result<AudioPlan, String> {
@@ -719,7 +769,7 @@ pub fn calculate_audio_plan(
 
     let has_audio = video_info.has_audio();
     let overhead_bytes = 4096 + (dur_s * 64.0) as i64;
-    let hard_limit_bytes = target_mb.map(get_hard_limit_bytes);
+    let hard_limit_bytes = target_mb.map(|target| get_hard_limit_bytes(target, unit));
 
     if has_audio {
         // The plan must be able to hold the audio overhead plus the smallest
@@ -788,6 +838,7 @@ mod tests {
             0.0,
             60.0,
             Some(20.0),
+            SizeUnit::Megabyte,
             "m4a",
             None,
         )
@@ -805,6 +856,7 @@ mod tests {
             0.0,
             60.0,
             Some(0.01),
+            SizeUnit::Megabyte,
             "m4a",
             None,
         )
@@ -819,6 +871,7 @@ mod tests {
             0.0,
             60.0,
             20.0,
+            SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
             false,
@@ -834,11 +887,17 @@ mod tests {
 
     #[test]
     fn av1_uses_stricter_margin() {
-        assert_eq!(calculate_target_bytes(20.0, VideoCodec::H264), 19_600_000);
-        assert_eq!(calculate_target_bytes(20.0, VideoCodec::Av1), 19_400_000);
+        assert_eq!(
+            calculate_target_bytes(20.0, VideoCodec::H264, SizeUnit::Megabyte),
+            19_600_000
+        );
+        assert_eq!(
+            calculate_target_bytes(20.0, VideoCodec::Av1, SizeUnit::Megabyte),
+            19_400_000
+        );
         assert!(
-            calculate_target_bytes(20.0, VideoCodec::Av1)
-                < calculate_target_bytes(20.0, VideoCodec::H264)
+            calculate_target_bytes(20.0, VideoCodec::Av1, SizeUnit::Megabyte)
+                < calculate_target_bytes(20.0, VideoCodec::H264, SizeUnit::Megabyte)
         );
     }
 
@@ -846,6 +905,16 @@ mod tests {
     fn size_format_shows_decimal_mb_and_binary_mib() {
         assert_eq!(format_size_mb_and_mib(19_600_000), "19.60 MB (18.69 MiB)");
         assert_eq!(format_size_mb_and_mib(20_000_000), "20.00 MB (19.07 MiB)");
+    }
+
+    #[test]
+    fn size_unit_controls_hard_limit_and_gui_format() {
+        assert_eq!(get_hard_limit_bytes(20.0, SizeUnit::Megabyte), 20_000_000);
+        assert_eq!(get_hard_limit_bytes(20.0, SizeUnit::Mebibyte), 20_971_520);
+        assert_eq!(
+            format_size_for_unit(20_971_520, SizeUnit::Mebibyte),
+            "20.00 MiB"
+        );
     }
 
     #[test]
@@ -863,6 +932,7 @@ mod tests {
             0.0,
             3600.0,
             20.0,
+            SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
             false,
@@ -903,6 +973,7 @@ mod tests {
             0.0,
             10.0,
             20.0,
+            SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
             false,
@@ -926,6 +997,7 @@ mod tests {
             0.0,
             10.0,
             20.0,
+            SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
             false,
@@ -956,6 +1028,7 @@ mod tests {
             0.0,
             4.0,
             500.0,
+            SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
             true,
@@ -973,6 +1046,7 @@ mod tests {
             0.0,
             20.0,
             20.0,
+            SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
             true,
@@ -993,6 +1067,7 @@ mod tests {
             0.0,
             10.0,
             20.0,
+            SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
             false,
@@ -1022,6 +1097,7 @@ mod tests {
             0.0,
             20.0,
             20.0,
+            SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
             false,
@@ -1035,6 +1111,7 @@ mod tests {
             0.0,
             20.0,
             20.0,
+            SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
             false,

@@ -1896,6 +1896,7 @@ impl Gallery {
                     0.0,
                     info.duration,
                     10.0,
+                    cutgut::plan::SizeUnit::Megabyte,
                     "auto",
                     None,
                     "fast",

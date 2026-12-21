@@ -288,6 +288,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
             }
         }
         "limit" => "Limit",
+        "export_size_unit" => {
+            if pl {
+                "Jednostka rozmiaru"
+            } else {
+                "Size unit"
+            }
+        }
         "no_limit" => {
             if pl {
                 "Bez limitu"

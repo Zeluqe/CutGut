@@ -61,7 +61,7 @@ Common options: `--start`, `--end`, `--target` (MB), `--codec h264|hevc|av1`,
 
 ## Engine behavior
 
-- Hard limit = `target_mb × 1,000,000` bytes, verified after encoding; CLI/GUI also show MiB.
+- Hard limit = `target × unit_bytes`, verified after encoding; CLI defaults to MB and the GUI supports MB/MiB (default MB).
 - AV1 plans to 97% of the limit (SVT-AV1 / NVENC AV1 VBR can overshoot); other codecs use 98%.
 - MP4 outputs use `-movflags +faststart`.
 - Remux (`-c copy`) when the clip already fits and does not need cropping.

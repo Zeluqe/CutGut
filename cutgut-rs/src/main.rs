@@ -412,6 +412,7 @@ fn cmd_plan(args: &[String]) -> Result<(), String> {
         start,
         end,
         target,
+        plan::SizeUnit::Megabyte,
         codec,
         &speed,
         prefer_hw,

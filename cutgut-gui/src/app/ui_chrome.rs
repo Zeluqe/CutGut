@@ -14,11 +14,6 @@
 use super::*;
 use crate::timeline_lod;
 
-fn format_limit_tooltip(mb: f64) -> String {
-    let mib = mb * 1_000_000.0 / 1_048_576.0;
-    format!("{mb:.0} MB = {mib:.2} MiB")
-}
-
 impl CutGutApp {
     pub(super) fn switch_view(&mut self, gallery: bool) {
         if self.show_gallery == gallery {
@@ -1609,19 +1604,19 @@ impl CutGutApp {
                     Vec2::new(bar_width, Self::LIMIT_ROW_HEIGHT),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        let (picked, response) = widgets::segmented_sized(
+                        let preset_labels = match self.settings.export.size_unit {
+                            plan::SizeUnit::Megabyte => {
+                                ["10 MB", "20 MB", "50 MB", t(self.lang, "no_limit")]
+                            }
+                            plan::SizeUnit::Mebibyte => {
+                                ["10 MiB", "20 MiB", "50 MiB", t(self.lang, "no_limit")]
+                            }
+                        };
+                        let (picked, _response) = widgets::segmented_sized(
                             ui,
-                            &["10 MB", "20 MB", "50 MB", t(self.lang, "no_limit")],
+                            &preset_labels,
                             selected,
                             Self::LIMIT_ROW_HEIGHT,
-                        );
-                        response.on_hover_text(
-                            [
-                                format_limit_tooltip(10.0),
-                                format_limit_tooltip(20.0),
-                                format_limit_tooltip(50.0),
-                            ]
-                            .join(" · "),
                         );
                         if let Some(index) = picked {
                             let value = [0, 1, 2, 5][index];
@@ -1638,7 +1633,7 @@ impl CutGutApp {
         changed
     }
 
-    /// The typed size cap, written `480 MB`: the unit is a suffix, the number
+    /// The typed size cap in the selected unit: the unit is a suffix, the number
     /// is a clipped text edit, so a long entry can never widen the row.
     /// Focusing it selects everything for an instant overwrite, and only
     /// digits get through.
@@ -1647,6 +1642,7 @@ impl CutGutApp {
         let ink = if active { palette.accent } else { palette.text };
         let id = ui.make_persistent_id("mb_limit_edit");
         let value = self.settings.export.custom_mb.round() as i64;
+        let unit_label = self.settings.export.size_unit.suffix();
         let mut text = ui
             .data(|data| data.get_temp::<String>(id))
             .unwrap_or_else(|| value.to_string());
@@ -1665,8 +1661,8 @@ impl CutGutApp {
                 ui.set_height(Self::LIMIT_ROW_HEIGHT - 8.0);
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    // Reads as `20 MB`: no brackets, just the number and its
-                    // unit, centred in the field.
+                    // Reads as `20 MB` or `20 MiB`: no brackets, just the number
+                    // and its unit, centred in the field.
                     let unit = if active {
                         palette.accent
                     } else {
@@ -1686,7 +1682,7 @@ impl CutGutApp {
                         .x;
                     let suffix_width = ui
                         .painter()
-                        .layout_no_wrap("MB".to_owned(), suffix_font.clone(), unit)
+                        .layout_no_wrap(unit_label.to_owned(), suffix_font.clone(), unit)
                         .size()
                         .x;
                     let group = number_width + 4.0 + suffix_width + 12.0;
@@ -1703,7 +1699,7 @@ impl CutGutApp {
                             .font(egui::TextStyle::Monospace)
                             .desired_width(number_width + 2.0),
                     );
-                    ui.label(RichText::new("MB").size(11.0).color(unit));
+                    ui.label(RichText::new(unit_label).size(11.0).color(unit));
                     if response.gained_focus() {
                         let mut state =
                             egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -1735,8 +1731,6 @@ impl CutGutApp {
                     if !response.has_focus() {
                         text = value.to_string();
                     }
-                    let hover_mb = text.parse::<f64>().unwrap_or(value as f64);
-                    response.on_hover_text(format_limit_tooltip(hover_mb));
                 });
             });
         ui.data_mut(|data| data.insert_temp(id, text));

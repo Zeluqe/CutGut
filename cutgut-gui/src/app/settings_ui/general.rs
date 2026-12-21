@@ -11,6 +11,7 @@
 use super::recording::{app_list_editor, sounding_apps_picker};
 use super::*;
 use crate::app::ToastKind;
+use cutgut::plan::SizeUnit;
 
 impl CutGutApp {
     pub(super) fn general_settings(
@@ -329,6 +330,31 @@ impl CutGutApp {
         if self.settings.launch_on_startup != launch_before {
             crate::app::system::sync_autostart(self.settings.launch_on_startup);
         }
+        row_separator(ui, palette);
+        changed |= settings_row(ui, t(lang, "export_size_unit"), |ui| {
+            let current = match self.settings.export.size_unit {
+                SizeUnit::Megabyte => "MB (1000)",
+                SizeUnit::Mebibyte => "MiB (1024)",
+            };
+            let combo_width = ui.available_width().min(172.0);
+            let mut unit_changed = false;
+            widgets::settings_combo(ui, "export_size_unit", current, combo_width, |ui| {
+                for (unit, label) in [
+                    (SizeUnit::Megabyte, "MB (1000)"),
+                    (SizeUnit::Mebibyte, "MiB (1024)"),
+                ] {
+                    let selected = self.settings.export.size_unit == unit;
+                    if widgets::menu_row_sized(ui, None, label, selected, None, 22.0, 7.0).clicked()
+                        && !selected
+                    {
+                        self.settings.export.size_unit = unit;
+                        self.request_plan();
+                        unit_changed = true;
+                    }
+                }
+            });
+            unit_changed
+        });
         row_separator(ui, palette);
         ui.horizontal(|ui| {
             ui.label(t(lang, "original_cleanup"));
