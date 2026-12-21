@@ -258,6 +258,41 @@ pub fn probe_duration(path: &Path) -> Option<f64> {
     duration_from_flat(&parse_flat(&output))
 }
 
+/// Lightweight metadata for gallery/cleanup rows, probed in a single `ffprobe`
+/// call. Width and height are already swapped for rotated clips.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ClipInfo {
+    pub duration: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+}
+
+/// Probes duration, dimensions and frame rate of `path` in one `ffprobe`
+/// invocation. Returns `None` when the file is missing or has no usable
+/// video stream.
+pub fn probe_clip_info(path: &Path) -> Option<ClipInfo> {
+    if !path.is_file() {
+        return None;
+    }
+    let map = probe_flat(&path.to_string_lossy()).ok()?;
+    let info = info_from_flat(&map)?;
+    let (width, height) = info.display_size();
+    if width == 0 || height == 0 || !(info.fps.is_finite() && info.fps > 0.0) {
+        return None;
+    }
+    Some(ClipInfo {
+        duration: if info.duration.is_finite() && info.duration > 0.0 {
+            info.duration
+        } else {
+            0.0
+        },
+        width,
+        height,
+        fps: (info.fps * 100.0).round() / 100.0,
+    })
+}
+
 fn duration_from_flat(map: &HashMap<String, String>) -> Option<f64> {
     let mut duration = map
         .get("format.duration")

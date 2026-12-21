@@ -16,10 +16,14 @@ pub(super) struct CleanupEntry {
     path: PathBuf,
     label: String,
     detail: String,
+    date: String,
+    group: String,
     size: u64,
     checked: bool,
     /// Clip rows must disappear from the gallery once they are gone.
     clip: bool,
+    clip_data: Option<media::Clip>,
+    thumbnail: Option<egui::TextureHandle>,
 }
 
 /// State of the clean-up sheet between frames.
@@ -60,9 +64,13 @@ impl CleanupSheet {
                 path: cache,
                 label: t(lang, "cleanup_cache").to_owned(),
                 detail: files_label(files, lang),
+                date: String::new(),
+                group: String::new(),
                 size,
                 checked: true,
                 clip: false,
+                clip_data: None,
+                thumbnail: None,
             });
         }
         // The oldest clips and the heaviest ones are the two honest reasons
@@ -87,14 +95,18 @@ impl CleanupSheet {
                 path: clip.path.clone(),
                 label: clip.name(),
                 detail: if date.is_empty() {
-                    group
+                    group.clone()
                 } else {
                     format!("{date} · {group}")
                 },
+                date,
+                group,
                 size: clip.size,
                 // Clips are the user's work: nothing is ticked for them.
                 checked: false,
                 clip: true,
+                clip_data: Some(clip.clone()),
+                thumbnail: None,
             });
         }
     }
@@ -193,6 +205,58 @@ impl CutGutApp {
             .sum();
         let mut run = false;
         let mut close = false;
+        // Keep clip metadata and thumbnails fresh without blocking the UI:
+        // durations/resolutions appear as soon as their probe finishes.
+        for entry in &mut self.cleanup_sheet.entries {
+            if !entry.clip {
+                continue;
+            }
+            let base = if entry.date.is_empty() {
+                entry.group.clone()
+            } else {
+                format!("{} · {}", entry.date, entry.group)
+            };
+            let mut parts = vec![base];
+            if let Some(clip) = &entry.clip_data {
+                if let Some(info) = self.gallery.clip_info(&clip.path) {
+                    let mut seg = Vec::new();
+                    if info.duration > 0.0 {
+                        seg.push(format_duration_short(info.duration));
+                    }
+                    if info.height > 0 && info.fps > 0.0 {
+                        seg.push(format!("{}p{}", info.height, info.fps.round() as u32));
+                    }
+                    if !seg.is_empty() {
+                        parts.push(seg.join(" · "));
+                    }
+                }
+            }
+            entry.detail = parts.join(" · ");
+            if entry.thumbnail.is_none() {
+                if let Some(clip) = entry.clip_data.clone() {
+                    let path = self.gallery.thumb_cache_path_for(&clip);
+                    if path.is_file() {
+                        if let Ok(image) = crate::image_loader::load_image_bounded(
+                            &path,
+                            crate::image_loader::SMALL_MAX_SIDE,
+                            crate::image_loader::SMALL_MAX_ALLOC,
+                        ) {
+                            let rgba = image.to_rgba8();
+                            let color = egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width() as usize, rgba.height() as usize],
+                                rgba.as_raw(),
+                            );
+                            entry.thumbnail = Some(ctx.load_texture(
+                                "cleanup_thumb",
+                                color,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         let modal = widgets::modal("cleanup_sheet", palette).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -281,9 +345,14 @@ fn cleanup_row(ui: &mut egui::Ui, palette: Palette, entry: &mut CleanupEntry, en
     } else {
         Sense::hover()
     };
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     if enabled && response.clicked() {
         entry.checked = !entry.checked;
+    }
+    if let Some(texture) = entry.thumbnail.clone() {
+        response = response.on_hover_ui(move |ui| {
+            ui.image((texture.id(), Vec2::new(240.0, 135.0)));
+        });
     }
     let hover = ui
         .ctx()
@@ -323,7 +392,20 @@ fn cleanup_row(ui: &mut egui::Ui, palette: Palette, entry: &mut CleanupEntry, en
         size_galley,
         palette.muted,
     );
-    let label_left = check.right() + 9.0;
+    let mut label_left = check.right() + 9.0;
+    if let Some(texture) = &entry.thumbnail {
+        let thumb = egui::Rect::from_min_size(
+            egui::pos2(label_left, rect.center().y - 14.0),
+            Vec2::splat(28.0),
+        );
+        ui.painter().image(
+            texture.id(),
+            thumb,
+            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        label_left = thumb.right() + 8.0;
+    }
     let max = (size_left - label_left - 10.0).max(24.0);
     let label = elided(
         painter,
@@ -386,4 +468,11 @@ fn files_label(count: usize, lang: Lang) -> String {
         (Lang::En, _) => "files",
     };
     format!("{count} {word}")
+}
+
+fn format_duration_short(seconds: f64) -> String {
+    let total = seconds.round().max(0.0) as i64;
+    let minutes = total / 60;
+    let secs = total % 60;
+    format!("{minutes}:{secs:02}")
 }

@@ -42,7 +42,7 @@ mod usage;
 #[cfg(test)]
 mod tests;
 
-use cache::{duration_workers, load_gallery_image, thumb_cache_path, thumbnail_workers};
+use cache::{clip_info_workers, load_gallery_image, thumb_cache_path, thumbnail_workers};
 use scan::{
     apply_category_order, apply_game_overrides, chip_insertion_index, group_games, move_group,
     scan_gallery,
@@ -262,9 +262,9 @@ struct ThumbMsg {
     image: Option<egui::ColorImage>,
 }
 
-struct DurationMsg {
+struct ClipInfoMsg {
     clip: Clip,
-    duration: Option<f64>,
+    info: Option<media::ClipInfo>,
 }
 
 /// What the user did with a gallery card this frame.
@@ -318,6 +318,7 @@ const FULLSCREEN_BAR_HEIGHT: f32 = 54.0;
 
 /// Probed durations keyed by path, with the (mtime, size) they were probed at.
 type DurationCache = BTreeMap<PathBuf, (u64, u64, f64)>;
+type ClipInfoCache = BTreeMap<PathBuf, (u64, u64, media::ClipInfo)>;
 
 /// How long the thumbnail takes to grow out of its card.
 const ZOOM_TIME: f32 = 0.26;
@@ -416,11 +417,14 @@ pub struct Gallery {
     /// already failed for that exact file (so it is not retried).
     durations: HashMap<String, f64>,
     duration_requests: mpsc::Sender<Clip>,
-    duration_results: Receiver<DurationMsg>,
+    duration_results: Receiver<ClipInfoMsg>,
     duration_pending: HashSet<(PathBuf, u64, u64)>,
     duration_versions: HashMap<String, (u64, u64)>,
     duration_cache: DurationCache,
     duration_cache_file: PathBuf,
+    clip_info_cache: ClipInfoCache,
+    clip_info_cache_file: PathBuf,
+    clip_infos: HashMap<String, media::ClipInfo>,
     duration_cache_dirty: bool,
     duration_cache_dirty_since: Option<Instant>,
     duration_cache_changed_at: Option<Instant>,
@@ -832,9 +836,14 @@ impl Gallery {
     pub fn new(dirs: Vec<String>, ctx: egui::Context) -> Self {
         let thumb_cache_dir = media::get_temp_dir().join("gallery_cache");
         let (thumb_requests, thumb_results) = thumbnail_workers(&thumb_cache_dir, &ctx);
-        let (duration_requests, duration_results) = duration_workers(&ctx);
+        let (duration_requests, duration_results) = clip_info_workers(&ctx);
         let duration_cache_file = thumb_cache_dir.join("durations.json");
         let duration_cache: DurationCache = std::fs::read(&duration_cache_file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let clip_info_cache_file = thumb_cache_dir.join("clip_info.json");
+        let clip_info_cache: ClipInfoCache = std::fs::read(&clip_info_cache_file)
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
@@ -885,6 +894,9 @@ impl Gallery {
             duration_versions: HashMap::new(),
             duration_cache,
             duration_cache_file,
+            clip_info_cache,
+            clip_info_cache_file,
+            clip_infos: HashMap::new(),
             duration_cache_dirty: false,
             duration_cache_dirty_since: None,
             duration_cache_changed_at: None,
@@ -1035,6 +1047,21 @@ impl Gallery {
         }
         let stem = path.file_stem()?.to_str()?;
         dated_name(stem).map(|(name, _)| game_icons::game_name(name).to_owned())
+    }
+
+    pub fn clip_info(&self, path: &Path) -> Option<media::ClipInfo> {
+        self.clip_infos
+            .get(path.to_string_lossy().as_ref())
+            .cloned()
+            .or_else(|| {
+                self.clip_info_cache
+                    .get(path)
+                    .map(|(_, _, info)| info.clone())
+            })
+    }
+
+    pub fn thumb_cache_path_for(&self, clip: &media::Clip) -> PathBuf {
+        cache::thumb_cache_path(&self.thumb_cache_dir, clip)
     }
 
     pub fn export_finished(&mut self, path: PathBuf, game: Option<String>, lang: Lang) {
@@ -2049,7 +2076,11 @@ impl Gallery {
         self.duration_cache.retain(|path, (mtime, size, _)| {
             current.get(&path.to_string_lossy().into_owned()) == Some(&(*mtime, *size))
         });
-        if self.duration_cache.len() != cache_len {
+        let clip_cache_len = self.clip_info_cache.len();
+        self.clip_info_cache.retain(|path, (mtime, size, _)| {
+            current.get(&path.to_string_lossy().into_owned()) == Some(&(*mtime, *size))
+        });
+        if self.duration_cache.len() != cache_len || self.clip_info_cache.len() != clip_cache_len {
             self.mark_duration_cache_dirty();
         }
         let mut cached = Vec::new();
@@ -2068,12 +2099,28 @@ impl Gallery {
             self.duration_versions.insert(key.clone(), version);
             self.durations.insert(key, duration);
         }
+        let mut cached_info = Vec::new();
+        for clip in self.all_clips() {
+            let key = clip.path.to_string_lossy().into_owned();
+            if self.clip_infos.contains_key(&key) {
+                continue;
+            }
+            if let Some((mtime, size, info)) = self.clip_info_cache.get(&clip.path) {
+                if (*mtime, *size) == (clip.mtime, clip.size) {
+                    cached_info.push((key, (*mtime, *size), info.clone()));
+                }
+            }
+        }
+        for (key, version, info) in cached_info {
+            self.duration_versions.entry(key.clone()).or_insert(version);
+            self.clip_infos.insert(key, info);
+        }
     }
 
-    fn poll_durations(&mut self, ctx: &egui::Context) {
+    fn poll_clip_infos(&mut self, ctx: &egui::Context) {
         let mut queue_drained = false;
         for _ in 0..24 {
-            let Ok(DurationMsg { clip, duration }) = self.duration_results.try_recv() else {
+            let Ok(ClipInfoMsg { clip, info }) = self.duration_results.try_recv() else {
                 queue_drained = true;
                 break;
             };
@@ -2089,10 +2136,13 @@ impl Gallery {
             let key = clip.path.to_string_lossy().into_owned();
             self.duration_versions
                 .insert(key.clone(), (clip.mtime, clip.size));
-            if let Some(duration) = duration {
-                self.durations.insert(key, duration);
+            if let Some(info) = info {
+                self.durations.insert(key.clone(), info.duration);
+                self.clip_infos.insert(key.clone(), info.clone());
                 self.duration_cache
-                    .insert(clip.path.clone(), (clip.mtime, clip.size, duration));
+                    .insert(clip.path.clone(), (clip.mtime, clip.size, info.duration));
+                self.clip_info_cache
+                    .insert(clip.path.clone(), (clip.mtime, clip.size, info));
                 self.mark_duration_cache_dirty();
                 self.sort_dirty |= self.sort_by == SortBy::Duration;
             }
@@ -2140,6 +2190,13 @@ impl Gallery {
                 && file.flush().is_ok()
             {
                 let _ = file.persist(&self.duration_cache_file);
+            }
+        }
+        if let Ok(mut file) = tempfile::NamedTempFile::new_in(&self.thumb_cache_dir) {
+            if serde_json::to_writer(&mut file, &self.clip_info_cache).is_ok()
+                && file.flush().is_ok()
+            {
+                let _ = file.persist(&self.clip_info_cache_file);
             }
         }
     }
@@ -2511,6 +2568,13 @@ impl Gallery {
             self.duration_cache.insert(new.to_path_buf(), entry);
             self.mark_duration_cache_dirty();
         }
+        if let Some(entry) = self.clip_info_cache.remove(old) {
+            self.clip_info_cache.insert(new.to_path_buf(), entry);
+            self.mark_duration_cache_dirty();
+        }
+        if let Some(info) = self.clip_infos.remove(&old_key) {
+            self.clip_infos.insert(new_key.clone(), info);
+        }
         if self.scan.is_some() {
             self.start_scan();
         }
@@ -2704,6 +2768,11 @@ impl Gallery {
         if let Some((_, _, duration)) = self.duration_cache.remove(old) {
             self.duration_cache
                 .insert(new.to_path_buf(), (version.0, version.1, duration));
+            self.mark_duration_cache_dirty();
+        }
+        if let Some((_, _, info)) = self.clip_info_cache.remove(old) {
+            self.clip_info_cache
+                .insert(new.to_path_buf(), (version.0, version.1, info));
             self.mark_duration_cache_dirty();
         }
     }
