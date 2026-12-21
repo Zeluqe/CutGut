@@ -9,3 +9,6 @@ members = ["cutgut-rs", "cutgut-gui"]
 opt-level = 2
 lto = "thin"
 strip = true
+
+[profile.dev]
+debug = "line-tables-only"

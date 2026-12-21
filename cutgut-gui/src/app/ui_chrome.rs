@@ -14,6 +14,9 @@
 use super::*;
 use crate::timeline_lod;
 
+// Dark enough for white percentage text in both light and dark themes.
+const EXPORT_PROGRESS_FILL: Color32 = Color32::from_rgb(32, 128, 64);
+
 impl CutGutApp {
     pub(super) fn switch_view(&mut self, gallery: bool) {
         if self.show_gallery == gallery {
@@ -1519,11 +1522,22 @@ impl CutGutApp {
 
         if let Some(state) = &self.encoding {
             ui.add_space(5.0);
-            ui.add(
-                egui::ProgressBar::new((self.progress / 100.0).clamp(0.0, 1.0))
-                    .fill(palette.accent_tint)
+            let progress = (self.progress / 100.0).clamp(0.0, 1.0);
+            let bar = ui.add(
+                egui::ProgressBar::new(progress)
+                    .fill(EXPORT_PROGRESS_FILL)
                     .desired_width(ui.available_width())
-                    .show_percentage(),
+                    .desired_height(22.0),
+            );
+            // egui's built-in percentage is left-aligned and can touch the
+            // edge. Paint it in the centre instead, with the bar providing
+            // the padding on both sides.
+            ui.painter().text(
+                bar.rect.center(),
+                Align2::CENTER_CENTER,
+                format!("{}%", (progress * 100.0) as usize),
+                FontId::proportional(11.0),
+                Color32::WHITE,
             );
             let mut cancel = false;
             ui.horizontal(|ui| {
@@ -1533,7 +1547,7 @@ impl CutGutApp {
                         ui,
                         Icon::Close,
                         t(self.lang, "cancel"),
-                        BtnKind::Danger,
+                        BtnKind::DangerStrong,
                         96.0,
                     )
                     .clicked()
@@ -2587,7 +2601,7 @@ impl CutGutApp {
                     widgets::ModalAction::new(
                         Icon::Trash,
                         t(lang, "recycle_original"),
-                        BtnKind::Danger,
+                        BtnKind::DangerStrong,
                     ),
                     widgets::ModalAction::new(
                         Icon::Check,

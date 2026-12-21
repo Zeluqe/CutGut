@@ -15,6 +15,10 @@ const TOOLBAR_TINT: f32 = 0.065;
 /// Solid destructive fill (the move sheet's Cancel): a deep red with white
 /// text, the same in both themes.
 const DANGER_SOLID: Color32 = Color32::from_rgb(196, 83, 83);
+/// Strong red for the export cancellation and recycle confirmations. Kept
+/// separate from `DangerSolid` so existing delete dialogs keep their style.
+const DANGER_STRONG: Color32 = Color32::from_rgb(210, 32, 32);
+const DANGER_STRONG_HOVER: Color32 = Color32::from_rgb(235, 45, 45);
 /// Label and glyph of a destructive glass control: the palette danger is a
 /// soft rose, which warns without reading as a delete, so the glass uses a
 /// saturated red instead (darker in the light theme, where red on white needs
@@ -44,6 +48,8 @@ pub enum BtnKind {
     /// Solid danger fill, for destructive actions that carry the same weight
     /// as the affirmative accent button.
     DangerSolid,
+    /// Stronger red for export cancellation and recycle confirmations.
+    DangerStrong,
     /// Borderless glass button: a faint white wash that brightens on
     /// hover (used by the audio popover header).
     Glass,
@@ -1148,6 +1154,7 @@ pub fn icon_button_sized(
             Color32::WHITE,
             icons::lerp_color(DANGER_SOLID, Color32::WHITE, 0.10),
         ),
+        BtnKind::DangerStrong => (DANGER_STRONG, Color32::WHITE, DANGER_STRONG_HOVER),
         BtnKind::Ghost => (
             Color32::TRANSPARENT,
             palette.muted,
@@ -1936,6 +1943,7 @@ fn modal_button_impl(
             icons::lerp_color(DANGER_SOLID, Color32::WHITE, 0.10),
             Color32::WHITE,
         ),
+        BtnKind::DangerStrong => (DANGER_STRONG, DANGER_STRONG_HOVER, Color32::WHITE),
         BtnKind::Ghost => (
             Color32::TRANSPARENT,
             Color32::from_white_alpha(10),
