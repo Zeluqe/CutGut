@@ -29,11 +29,17 @@ I started building CutGut because editing my own gameplay clips was getting anno
 So I made it.
 
 <p align="center">
-  <a href="docs/INSTALL.md"><img src="https://img.shields.io/badge/-Download%20%26%20Install-0078D6?style=for-the-badge" alt="Download &amp; Install"></a>
-</p>
-<p align="center">
-  <a href="docs/BUILDING.md">Building from source</a> ·
-  <a href="docs/ADVANCED.md">Advanced documentation</a>
+  <a href="docs/INSTALL.md">
+    <img src="https://img.shields.io/badge/Download_%26_Install-0078D6?style=for-the-badge" alt="Download & Install">
+  </a>
+  &nbsp;
+  <a href="docs/BUILDING.md">
+    <img src="https://img.shields.io/badge/Building_from_source-374151?style=for-the-badge" alt="Building from source">
+  </a>
+  &nbsp;
+  <a href="docs/ADVANCED.md">
+    <img src="https://img.shields.io/badge/Advanced_documentation-374151?style=for-the-badge" alt="Advanced documentation">
+  </a>
 </p>
 
 ## What can you do with CutGut?
