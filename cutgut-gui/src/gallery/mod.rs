@@ -1060,6 +1060,12 @@ impl Gallery {
             })
     }
 
+    pub fn set_clip_info(&mut self, path: &Path, info: media::ClipInfo) {
+        self.clip_infos
+            .insert(path.to_string_lossy().into_owned(), info.clone());
+        // mtime/size unknown here; best-effort cache update is skipped.
+    }
+
     pub fn thumb_cache_path_for(&self, clip: &media::Clip) -> PathBuf {
         cache::thumb_cache_path(&self.thumb_cache_dir, clip)
     }
