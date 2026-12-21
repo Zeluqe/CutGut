@@ -31,7 +31,7 @@ pub(super) struct CleanupEntry {
 #[derive(Default)]
 pub(crate) struct CleanupSheet {
     pub(crate) open: bool,
-    needs_collect: bool,
+    pub(crate) needs_collect: bool,
     entries: Vec<CleanupEntry>,
     sort_largest: bool,
     compress_request: Option<PathBuf>,
@@ -493,7 +493,7 @@ fn cleanup_row(
     palette: Palette,
     entry: &mut CleanupEntry,
     enabled: bool,
-    compress_request: &mut Option<PathBuf>,
+    _compress_request: &mut Option<PathBuf>,
     preview_request: &mut Option<PathBuf>,
 ) {
     let height = 46.0;
@@ -527,7 +527,15 @@ fn cleanup_row(
     );
     if entry.checked {
         painter.rect_filled(check, 6.0, palette.accent);
-        icons::paint(painter, Icon::Check, check.shrink(4.0), Color32::WHITE, 1.6);
+        let check_color =
+            if palette.accent.r() as u32 + palette.accent.g() as u32 + palette.accent.b() as u32
+                > 400
+            {
+                Color32::BLACK
+            } else {
+                Color32::WHITE
+            };
+        icons::paint(painter, Icon::Check, check.shrink(4.0), check_color, 1.6);
     } else {
         painter.rect_filled(check, 6.0, Color32::from_white_alpha(24));
     }
@@ -548,9 +556,16 @@ fn cleanup_row(
     if check_clicked {
         entry.checked = !entry.checked;
     }
+
+    let size_galley = painter.layout_no_wrap(
+        size_label(entry.size),
+        FontId::proportional(11.0),
+        palette.muted,
+    );
+    let size_left = rect.right() - 8.0 - size_galley.size().x;
     let content_rect = egui::Rect::from_min_max(
         egui::pos2(check.right() + 4.0, rect.top()),
-        egui::pos2(rect.right() - 44.0, rect.bottom()),
+        egui::pos2(size_left - 4.0, rect.bottom()),
     );
     let content_clicked = enabled
         && ui
@@ -573,43 +588,7 @@ fn cleanup_row(
     {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-
-    let size_galley = painter.layout_no_wrap(
-        size_label(entry.size),
-        FontId::proportional(11.0),
-        palette.muted,
-    );
-    let size_left = rect.right() - 8.0 - size_galley.size().x - 28.0;
-    let btn_rect = egui::Rect::from_center_size(
-        egui::pos2(size_left + 14.0, rect.center().y),
-        Vec2::splat(20.0),
-    );
-    let btn_response = ui.interact(
-        btn_rect,
-        ui.id().with(("compress", &entry.path)),
-        Sense::click(),
-    );
-    if enabled && btn_response.clicked() {
-        *compress_request = Some(entry.path.clone());
-    }
-    let edit_bg = if btn_response.hovered() {
-        egui::Color32::from_gray(72)
-    } else {
-        egui::Color32::from_gray(58)
-    };
-    ui.painter().rect_filled(btn_rect, 5.0, edit_bg);
-    ui.painter().text(
-        btn_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "Edit",
-        egui::FontId::proportional(11.0),
-        egui::Color32::WHITE,
-    );
-    if btn_response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let _ = btn_response.on_hover_text("Trim or compress in Editor");
-    let size_label_left = size_left + 28.0;
+    let size_label_left = size_left;
     painter.galley(
         egui::pos2(
             size_label_left,

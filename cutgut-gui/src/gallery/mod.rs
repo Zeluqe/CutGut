@@ -1314,6 +1314,13 @@ impl Gallery {
             }
             self.release_source(path);
         }
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|clip| paths.iter().any(|path| path == &clip.path))
+        {
+            self.close_modal();
+        }
         let mut library = self.library.clone();
         for path in paths {
             library.replace_path(path, None);
