@@ -21,7 +21,7 @@ impl Gallery {
         self.poll_scan();
         self.game_icons.poll(ctx);
         self.poll_thumbnails(ctx);
-        self.poll_durations(ctx);
+        self.poll_clip_infos(ctx);
         self.poll_probe(lang);
         self.poll_player(ctx);
         self.poll_audio_merge(lang);

@@ -99,7 +99,7 @@ impl CutGutApp {
             accent_picker(ui, lang, &mut self.settings.accent)
         });
         changed |= self.background_settings(ui, ctx, lang);
-        ui.add_space(1.0);
+        ui.add_space(0.0);
         ui.horizontal(|ui| {
             // Own spacing: the row must add up to exactly the width it is
             // given, or the card keeps asking for more and the sheet breathes
@@ -2168,7 +2168,8 @@ fn look_slider(
     unit: &str,
 ) -> bool {
     let palette = Palette::get(ui);
-    ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+    ui.allocate_ui_with_layout(Vec2::new(width, 40.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_min_height(40.0);
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
