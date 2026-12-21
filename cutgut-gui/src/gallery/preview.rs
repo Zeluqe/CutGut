@@ -597,7 +597,14 @@ impl Gallery {
                     }
                     self.paint_rate_osd(ui, &painter, preview_rect);
                     self.paint_zoom(ctx, fullscreen);
-                    preview_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    // The pointer shares the chrome's idle timer: once the bar
+                    // and the corner buttons fade out in fullscreen, the cursor
+                    // goes with them and returns on the next movement.
+                    preview_response.on_hover_cursor(if fullscreen && !chrome_visible {
+                        egui::CursorIcon::None
+                    } else {
+                        egui::CursorIcon::PointingHand
+                    });
                     if fullscreen {
                         self.fullscreen_controls(ui, lang, preview_rect, is_image, chrome_visible);
                     } else {
