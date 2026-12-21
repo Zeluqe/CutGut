@@ -188,6 +188,7 @@ pub struct CutGutApp {
     pending_theme: Option<PendingTheme>,
     theme_reveal: Option<theme::Reveal>,
     show_settings: bool,
+    opened_from_cleanup: bool,
     settings_page: SettingsPage,
     /// Context time when the settings page changed, so its content can slide
     /// into place instead of appearing in one frame.
@@ -412,6 +413,7 @@ impl CutGutApp {
             pending_theme: None,
             theme_reveal: None,
             show_settings: false,
+            opened_from_cleanup: false,
             settings_page: SettingsPage::General,
             settings_page_time: f64::NEG_INFINITY,
             keyboard: KeyboardEditor::default(),
@@ -979,6 +981,12 @@ impl eframe::App for CutGutApp {
         self.handle_shortcuts(ctx);
         self.handle_dropped_files(ctx);
         self.gallery.sync_window(ctx);
+        if self.opened_from_cleanup && !self.gallery.has_modal() {
+            self.opened_from_cleanup = false;
+            self.show_gallery = false;
+            self.show_settings = true;
+            self.cleanup_sheet.open = true;
+        }
 
         if self.qa_cleanup && self.gallery.scan_done() {
             self.qa_cleanup = false;

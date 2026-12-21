@@ -30,7 +30,7 @@ pub(super) struct CleanupEntry {
 /// State of the clean-up sheet between frames.
 #[derive(Default)]
 pub(crate) struct CleanupSheet {
-    open: bool,
+    pub(crate) open: bool,
     needs_collect: bool,
     entries: Vec<CleanupEntry>,
     sort_largest: bool,
@@ -210,7 +210,8 @@ impl CutGutApp {
         if let Some(path) = self.cleanup_sheet.preview_request.take() {
             self.cleanup_sheet.open = false;
             self.show_gallery = true;
-            self.gallery.select_clip(&path);
+            self.opened_from_cleanup = true;
+            self.gallery.open_preview_path(&path);
         }
         if self.cleanup_sheet.needs_collect {
             self.cleanup_sheet.collect(&self.gallery, self.lang);
@@ -364,16 +365,39 @@ impl CutGutApp {
                 ui.add_space(9.0);
                 ui.horizontal(|ui| {
                     let label = if self.cleanup_sheet.sort_largest {
-                        "Largest"
+                        "Sort: Largest"
                     } else {
-                        "Oldest"
+                        "Sort: Oldest"
                     };
-                    let sort_button = ui.add(
-                        egui::Button::new(label)
-                            .fill(egui::Color32::from_gray(58))
-                            .corner_radius(7.0),
+                    let (sort_rect, sort_response) =
+                        ui.allocate_exact_size(egui::vec2(132.0, 28.0), Sense::click());
+                    let sort_bg = if sort_response.hovered() {
+                        egui::Color32::from_gray(72)
+                    } else {
+                        egui::Color32::from_gray(58)
+                    };
+                    ui.painter().rect_filled(sort_rect, 7.0, sort_bg);
+                    icons::paint(
+                        ui.painter(),
+                        Icon::Sort,
+                        egui::Rect::from_min_size(
+                            sort_rect.min + egui::vec2(8.0, 6.0),
+                            Vec2::splat(16.0),
+                        ),
+                        egui::Color32::WHITE,
+                        1.4,
                     );
-                    if sort_button.clicked() {
+                    ui.painter().text(
+                        egui::pos2(sort_rect.min.x + 30.0, sort_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        egui::FontId::default(),
+                        egui::Color32::WHITE,
+                    );
+                    if sort_response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if sort_response.clicked() {
                         self.cleanup_sheet.sort_largest = !self.cleanup_sheet.sort_largest;
                         if self.cleanup_sheet.sort_largest {
                             self.cleanup_sheet
@@ -502,15 +526,20 @@ fn cleanup_row(
         Vec2::splat(28.0),
     );
     if entry.checked {
-        painter.rect_filled(check, 3.5, palette.accent);
-        icons::paint(painter, Icon::Check, check.shrink(1.5), Color32::WHITE, 1.8);
+        painter.rect_filled(check, 6.0, palette.accent);
+        icons::paint(painter, Icon::Check, check.shrink(4.0), Color32::WHITE, 1.6);
     } else {
-        painter.rect_stroke(
+        painter.rect_filled(check, 6.0, Color32::from_white_alpha(24));
+    }
+    if ui
+        .interact(
             check,
-            3.5,
-            Stroke::new(1.0_f32, palette.muted),
-            egui::StrokeKind::Inside,
-        );
+            ui.id().with(("check_hover", &entry.path)),
+            Sense::hover(),
+        )
+        .hovered()
+    {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let check_clicked = enabled
         && ui
@@ -534,6 +563,16 @@ fn cleanup_row(
     if content_clicked {
         *preview_request = Some(entry.path.clone());
     }
+    if ui
+        .interact(
+            content_rect,
+            ui.id().with(("content_hover", &entry.path)),
+            Sense::hover(),
+        )
+        .hovered()
+    {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 
     let size_galley = painter.layout_no_wrap(
         size_label(entry.size),
@@ -553,17 +592,23 @@ fn cleanup_row(
     if enabled && btn_response.clicked() {
         *compress_request = Some(entry.path.clone());
     }
-    icons::paint(
-        ui.painter(),
-        Icon::Pencil,
-        btn_rect.shrink(4.0),
-        if btn_response.hovered() {
-            palette.text
-        } else {
-            palette.muted
-        },
-        1.2,
+    let edit_bg = if btn_response.hovered() {
+        egui::Color32::from_gray(72)
+    } else {
+        egui::Color32::from_gray(58)
+    };
+    ui.painter().rect_filled(btn_rect, 5.0, edit_bg);
+    ui.painter().text(
+        btn_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "Edit",
+        egui::FontId::proportional(11.0),
+        egui::Color32::WHITE,
     );
+    if btn_response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let _ = btn_response.on_hover_text("Trim or compress in Editor");
     let size_label_left = size_left + 28.0;
     painter.galley(
         egui::pos2(

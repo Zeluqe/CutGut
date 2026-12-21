@@ -1049,11 +1049,10 @@ impl Gallery {
         dated_name(stem).map(|(name, _)| game_icons::game_name(name).to_owned())
     }
 
-    pub fn select_clip(&mut self, path: &Path) {
+    pub fn open_preview_path(&mut self, path: &Path) {
         let found = self.all_clips().find(|clip| clip.path == path).cloned();
         if let Some(clip) = found {
-            self.selected = Some(clip);
-            self.selected_info = None;
+            self.open_clip(&clip);
         }
     }
 
