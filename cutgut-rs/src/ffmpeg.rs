@@ -772,7 +772,7 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                             "av1_nvenc"
                         };
                         format!(
-                            "GPU does not support hardware AV1 encoding ({}) - using CPU (libsvtav1).",
+                            "GPU does not support hardware AV1 encoding ({}) — using CPU (libsvtav1).",
                             encoder_unavailable(probed)
                         )
                     }),
@@ -784,7 +784,7 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                     VideoCodec::Hevc,
                     true,
                     true,
-                    Some("AV1 encoder unavailable - switched to HEVC NVENC.".into()),
+                    Some("AV1 encoder unavailable — switched to HEVC NVENC.".into()),
                 );
             }
             if cfg!(unix) && prefer_hardware && test_encoder_support("hevc_vaapi") {
@@ -793,7 +793,7 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                     VideoCodec::Hevc,
                     true,
                     true,
-                    Some("AV1 encoder unavailable - switched to HEVC VA-API.".into()),
+                    Some("AV1 encoder unavailable — switched to HEVC VA-API.".into()),
                 );
             }
             resolved(
@@ -801,7 +801,7 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                 VideoCodec::H264,
                 false,
                 true,
-                Some("AV1 encoder unavailable - switched to H.264 CPU.".into()),
+                Some("AV1 encoder unavailable — switched to H.264 CPU.".into()),
             )
         }
         VideoCodec::Hevc => {
@@ -827,7 +827,7 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                             "hevc_nvenc"
                         };
                         format!(
-                            "GPU does not support hardware HEVC encoding ({}) - using CPU (libx265).",
+                            "GPU does not support hardware HEVC encoding ({}) — using CPU (libx265).",
                             encoder_unavailable(probed)
                         )
                     }),
@@ -838,7 +838,7 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                 VideoCodec::H264,
                 false,
                 true,
-                Some("HEVC encoder unavailable - switched to H.264 CPU.".into()),
+                Some("HEVC encoder unavailable — switched to H.264 CPU.".into()),
             )
         }
         VideoCodec::H264 => {
@@ -858,7 +858,7 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                 prefer_hardware,
                 prefer_hardware.then(|| {
                     if cfg!(unix) {
-                        "No hardware H.264 encoder (NVENC/AMF/VA-API) - using CPU (libx264)."
+                        "No hardware H.264 encoder (NVENC/AMF/VA-API) — using CPU (libx264)."
                             .to_string()
                     } else {
                         "No hardware H.264 encoder (NVENC/AMF) — using CPU (libx264).".to_string()

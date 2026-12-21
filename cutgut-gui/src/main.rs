@@ -68,7 +68,6 @@ fn main() -> eframe::Result<()> {
         };
         std::process::exit(code);
     }
-    log::startup();
     // Portable self-update hand-off: the replacement build was spawned by the
     // old instance with `--wait-for-pid <old pid>` (see
     // `update::install_in_place`). Wait for that process to exit before
@@ -92,14 +91,12 @@ fn main() -> eframe::Result<()> {
     #[cfg(not(windows))]
     let _instance_guard = match instance_guard::acquire() {
         Some(guard) => guard,
-        None => {
-            log::write(
-                "app",
-                "another instance is already running: handing over to it",
-            );
-            return Ok(());
-        }
+        None => return Ok(()),
     };
+    // The 1 ms Windows timer is raised by Player/ScrubCache only while
+    // playback or scrubbing is active; keeping it for the whole process
+    // would add wakeups even when the app is idle in the tray.
+    log::startup();
     shutdown::install();
     // QA hook: CUTGUT_QA_SIZE=WxH picks the startup window size so
     // tall modals fit the screenshot frame.
