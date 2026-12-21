@@ -100,24 +100,18 @@ impl CutGutApp {
         });
         changed |= self.background_settings(ui, ctx, lang);
         ui.add_space(0.0);
-        ui.horizontal(|ui| {
-            // Own spacing: the row must add up to exactly the width it is
-            // given, or the card keeps asking for more and the sheet breathes
-            // in and out every frame.
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let gap = 16.0;
-            let width = ((ui.available_width() - gap) / 2.0).max(60.0);
+        let width = (ui.available_width() / 2.0).max(60.0);
+        ui.columns(2, |cols| {
             changed |= look_slider(
-                ui,
+                &mut cols[0],
                 width,
                 t(lang, "background_opacity"),
                 &mut self.settings.background_opacity,
                 100,
                 "%",
             );
-            ui.add_space(gap);
             changed |= look_slider(
-                ui,
+                &mut cols[1],
                 width,
                 t(lang, "background_blur"),
                 &mut self.settings.background_blur,
@@ -253,23 +247,11 @@ impl CutGutApp {
                         let width = measure(t(lang, "choose"))
                             .max(measure(reset))
                             .min((ui.available_width() - gap) / 2.0);
-                        let choose = widgets::icon_button(
-                            ui,
-                            Icon::Image,
-                            t(lang, "choose"),
-                            BtnKind::Secondary,
-                            width,
-                        )
-                        .clicked();
+                        let choose =
+                            flat_button(ui, Icon::Image, t(lang, "choose"), width).clicked();
                         let reset = ui
                             .add_enabled_ui(preset.has_custom_image(), |ui| {
-                                widgets::icon_button(
-                                    ui,
-                                    Icon::Refresh,
-                                    reset,
-                                    BtnKind::Secondary,
-                                    width,
-                                )
+                                flat_button(ui, Icon::Refresh, reset, width)
                             })
                             .inner
                             .clicked();
@@ -2568,4 +2550,34 @@ fn open_settings_folder(path: &str, lang: Lang) -> Option<String> {
         Ok(_) => None,
         Err(error) => Some(format!("{} · {error}", t(lang, "open_failed"))),
     }
+}
+
+fn flat_button(ui: &mut egui::Ui, icon: Icon, label: &str, width: f32) -> egui::Response {
+    let height = 30.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let bg = if response.hovered() {
+        egui::Color32::from_gray(72)
+    } else {
+        egui::Color32::from_gray(58)
+    };
+    ui.painter().rect_filled(rect, 7.0, bg);
+    let icon_rect = egui::Rect::from_min_size(
+        rect.min + egui::vec2(8.0, (height - 16.0) / 2.0),
+        egui::vec2(16.0, 16.0),
+    );
+    icons::paint(ui.painter(), icon, icon_rect, egui::Color32::WHITE, 1.5);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::default(),
+        egui::Color32::WHITE,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            icon_rect.right() + 6.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        egui::Color32::WHITE,
+    );
+    response
 }

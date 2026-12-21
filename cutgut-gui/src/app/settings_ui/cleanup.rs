@@ -345,7 +345,8 @@ fn cleanup_row(ui: &mut egui::Ui, palette: Palette, entry: &mut CleanupEntry, en
     } else {
         Sense::hover()
     };
-    let (rect, mut response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
+    let (rect, mut response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
     if enabled && response.clicked() {
         entry.checked = !entry.checked;
     }
