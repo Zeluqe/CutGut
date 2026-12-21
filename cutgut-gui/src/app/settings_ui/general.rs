@@ -100,25 +100,23 @@ impl CutGutApp {
         });
         changed |= self.background_settings(ui, ctx, lang);
         ui.add_space(0.0);
-        let width = (ui.available_width() / 2.0).max(60.0);
-        ui.columns(2, |cols| {
-            changed |= look_slider(
-                &mut cols[0],
-                width,
-                t(lang, "background_opacity"),
-                &mut self.settings.background_opacity,
-                100,
-                "%",
-            );
-            changed |= look_slider(
-                &mut cols[1],
-                width,
-                t(lang, "background_blur"),
-                &mut self.settings.background_blur,
-                32,
-                "px",
-            );
-        });
+        let width = ui.available_width();
+        changed |= look_slider(
+            ui,
+            width,
+            t(lang, "background_opacity"),
+            &mut self.settings.background_opacity,
+            100,
+            "%",
+        );
+        changed |= look_slider(
+            ui,
+            width,
+            t(lang, "background_blur"),
+            &mut self.settings.background_blur,
+            32,
+            "px",
+        );
         changed
     }
 
