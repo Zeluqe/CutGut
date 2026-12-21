@@ -950,79 +950,65 @@ struct Probe {
     audio_streams: usize,
 }
 
+fn next_candidate(fallback: &Path, attempt: u32) -> PathBuf {
+    let stem = fallback
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("clip");
+    fallback
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{stem}-{attempt}.mkv"))
+}
+
 fn move_without_overwrite(
     part: &Path,
     preferred: &Path,
     fallback: &Path,
 ) -> std::io::Result<PathBuf> {
-    // `hard_link` refuses to overwrite an existing file atomically, so two
-    // clips saved in the same second never clobber each other.
-    match std::fs::hard_link(part, preferred) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(part);
-            Ok(preferred.to_path_buf())
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            let mut candidate = fallback.to_path_buf();
-            let mut attempt = 1u32;
-            loop {
-                match std::fs::hard_link(part, &candidate) {
-                    Ok(()) => {
-                        let _ = std::fs::remove_file(part);
-                        return Ok(candidate);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let stem = fallback
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("clip");
-                        candidate = fallback
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .join(format!("{stem}-{attempt}.mkv"));
-                        attempt += 1;
-                    }
-                    Err(_) => {
-                        // Cross-filesystem or link-disallowed fallback: avoid
-                        // overwriting when possible, then rename.
-                        if !candidate.exists() {
-                            std::fs::rename(part, &candidate)?;
-                            return Ok(candidate);
-                        }
-                        let stem = fallback
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("clip");
-                        candidate = fallback
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .join(format!("{stem}-{attempt}.mkv"));
-                        attempt += 1;
-                    }
+    // First try an atomic `hard_link` (never overwrites). If the filesystem
+    // disallows hard links, reserve the destination atomically with
+    // `create_new(true)` before renaming `part` into it.
+    let mut candidate = preferred.to_path_buf();
+    let mut attempt = 0u32;
+    let mut use_create_new = false;
+    loop {
+        if !use_create_new {
+            match std::fs::hard_link(part, &candidate) {
+                Ok(()) => {
+                    let _ = std::fs::remove_file(part);
+                    return Ok(candidate);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => {
+                    use_create_new = true;
+                    continue;
                 }
             }
-        }
-        Err(_) => {
-            let mut candidate = if preferred.exists() {
-                fallback.to_path_buf()
-            } else {
-                preferred.to_path_buf()
-            };
-            let mut attempt = 1u32;
-            while candidate.exists() {
-                let stem = fallback
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("clip");
-                candidate = fallback
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(format!("{stem}-{attempt}.mkv"));
-                attempt += 1;
+        } else {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    drop(file);
+                    if let Err(err) = std::fs::rename(part, &candidate) {
+                        let _ = std::fs::remove_file(&candidate);
+                        return Err(err);
+                    }
+                    return Ok(candidate);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
             }
-            std::fs::rename(part, &candidate)?;
-            Ok(candidate)
         }
+        candidate = if attempt == 0 {
+            fallback.to_path_buf()
+        } else {
+            next_candidate(fallback, attempt)
+        };
+        attempt += 1;
     }
 }
 
