@@ -2024,7 +2024,7 @@ pub fn bar_text_button(ui: &mut Ui, label: &str, height: f32) -> Response {
         font,
         palette.text,
     );
-    finish(ui, response, rect, 6)
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 const BAR_ACTION_PAD: f32 = 14.0;
@@ -4053,8 +4053,14 @@ pub fn search(
 
 pub fn upload_zone(ui: &mut Ui, label: &str, hint: &str, max_width: f32, height: f32) -> Response {
     let palette = Palette::get(ui);
-    let (rect, response) = ui.allocate_exact_size(
+    let (rect, _response) = ui.allocate_exact_size(
         vec2(ui.available_width().min(max_width), height),
+        Sense::hover(),
+    );
+    let button_rect = Rect::from_center_size(rect.center() + vec2(0.0, 5.0), vec2(180.0, 42.0));
+    let response = ui.interact(
+        button_rect,
+        ui.id().with("upload_zone_button"),
         Sense::click(),
     );
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));

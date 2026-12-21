@@ -100,23 +100,27 @@ impl CutGutApp {
         });
         changed |= self.background_settings(ui, ctx, lang);
         ui.add_space(0.0);
-        let width = ui.available_width();
-        changed |= look_slider(
-            ui,
-            width,
-            t(lang, "background_opacity"),
-            &mut self.settings.background_opacity,
-            100,
-            "%",
-        );
-        changed |= look_slider(
-            ui,
-            width,
-            t(lang, "background_blur"),
-            &mut self.settings.background_blur,
-            32,
-            "px",
-        );
+        let palette = Palette::get(ui);
+        changed |= settings_row(ui, t(lang, "background_opacity"), |ui| {
+            let mut fraction = f32::from(self.settings.background_opacity);
+            let response =
+                widgets::thin_slider(ui, &mut fraction, 0.0, 100.0, 150.0, palette.accent);
+            if response.changed() {
+                self.settings.background_opacity = fraction.round().clamp(0.0, 100.0) as u8;
+            }
+            ui.label(format!("{}%", self.settings.background_opacity));
+            response.changed()
+        });
+        changed |= settings_row(ui, t(lang, "background_blur"), |ui| {
+            let mut fraction = f32::from(self.settings.background_blur);
+            let response =
+                widgets::thin_slider(ui, &mut fraction, 0.0, 32.0, 150.0, palette.accent);
+            if response.changed() {
+                self.settings.background_blur = fraction.round().clamp(0.0, 32.0) as u8;
+            }
+            ui.label(format!("{}px", self.settings.background_blur));
+            response.changed()
+        });
         changed
     }
 
@@ -2139,6 +2143,7 @@ fn row_separator(ui: &mut egui::Ui, palette: Palette) {
 /// until there is a setting behind them to drag.
 /// A labelled slider with its value on the label line: the caption stays put
 /// while the number follows the drag.
+#[allow(dead_code)]
 fn look_slider(
     ui: &mut egui::Ui,
     width: f32,

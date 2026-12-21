@@ -23,6 +23,7 @@ pub(super) struct CleanupEntry {
     /// Clip rows must disappear from the gallery once they are gone.
     clip: bool,
     clip_data: Option<media::Clip>,
+    clip_info: Option<media::ClipInfo>,
     thumbnail: Option<egui::TextureHandle>,
 }
 
@@ -31,6 +32,8 @@ pub(super) struct CleanupEntry {
 pub(crate) struct CleanupSheet {
     open: bool,
     entries: Vec<CleanupEntry>,
+    sort_largest: bool,
+    compress_request: Option<PathBuf>,
     /// A sweep running on a worker: bytes freed, clips removed, failures.
     worker: Option<std::sync::mpsc::Receiver<(u64, Vec<PathBuf>, usize)>>,
 }
@@ -70,6 +73,7 @@ impl CleanupSheet {
                 checked: true,
                 clip: false,
                 clip_data: None,
+                clip_info: None,
                 thumbnail: None,
             });
         }
@@ -87,6 +91,7 @@ impl CleanupSheet {
                 picked.push(item);
             }
         }
+        picked.sort_by_key(|(clip, _)| std::cmp::Reverse(clip.size));
         for (clip, group) in picked {
             let date = chrono::DateTime::from_timestamp(clip.mtime as i64, 0)
                 .map(|date| date.format("%Y-%m-%d").to_string())
@@ -106,6 +111,7 @@ impl CleanupSheet {
                 checked: false,
                 clip: true,
                 clip_data: Some(clip.clone()),
+                clip_info: None,
                 thumbnail: None,
             });
         }
@@ -161,6 +167,8 @@ impl CleanupSheet {
 impl CutGutApp {
     /// Opens the clean-up sheet from the storage card.
     pub(crate) fn open_cleanup(&mut self, lang: Lang) {
+        self.cleanup_sheet.sort_largest = true;
+        self.cleanup_sheet.compress_request = None;
         self.cleanup_sheet.collect(&self.gallery, lang);
         self.cleanup_sheet.open = true;
     }
@@ -190,6 +198,10 @@ impl CutGutApp {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
             }
+        }
+        if let Some(path) = self.cleanup_sheet.compress_request.take() {
+            self.cleanup_sheet.open = false;
+            self.load_video(&path.to_string_lossy());
         }
         if !self.cleanup_sheet.open {
             return;
@@ -257,6 +269,75 @@ impl CutGutApp {
             }
         }
 
+        // Load thumbnails and metadata eagerly, including a fallback probe
+        // when the gallery has not probed the clip yet.
+        for entry in &mut self.cleanup_sheet.entries {
+            if !entry.clip {
+                continue;
+            }
+            if entry.clip_info.is_none() {
+                if let Some(clip) = &entry.clip_data {
+                    let info = self
+                        .gallery
+                        .clip_info(&clip.path)
+                        .or_else(|| media::probe_clip_info(&clip.path));
+                    if let Some(info) = info {
+                        self.gallery.set_clip_info(&clip.path, info.clone());
+                        entry.clip_info = Some(info);
+                    }
+                }
+            }
+            let base = if entry.date.is_empty() {
+                entry.group.clone()
+            } else {
+                format!("{} · {}", entry.date, entry.group)
+            };
+            let mut parts = vec![base];
+            if let Some(info) = &entry.clip_info {
+                let mut seg = Vec::new();
+                if info.duration > 0.0 {
+                    seg.push(format_duration_short(info.duration));
+                }
+                if info.height > 0 && info.fps > 0.0 {
+                    seg.push(format!("{}p{}", info.height, info.fps.round() as u32));
+                }
+                if !seg.is_empty() {
+                    parts.push(seg.join(" · "));
+                }
+            }
+            entry.detail = parts.join(" · ");
+
+            if entry.thumbnail.is_none() {
+                if let Some(clip) = entry.clip_data.clone() {
+                    let path = self.gallery.thumb_cache_path_for(&clip);
+                    if !path.is_file() {
+                        let source = clip.path.to_string_lossy();
+                        let target = path.to_string_lossy();
+                        let _ = media::generate_thumbnail(&source, &target, Some(0.8))
+                            .or_else(|_| media::generate_thumbnail(&source, &target, Some(0.0)));
+                    }
+                    if path.is_file() {
+                        if let Ok(image) = crate::image_loader::load_image_bounded(
+                            &path,
+                            crate::image_loader::SMALL_MAX_SIDE,
+                            crate::image_loader::SMALL_MAX_ALLOC,
+                        ) {
+                            let rgba = image.to_rgba8();
+                            let color = egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width() as usize, rgba.height() as usize],
+                                rgba.as_raw(),
+                            );
+                            entry.thumbnail = Some(ctx.load_texture(
+                                "cleanup_thumb",
+                                color,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         let modal = widgets::modal("cleanup_sheet", palette).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -268,6 +349,28 @@ impl CutGutApp {
                         .color(palette.muted),
                 );
                 ui.add_space(9.0);
+                ui.horizontal(|ui| {
+                    let label = if self.cleanup_sheet.sort_largest {
+                        "Largest"
+                    } else {
+                        "Oldest"
+                    };
+                    if widgets::icon_button(ui, Icon::Sort, label, BtnKind::Secondary, 0.0)
+                        .clicked()
+                    {
+                        self.cleanup_sheet.sort_largest = !self.cleanup_sheet.sort_largest;
+                        if self.cleanup_sheet.sort_largest {
+                            self.cleanup_sheet
+                                .entries
+                                .sort_by_key(|e| std::cmp::Reverse(e.size));
+                        } else {
+                            self.cleanup_sheet.entries.sort_by_key(|e| {
+                                e.clip_data.as_ref().map(|c| c.mtime).unwrap_or(0)
+                            });
+                        }
+                    }
+                });
+                ui.add_space(4.0);
                 egui::Frame::new()
                     .fill(theme::modal::field(palette))
                     .corner_radius(egui::CornerRadius::same(theme::modal::RADIUS))
@@ -292,7 +395,13 @@ impl CutGutApp {
                                     ui.add_space(4.0);
                                 }
                                 for entry in &mut self.cleanup_sheet.entries {
-                                    cleanup_row(ui, palette, entry, !busy);
+                                    cleanup_row(
+                                        ui,
+                                        palette,
+                                        entry,
+                                        !busy,
+                                        &mut self.cleanup_sheet.compress_request,
+                                    );
                                 }
                             });
                     });
@@ -338,7 +447,13 @@ impl CutGutApp {
 
 /// One tickable row: a box, the name over its details, and the weight on the
 /// right. The whole row toggles, so the box is a state, not a target.
-fn cleanup_row(ui: &mut egui::Ui, palette: Palette, entry: &mut CleanupEntry, enabled: bool) {
+fn cleanup_row(
+    ui: &mut egui::Ui,
+    palette: Palette,
+    entry: &mut CleanupEntry,
+    enabled: bool,
+    compress_request: &mut Option<PathBuf>,
+) {
     let height = 36.0;
     let sense = if enabled {
         Sense::click()
@@ -387,9 +502,36 @@ fn cleanup_row(ui: &mut egui::Ui, palette: Palette, entry: &mut CleanupEntry, en
         FontId::proportional(11.0),
         palette.muted,
     );
-    let size_left = rect.right() - 8.0 - size_galley.size().x;
+    let size_left = rect.right() - 8.0 - size_galley.size().x - 28.0;
+    let btn_rect = egui::Rect::from_center_size(
+        egui::pos2(size_left + 14.0, rect.center().y),
+        Vec2::splat(20.0),
+    );
+    let btn_response = ui.interact(
+        btn_rect,
+        ui.id().with(("compress", &entry.path)),
+        Sense::click(),
+    );
+    if enabled && btn_response.clicked() {
+        *compress_request = Some(entry.path.clone());
+    }
+    icons::paint(
+        ui.painter(),
+        Icon::Scissors,
+        btn_rect.shrink(4.0),
+        if btn_response.hovered() {
+            palette.text
+        } else {
+            palette.muted
+        },
+        1.2,
+    );
+    let size_label_left = size_left + 28.0;
     painter.galley(
-        egui::pos2(size_left, rect.center().y - size_galley.size().y / 2.0),
+        egui::pos2(
+            size_label_left,
+            rect.center().y - size_galley.size().y / 2.0,
+        ),
         size_galley,
         palette.muted,
     );
