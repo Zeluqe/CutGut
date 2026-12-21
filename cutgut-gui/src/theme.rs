@@ -957,30 +957,16 @@ impl BackgroundPreset {
 
     /// Tiny 16:9 preview of the theme, drawn in front of its name in
     /// the picker (`thumbs/<id>.jpg` on disk, like `jpeg_bytes`).
-    ///
-    /// Upstream hands the bytes out as an owned `Vec<u8>`; the
-    /// `&'static [u8]` here keeps the existing `preset_thumb` caller
-    /// (`app/ui_chrome.rs`, which passes the result straight to
-    /// `image::load_from_memory_with_format`) compiling both before
-    /// and after that file adopts upstream's `&bytes`. Each thumbnail
-    /// is read from disk once and kept for the process lifetime.
-    pub fn thumbnail(&self) -> Option<&'static [u8]> {
+    pub fn thumbnail(&self) -> Option<Vec<u8>> {
         if self.id == "custom-media" {
             return None;
         }
-        let path = crate::background_loops::backgrounds_dir()
-            .join("thumbs")
-            .join(format!("{}.jpg", self.id));
-        static CACHE: std::sync::OnceLock<
-            std::sync::Mutex<std::collections::HashMap<&'static str, &'static [u8]>>,
-        > = std::sync::OnceLock::new();
-        let mut cache = CACHE.get_or_init(Default::default).lock().ok()?;
-        if let Some(bytes) = cache.get(self.id).copied() {
-            return Some(bytes);
-        }
-        let bytes: &'static [u8] = Box::leak(std::fs::read(path).ok()?.into_boxed_slice());
-        cache.insert(self.id, bytes);
-        Some(bytes)
+        std::fs::read(
+            crate::background_loops::backgrounds_dir()
+                .join("thumbs")
+                .join(format!("{}.jpg", self.id)),
+        )
+        .ok()
     }
 
     fn image_effect(&self) -> Option<ImageEffect> {

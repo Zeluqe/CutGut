@@ -950,6 +950,82 @@ struct Probe {
     audio_streams: usize,
 }
 
+fn move_without_overwrite(
+    part: &Path,
+    preferred: &Path,
+    fallback: &Path,
+) -> std::io::Result<PathBuf> {
+    // `hard_link` refuses to overwrite an existing file atomically, so two
+    // clips saved in the same second never clobber each other.
+    match std::fs::hard_link(part, preferred) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(part);
+            Ok(preferred.to_path_buf())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            let mut candidate = fallback.to_path_buf();
+            let mut attempt = 1u32;
+            loop {
+                match std::fs::hard_link(part, &candidate) {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(part);
+                        return Ok(candidate);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        let stem = fallback
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("clip");
+                        candidate = fallback
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .join(format!("{stem}-{attempt}.mkv"));
+                        attempt += 1;
+                    }
+                    Err(_) => {
+                        // Cross-filesystem or link-disallowed fallback: avoid
+                        // overwriting when possible, then rename.
+                        if !candidate.exists() {
+                            std::fs::rename(part, &candidate)?;
+                            return Ok(candidate);
+                        }
+                        let stem = fallback
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("clip");
+                        candidate = fallback
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .join(format!("{stem}-{attempt}.mkv"));
+                        attempt += 1;
+                    }
+                }
+            }
+        }
+        Err(_) => {
+            let mut candidate = if preferred.exists() {
+                fallback.to_path_buf()
+            } else {
+                preferred.to_path_buf()
+            };
+            let mut attempt = 1u32;
+            while candidate.exists() {
+                let stem = fallback
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("clip");
+                candidate = fallback
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(format!("{stem}-{attempt}.mkv"));
+                attempt += 1;
+            }
+            std::fs::rename(part, &candidate)?;
+            Ok(candidate)
+        }
+    }
+}
+
 fn probe_clip(path: &Path) -> Option<Probe> {
     let mut args: Vec<String> = [
         "-v",
@@ -1073,13 +1149,15 @@ fn finalize_clip(
         PathBuf::from(&config.clips_dir)
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("clips dir: {e}"))?;
-    let final_path = dir.join(format!("{label}_{stamp}_{seconds}s.mkv"));
-    // Two presses inside the same second must not race on one temp file.
+    let final_base = dir.join(format!("{label}_{stamp}_{seconds}s.mkv"));
+    // Two presses inside the same second must not race on one temp file or
+    // overwrite the first clip on rename.
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
     let part_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.mkv.part"));
+    let unique_final_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.mkv"));
     let audio_streams = probe.as_ref().map(|p| p.audio_streams).unwrap_or(0);
     let mut args = vec![
         "-hide_banner".to_owned(),
@@ -1109,9 +1187,8 @@ fn finalize_clip(
     ]);
     let output = cutgut::ffmpeg::command(&config.ffmpeg_path)
         .args(&args)
-        .output();
-    let _ = std::fs::remove_file(saved);
-    let output = output.map_err(|e| format!("clip assembly: {e}"))?;
+        .output()
+        .map_err(|e| format!("clip assembly: {e}"))?;
     if !output.status.success() || !part_path.is_file() {
         let _ = std::fs::remove_file(&part_path);
         let last = String::from_utf8_lossy(&output.stderr)
@@ -1121,10 +1198,14 @@ fn finalize_clip(
             .to_owned();
         return Err(format!("clip assembly failed: {last}"));
     }
-    if let Err(error) = std::fs::rename(&part_path, &final_path) {
-        let _ = std::fs::remove_file(&part_path);
-        return Err(format!("finalize clip: {error}"));
-    }
+    let final_path = match move_without_overwrite(&part_path, &final_base, &unique_final_path) {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = std::fs::remove_file(&part_path);
+            return Err(format!("finalize clip: {error}"));
+        }
+    };
+    let _ = std::fs::remove_file(saved);
     let ended = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
