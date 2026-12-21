@@ -29,6 +29,43 @@ fn the_ruler_buttons_never_overlap_the_scrub_area() {
     }
 }
 
+/// The preview used to stop dead at the player's own padding, so a pale tooth
+/// of surface stuck out on both sides while the timeline slab, the transport
+/// strip and the export band all ran to the surface edge.
+#[test]
+fn the_preview_stage_reaches_the_timeline_and_transport_edges() {
+    use eframe::egui::{pos2, vec2, Rect};
+    let bleed = crate::widgets::SURFACE_PADDING;
+    // Player content inside a surface whose padding is `bleed`.
+    let content = Rect::from_min_size(pos2(10.0, 74.0), vec2(1219.0, 686.0));
+    let stage = crate::app::CutGutApp::preview_stage(content);
+    assert_eq!(stage.left(), content.left() - bleed, "no tooth on the left");
+    assert_eq!(
+        stage.right(),
+        content.right() + bleed,
+        "no tooth on the right"
+    );
+    assert_eq!(stage.left(), 5.0, "the stage must reach the surface edge");
+    // Sideways only: the picture keeps its height, its width is untouched by
+    // the backdrop growing around it.
+    assert_eq!(stage.top(), content.top());
+    assert_eq!(stage.bottom(), content.bottom());
+}
+
+/// The ruler and the filmstrip are one slab: a gap between them showed the
+/// backdrop through the timeline, and a gap at the bottom left a bright line
+/// between the strip and the transport bar.
+#[test]
+fn the_timeline_is_one_slab_without_gaps() {
+    use eframe::egui::{pos2, vec2, Rect};
+    let rect = Rect::from_min_size(pos2(12.0, 40.0), vec2(1200.0, 108.0));
+    let (ruler, strip) = crate::app::CutGutApp::timeline_geometry(rect);
+    assert_eq!(ruler.bottom(), strip.top(), "the bands must touch");
+    assert_eq!(ruler.top(), rect.top(), "no backdrop above the ruler");
+    assert_eq!(strip.bottom(), rect.bottom(), "no backdrop below the strip");
+    assert_eq!(ruler.height(), crate::app::ui_chrome::RULER_HEIGHT);
+}
+
 /// The paper is generated once and then kept; a texture that changed per
 /// frame would make the ribbon crawl while the download spinner repaints.
 #[test]
@@ -205,14 +242,24 @@ fn the_preview_mix_only_carries_checked_tracks() {
         preview_track_mix(&streams, Some(&[true, true, true]), None),
         Some(vec![(0, 100.0), (1, 100.0), (2, 100.0)])
     );
-    // No selection yet, a stale-length one, or a single-track clip keeps
-    // the player's plain stream (None).
+    // No selection yet or a stale-length one keeps the player's plain
+    // stream (None).
     assert_eq!(preview_track_mix(&streams, None, None), None);
     assert_eq!(
         preview_track_mix(&streams, Some(&[true, false]), None),
         None
     );
+    // A single track also keeps the plain stream while it is checked at
+    // 100%, but a mute or a level change has to reach the player.
     assert_eq!(preview_track_mix(&streams[..1], Some(&[true]), None), None);
+    assert_eq!(
+        preview_track_mix(&streams[..1], Some(&[false]), None),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        preview_track_mix(&streams[..1], Some(&[true]), Some(&[40.0])),
+        Some(vec![(0, 40.0)])
+    );
     // Card gains ride along per checked track; missing entries keep 100%.
     assert_eq!(
         preview_track_mix(&streams, Some(&[true, true, false]), Some(&[50.0, 150.0])),

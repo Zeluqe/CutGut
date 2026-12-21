@@ -18,6 +18,7 @@ mod image_loader;
 #[cfg(not(windows))]
 mod instance_guard;
 mod keybinds;
+mod keyline_icons;
 #[cfg(not(windows))]
 mod kwin;
 mod library;
@@ -43,6 +44,7 @@ mod single_instance;
 mod steam_icons;
 mod still_preview;
 mod theme;
+mod timeline_lod;
 mod tray;
 mod update;
 mod widgets;

@@ -473,6 +473,10 @@ pub struct Settings {
     pub dark_theme: bool,
     pub accent: crate::theme::Accent,
     pub background_theme: String,
+    /// How strongly the background image shows through, in percent.
+    pub background_opacity: u8,
+    /// Blur applied to the background image, in pixels (0 = sharp).
+    pub background_blur: u8,
     pub output_dir: String,
     /// Exports and frame captures land next to the clip being edited
     /// instead of in `output_dir`.
@@ -515,6 +519,8 @@ impl Default for Settings {
             dark_theme: true,
             accent: crate::theme::Accent::default(),
             background_theme: String::new(),
+            background_opacity: 100,
+            background_blur: 0,
             output_dir: cutgut::media::get_default_output_dir()
                 .to_string_lossy()
                 .to_string(),
@@ -598,6 +604,13 @@ impl Settings {
                 "background_theme" => {
                     settings.background_theme = crate::theme::background_preset(value.trim())
                         .map_or_else(String::new, |preset| preset.id.to_owned());
+                }
+                "background_opacity" => {
+                    settings.background_opacity =
+                        value.trim().parse::<u8>().unwrap_or(100).min(100);
+                }
+                "background_blur" => {
+                    settings.background_blur = value.trim().parse::<u8>().unwrap_or(0).min(32);
                 }
                 "output_dir" => {
                     if !value.trim().is_empty() {
@@ -738,8 +751,10 @@ impl Settings {
             self.launch_on_startup
         ));
         text.push_str(&format!(
-            "background_theme={}\nkeybinds={}\n",
+            "background_theme={}\nbackground_opacity={}\nbackground_blur={}\nkeybinds={}\n",
             self.background_theme,
+            self.background_opacity.min(100),
+            self.background_blur.min(32),
             self.keybinds.encode()
         ));
         match self.accent {
@@ -823,6 +838,29 @@ mod tests {
             restored.keybinds.conflicts(Action::TrimIn),
             vec![Action::TrimOut]
         );
+    }
+
+    #[test]
+    fn background_opacity_and_blur_round_trip() {
+        let settings = Settings {
+            background_opacity: 40,
+            background_blur: 12,
+            ..Settings::default()
+        };
+        let text = settings.encode();
+        assert!(text.contains("background_opacity=40"), "{text}");
+        assert!(text.contains("background_blur=12"), "{text}");
+        let restored = Settings::parse(&text);
+        assert_eq!(restored.background_opacity, 40);
+        assert_eq!(restored.background_blur, 12);
+        // Out-of-range values are clamped on the way in.
+        let restored = Settings::parse(
+            "background_opacity=250
+background_blur=99
+",
+        );
+        assert_eq!(restored.background_opacity, 100);
+        assert_eq!(restored.background_blur, 32);
     }
 
     #[test]

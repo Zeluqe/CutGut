@@ -5,11 +5,57 @@ with the native Rust version.
 
 ## How versions are named
 
-Releases use `vMAJOR.MINOR.PATCH-YYYY.MM.DD` (this release is `v0.3.0-2026.12.15`). The app shows
+Releases use `vMAJOR.MINOR.PATCH-YYYY.MM.DD` (this release is `v0.4.2-2026.12.18`). The app shows
 the short `MAJOR.MINOR.PATCH` part, and the date is the day the build was made. Every entry
 below is grouped by what actually changed: **New features**, **Fixes**, **GUI**, **Docs** and
 **Internal**. A release that only fixes bugs still gets a patch bump; a new feature or a
 visible GUI change bumps the minor version.
+
+## 0.4.2
+
+### New features
+
+- **Gallery filters and custom tags:** search by name, game/folder chips, a
+  favorites toggle and a multi-select tag filter, all case-insensitive, with a
+  result counter, an empty state and "Clear filters". Tags can be added or
+  removed per clip (or for a marked set) from the card menu and the selection
+  bar.
+- **"Move to…" and multi-select moves:** a destination picker lists the
+  subfolders of the gallery/clips roots and can create a new one (validated
+  against Windows naming rules). Ctrl+click, Shift+click and Ctrl+A mark clips
+  for a bulk move or tag action; internal drag and drop stays out of the way of
+  the existing drag-out to other apps.
+- **Shared clip metadata:** favorites and tags now live together in
+  `clip_meta.json`, keyed by paths relative to the clips/gallery roots so moving
+  the whole folder keeps them. Clips outside every root keep an absolute
+  fallback key, and the old `gallery.txt` favorites are migrated automatically
+  without deleting the original file.
+- Save frame as PNG in Gallery preview, reusing the editor helper.
+- Edited clips detection via `cutgut:edited` container metadata with cached ffprobe result.
+- Hide the Edited clips tab when there are no edited clips.
+
+### GUI
+
+- Unified editor button styling and aligned Export / Audio Tracks columns.
+- Rebuilt Settings -> Clips layout with STORAGE section, status bar, disk usage progress bar and pinned actions.
+
+### Fixes
+
+- Auto-delete no longer removes favorite clips; warns when only favorites exceed the limit.
+  The protection reads favorites from the shared `clip_meta.json` as well as the old
+  `gallery.txt`.
+- Moving a clip releases the preview decoder first, retries the Windows file
+  lock, carries the `.cutgut.json` sidecar along, falls back to copy + delete
+  across volumes, and renames collisions (`name (2).mp4` /
+  `name (2).cutgut.json`) instead of overwriting. Favorites, tags, duration
+  cache, thumbnails, the `cutgut:edited` cache and the selection all follow the
+  new path.
+
+### Internal
+
+- Unit tests for the filter predicate, relative-path metadata migration,
+  favorites/tags/cache after a move (sidecar included) and name collisions.
+
 
 ## 0.3.0 — 2026-12-15
 

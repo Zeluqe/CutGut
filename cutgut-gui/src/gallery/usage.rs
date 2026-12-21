@@ -70,7 +70,7 @@ pub(super) fn storage_limit_bytes(limit_gb: u32) -> u64 {
 /// The sidecar manifest next to a clip. The recorder writes it with
 /// `with_extension("cutgut.json")` (`clip.mp4` -> `clip.cutgut.json`),
 /// so mirror that exactly instead of appending to the full file name.
-pub(super) fn clip_sidecar_path(path: &Path) -> PathBuf {
+pub fn clip_sidecar_path(path: &Path) -> PathBuf {
     path.with_extension("cutgut.json")
 }
 
@@ -160,64 +160,265 @@ pub(super) fn auto_delete_plan<'a>(
     plan
 }
 
-fn usage_row(ui: &mut egui::Ui, label: &str, value: String, color: Color32) {
+/// Oldest-first clips the auto-delete may trim: favorites and the file open
+/// in the editor are protected. `favorites` comes from `Library`, which
+/// merges the legacy `gallery.txt` with the shared `clip_meta.json`, so a
+/// star saved under either format is honored.
+pub(super) fn auto_delete_candidates<'a, I>(
+    oldest_first: I,
+    favorites: &'a std::collections::BTreeSet<PathBuf>,
+    protected_path: Option<&'a Path>,
+) -> impl Iterator<Item = &'a Clip> + 'a
+where
+    I: Iterator<Item = &'a Clip> + 'a,
+{
+    oldest_first.filter(move |clip| {
+        !favorites.contains(&clip.path) && protected_path.is_none_or(|path| path != clip.path)
+    })
+}
+
+fn usage_row(ui: &mut egui::Ui, label: &str, value: String, color: Color32, palette: &Palette) {
+    // Same 10 px inset as the share panel below, so the label sits exactly
+    // over "Share of library" and the value over the percentage.
     ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(11.5));
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(10.0);
+        ui.label(RichText::new(label).size(11.5).color(palette.muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(10.0);
             ui.label(theme::mono(value).size(11.0).color(color));
         });
     });
 }
 
-/// Right-click menu with the disk usage of one category (and of the clicked clip).
+/// Same colours as the sheet's glass, at one fixed opacity so every layer
+/// composites alike.
+fn glass(color: Color32) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 218)
+}
+
+/// One figure in the summary: a small caption over a larger value. The
+/// CLIPS square centres its pair; the wide TOTAL SIZE card keeps them left.
+fn stat_card(
+    ui: &mut egui::Ui,
+    caption: &str,
+    value: &str,
+    width: f32,
+    fill: Color32,
+    center: bool,
+) {
+    let palette = Palette::get(ui);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 48.0), Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect_filled(rect, CornerRadius::same(7), fill);
+    let (caption_pos, caption_align) = if center {
+        (
+            Pos2::new(rect.center().x, rect.top() + 10.0),
+            Align2::CENTER_TOP,
+        )
+    } else {
+        (
+            Pos2::new(rect.left() + 10.0, rect.top() + 10.0),
+            Align2::LEFT_TOP,
+        )
+    };
+    painter.text(
+        caption_pos,
+        caption_align,
+        caption.to_uppercase(),
+        FontId::proportional(8.5),
+        palette.muted,
+    );
+    let (value_pos, value_align) = if center {
+        (
+            Pos2::new(rect.center().x, rect.bottom() - 9.0),
+            Align2::CENTER_BOTTOM,
+        )
+    } else {
+        (
+            Pos2::new(rect.left() + 10.0, rect.bottom() - 9.0),
+            Align2::LEFT_BOTTOM,
+        )
+    };
+    painter.text(
+        value_pos,
+        value_align,
+        value,
+        FontId::proportional(12.5),
+        palette.text,
+    );
+}
+
+/// Share-of-library strip: caption and percentage over a thin metered bar.
+fn share_panel(
+    ui: &mut egui::Ui,
+    share: f64,
+    lang: Lang,
+    fill: Color32,
+    track: Color32,
+    meter: Color32,
+) {
+    let palette = Palette::get(ui);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(7), fill);
+    let text_y = rect.top() + 12.0;
+    painter.text(
+        Pos2::new(rect.left() + 10.0, text_y),
+        Align2::LEFT_CENTER,
+        t(lang, "share"),
+        FontId::proportional(11.5),
+        palette.muted,
+    );
+    painter.text(
+        Pos2::new(rect.right() - 10.0, text_y),
+        Align2::RIGHT_CENTER,
+        format!("{share:.1}%"),
+        FontId::proportional(11.0),
+        palette.text,
+    );
+    let bar = Rect::from_min_max(
+        Pos2::new(rect.left() + 10.0, rect.bottom() - 13.0),
+        Pos2::new(rect.right() - 10.0, rect.bottom() - 9.0),
+    );
+    painter.rect_filled(bar, CornerRadius::same(2), track);
+    let filled = bar.width() * (share as f32 / 100.0).clamp(0.0, 1.0);
+    if filled > 0.0 {
+        painter.rect_filled(
+            Rect::from_min_size(
+                bar.min,
+                Vec2::new(filled.max(3.0).min(bar.width()), bar.height()),
+            ),
+            CornerRadius::same(2),
+            meter,
+        );
+    }
+}
+
+/// Right-click menu with the disk usage of one category. Game categories
+/// carry their real icon in the header; the sheet matches the clip menu's
+/// borderless fill, corner and tight rows.
 pub(super) fn usage_menu(
     response: &egui::Response,
     title: &str,
+    game: Option<&str>,
+    game_icons: &GameIcons,
     usage: impl FnOnce() -> ((usize, u64, u64), u64),
     lang: Lang,
 ) {
-    egui::Popup::context_menu(response).width(212.0).show(|ui| {
+    let palette = Palette::for_context(&response.ctx, response.ctx.style().visuals.dark_mode);
+    // Deep glass, one step darker than the gallery chrome, so the usage sheet
+    // separates from the thumbnails behind it without a border.
+    let base = icons::lerp_color(
+        palette.panel,
+        Color32::BLACK,
+        if palette.dark { 0.34 } else { 0.0 },
+    );
+    let fill = glass(base);
+    let card = glass(icons::lerp_color(base, palette.text, 0.10));
+    let inset = glass(icons::lerp_color(base, Color32::BLACK, 0.35));
+    let track = glass(icons::lerp_color(base, palette.text, 0.16));
+    // The game's own colour (its icon tint, else the category hue) marks the
+    // filled share and stands in for a missing icon.
+    let accent = game
+        .and_then(|game| game_icons.color(game))
+        .unwrap_or_else(|| category_color(title));
+    let popup = egui::Popup::context_menu(response);
+    widgets::glass_menu_padded_with_fill(popup, 6, fill, |ui| {
         let (stats, all_bytes) = usage();
         let palette = Palette::get(ui);
-        ui.set_width(202.0);
-        ui.spacing_mut().item_spacing.y = 3.0;
-        widgets::animate_menu(ui);
-        ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(9.0), Sense::hover());
-            ui.painter().rect_filled(rect, 2, category_color(title));
-            ui.add_space(2.0);
-            ui.label(RichText::new(title).size(12.0).strong());
-        });
-        ui.separator();
-        usage_row(
-            ui,
-            t(lang, "clips_count"),
-            stats.0.to_string(),
-            palette.muted,
-        );
-        usage_row(
-            ui,
-            t(lang, "total_size"),
-            format_bytes(stats.1),
-            palette.text,
-        );
-        usage_row(
-            ui,
-            t(lang, "largest_clip"),
-            format_bytes(stats.2),
-            palette.text,
-        );
         let share = if all_bytes > 0 {
             stats.1 as f64 / all_bytes as f64 * 100.0
         } else {
             0.0
         };
-        usage_row(
-            ui,
-            t(lang, "share"),
-            format!("{share:.1} %"),
-            palette.accent,
+        let clips_caption = t(lang, "clips_count").to_uppercase();
+        let size_caption = t(lang, "total_size").to_uppercase();
+        let clips_value = stats.0.to_string();
+        let size_value = format_bytes(stats.1);
+        let largest_label = t(lang, "largest_clip");
+        let largest_value = format_bytes(stats.2);
+        let share_label = t(lang, "share");
+        let percent = format!("{share:.1}%");
+        // Every part asks for exactly the room its text needs: the cards are
+        // packed instead of stretched, and all rows share the width of the
+        // widest one, so the popup is as narrow as the content allows.
+        let measure = ui.painter().clone();
+        let text_w = |text: &str, font: FontId| {
+            measure
+                .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+                .size()
+                .x
+        };
+        let clips_width = (text_w(&clips_caption, FontId::proportional(8.5)) + 20.0).max(52.0);
+        let size_width = (text_w(&size_caption, FontId::proportional(8.5))
+            .max(text_w(&size_value, FontId::proportional(12.5)))
+            + 20.0)
+            .max(64.0);
+        // Both cards are the same size: the CLIPS square only grows as far
+        // as the wider of the pair needs.
+        let card_width = clips_width.max(size_width);
+        let cards_width = card_width * 2.0 + 7.0;
+        let largest_width = 20.0
+            + text_w(largest_label, FontId::proportional(11.5))
+            + 16.0
+            + text_w(&largest_value, FontId::monospace(11.0));
+        let share_width = 20.0
+            + text_w(share_label, FontId::proportional(11.5))
+            + 16.0
+            + text_w(&percent, FontId::proportional(11.0));
+        let content = cards_width.max(largest_width).max(share_width);
+        ui.set_width(content);
+        ui.spacing_mut().item_spacing.y = 5.0;
+        widgets::animate_menu(ui);
+        // A touch more air above the header than below it.
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 21.0), Sense::hover());
+        let center = Pos2::new(rect.center().x, rect.center().y + 1.5);
+        let painter = ui.painter();
+        // Icon and name travel together as one centred group; the name
+        // elides when it cannot fit next to the icon.
+        let mut galley =
+            painter.layout_no_wrap(title.to_owned(), FontId::proportional(12.5), palette.text);
+        let available = rect.width() - 24.0;
+        if galley.size().x > available {
+            let chars = title.chars().count();
+            let mut limit =
+                ((chars as f32 * available / galley.size().x) as usize).clamp(4, chars.max(4));
+            loop {
+                galley = painter.layout_no_wrap(
+                    truncate_middle(title, limit),
+                    FontId::proportional(12.5),
+                    palette.text,
+                );
+                if galley.size().x <= available || limit <= 4 {
+                    break;
+                }
+                limit -= 1;
+            }
+        }
+        let group = 18.0 + 6.0 + galley.size().x;
+        let icon = Rect::from_min_size(
+            Pos2::new(center.x - group / 2.0, center.y - 9.0),
+            Vec2::splat(18.0),
         );
+        if let Some(game) = game {
+            game_icons.paint(painter, game, icon);
+        } else {
+            painter.rect_filled(icon.shrink(5.0), 2, accent);
+        }
+        painter.galley(
+            Pos2::new(icon.right() + 6.0, center.y - galley.size().y / 2.0),
+            galley,
+            palette.text,
+        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            stat_card(ui, &clips_caption, &clips_value, card_width, card, true);
+            stat_card(ui, &size_caption, &size_value, card_width, card, false);
+        });
+        usage_row(ui, largest_label, largest_value, palette.text, &palette);
+        share_panel(ui, share, lang, inset, track, accent);
     });
 }
 
@@ -227,6 +428,21 @@ impl Gallery {
             .iter()
             .flat_map(|(_, clips)| clips)
             .chain(&self.imported)
+    }
+
+    /// Every clip on disk for the storage clean-up sheet, with the name of
+    /// the group it is shown under.
+    pub(crate) fn clips_for_cleanup(&self, lang: Lang) -> Vec<(Clip, String)> {
+        self.all_clips()
+            .map(|clip| {
+                let group = match clip.group.as_str() {
+                    "" => t(lang, "imported").to_owned(),
+                    OUTPUT_GROUP => t(lang, "cutgut_output").to_owned(),
+                    game => game.to_owned(),
+                };
+                (clip.clone(), group)
+            })
+            .collect()
     }
 
     /// Disk usage per category (game / imported), heaviest first.
@@ -332,6 +548,18 @@ impl Gallery {
         self.storage_limit_action = action;
         self.storage_limit_enabled = enabled;
         self.storage_clips_dir = clips_dir.to_owned();
+        // The limit code reads favorites from the same library as the grid.
+        // Keep the clips folder among the roots that resolve `clip_meta.json`
+        // keys, so a favorite saved relative to it is never missed (and thus
+        // never auto-deleted).
+        let mut roots: Vec<PathBuf> = self.dirs.iter().map(PathBuf::from).collect();
+        if self.show_output && !self.output_dir.as_os_str().is_empty() {
+            roots.push(self.output_dir.clone());
+        }
+        if !clips_dir.trim().is_empty() {
+            roots.push(PathBuf::from(clips_dir));
+        }
+        self.library.set_roots(roots);
         self.storage_snapshot.clear();
         self.storage_snapshot_used = 0;
         self.storage_snapshot_at = None;
@@ -514,17 +742,14 @@ impl Gallery {
                 if used > limit_bytes {
                     let plan = {
                         let oldest = storage_oldest_first(&self.storage_snapshot);
-                        let favorites = &self.library.favorites;
-                        auto_delete_plan(
-                            oldest.iter().filter(|clip| {
-                                // Pinned (favorited) clips are sacred, and
-                                // so is the file open in the editor.
-                                !favorites.contains(&clip.path)
-                                    && protected_path.is_none_or(|path| path != clip.path)
-                            }),
-                            used,
-                            limit_bytes,
-                        )
+                        // Pinned (favorited) clips are sacred, and so is the
+                        // file open in the editor.
+                        let candidates = auto_delete_candidates(
+                            oldest.iter(),
+                            &self.library.favorites,
+                            protected_path,
+                        );
+                        auto_delete_plan(candidates, used, limit_bytes)
                     };
                     if !plan.is_empty() {
                         let (deleted, _failed) = self.delete_storage_clips(&plan, lang);
@@ -547,6 +772,10 @@ impl Gallery {
                                     .replace("{size}", &format_bytes(freed)),
                             );
                         }
+                    } else if used > limit_bytes {
+                        // Edge case: only favorites/protected clips remain, so
+                        // nothing can be trimmed without breaking the rule.
+                        self.notice = Some(t(lang, "storage_limit_favorites_block").to_owned());
                     }
                 }
             }

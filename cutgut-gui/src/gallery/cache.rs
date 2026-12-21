@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use cutgut::media::{self, Clip};
 use eframe::egui;
 
-use super::{DurationMsg, ThumbMsg};
+use super::{ClipInfoMsg, ThumbMsg};
 
 pub(super) fn thumbnail_workers(
     cache: &Path,
@@ -58,7 +58,9 @@ pub(super) fn thumbnail_workers(
     (requests, received)
 }
 
-pub(super) fn duration_workers(ctx: &egui::Context) -> (mpsc::Sender<Clip>, Receiver<DurationMsg>) {
+pub(super) fn clip_info_workers(
+    ctx: &egui::Context,
+) -> (mpsc::Sender<Clip>, Receiver<ClipInfoMsg>) {
     let (requests, pending) = mpsc::channel::<Clip>();
     let (results, received) = mpsc::channel();
     let pending = Arc::new(Mutex::new(pending));
@@ -70,8 +72,8 @@ pub(super) fn duration_workers(ctx: &egui::Context) -> (mpsc::Sender<Clip>, Rece
             let Ok(clip) = pending.lock().unwrap().recv() else {
                 break;
             };
-            let duration = media::probe_duration(&clip.path);
-            if results.send(DurationMsg { clip, duration }).is_err() {
+            let info = media::probe_clip_info(&clip.path);
+            if results.send(ClipInfoMsg { clip, info }).is_err() {
                 break;
             }
             ctx.request_repaint();

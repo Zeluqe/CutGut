@@ -1,7 +1,7 @@
 //! Recording sections of the settings window: keyboard shortcuts
 //! (keybind groups, rows and the edit sheet button) and the audio
 //! capture app pickers (per-app include/exclude lists) with their
-//! info popup.
+//! pinned info hints.
 //!
 //! Extracted from `settings_ui/mod.rs`; the dispatcher stays there
 //! and reaches `keybind_settings`/`edit_keybinds_button` via
@@ -10,50 +10,6 @@
 
 use super::*;
 use crate::settings::ClipStorageLimitAction;
-
-impl CutGutApp {
-    /// Centered explainer for an audio list editor (always-capture /
-    /// never-capture), opened by its circled-i button. Same modal
-    /// treatment as the encoder explainer.
-    pub(super) fn audio_list_info_window(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        let Some((title_key, hint_key)) = self.audio_list_info else {
-            return;
-        };
-        let palette = Palette::get(ui);
-        let frame = egui::Frame::new()
-            .fill(theme::opaque_window_fill(ui.style()))
-            .stroke(Stroke::new(1.0_f32, palette.line))
-            .corner_radius(egui::CornerRadius::same(10))
-            .shadow(egui::Shadow::default())
-            .inner_margin(18.0);
-        let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("recorder_audio_list_info"))
-            .frame(frame)
-            .show(ui.ctx(), |ui| {
-                ui.set_width(380.0);
-                ui.label(
-                    RichText::new(t(lang, title_key))
-                        .strong()
-                        .size(16.0)
-                        .color(palette.text),
-                );
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(t(lang, hint_key))
-                        .size(13.0)
-                        .color(palette.muted),
-                );
-                ui.add_space(4.0);
-                ui.separator();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = ui.button(t(lang, "close")).clicked();
-                });
-            });
-        if close || modal.should_close() {
-            self.audio_list_info = None;
-        }
-    }
-}
 
 /// Clips-folder storage limit and the reaction mode for passing it:
 /// the on/off switch (the budget is remembered while off), the
@@ -110,32 +66,40 @@ pub(super) fn clip_storage_limit_settings(
                 changed = true;
             }
         });
-        settings_row(ui, t(lang, "clip_storage_limit_action"), |ui| {
-            let current = t(lang, action.label());
-            widgets::settings_combo(ui, "clip_storage_limit_action", current, 198.0, |ui| {
-                for (mode, label) in ClipStorageLimitAction::OPTIONS {
-                    let selected = *action == mode;
-                    if widgets::menu_row_sized(ui, None, t(lang, label), selected, None, 22.0, 7.0)
-                        .clicked()
-                        && !selected
-                    {
-                        *action = mode;
-                        changed = true;
-                    }
-                }
-            });
-        });
-    });
-    if *enabled && *limit_gb > 0 {
         let hint_key = match *action {
             ClipStorageLimitAction::WarnOverlay => "clip_storage_limit_action_warn_hint",
             ClipStorageLimitAction::AutoDeleteOldest => "clip_storage_limit_action_auto_hint",
         };
-        ui.label(
-            RichText::new(t(lang, hint_key))
-                .size(11.0)
-                .color(palette.muted),
+        settings_row_info(
+            ui,
+            t(lang, "clip_storage_limit_action"),
+            t(lang, hint_key),
+            |ui| {
+                let current = t(lang, action.label());
+                widgets::settings_combo(ui, "clip_storage_limit_action", current, 198.0, |ui| {
+                    for (mode, label) in ClipStorageLimitAction::OPTIONS {
+                        let selected = *action == mode;
+                        if widgets::menu_row_sized(
+                            ui,
+                            None,
+                            t(lang, label),
+                            selected,
+                            None,
+                            22.0,
+                            7.0,
+                        )
+                        .clicked()
+                            && !selected
+                        {
+                            *action = mode;
+                            changed = true;
+                        }
+                    }
+                });
+            },
         );
+    });
+    if *enabled && *limit_gb > 0 {
         let limit_bytes = u64::from(*limit_gb).saturating_mul(1_000_000_000);
         let usage = t(lang, "clip_storage_limit_usage")
             .replace(
@@ -180,12 +144,11 @@ pub(super) fn app_list_editor(
     stretch_height: f32,
     measured_height: &mut f32,
     accent: egui::Color32,
-    info_open: &mut Option<(&'static str, &'static str)>,
     scroll_into_view: bool,
 ) -> bool {
     let mut changed = false;
-    // Heading row: section-colored tick + title, with a circled-i
-    // explainer (the hint lives in the modal now, not under the title).
+    // Heading row: section-colored tick + title, with the hint behind a
+    // pinned (i) instead of a paragraph under the title.
     let heading_rect = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -203,9 +166,7 @@ pub(super) fn app_list_editor(
                     .strong()
                     .color(palette.text),
             );
-            if circled_info_button(ui, palette, palette.accent, 22.0) {
-                *info_open = Some((heading_key, hint_key));
-            }
+            widgets::info_button(ui, palette, palette.accent, 22.0, t(lang, hint_key));
             response.rect
         })
         .inner;
@@ -216,9 +177,9 @@ pub(super) fn app_list_editor(
     // Enter adds it; the + toggles the sounding-apps picker below.
     let mut remove: Option<usize> = None;
     egui::Frame::new()
-        .fill(palette.well)
-        .corner_radius(6)
-        .inner_margin(egui::Margin::symmetric(8, 6))
+        .fill(theme::glass_track(*palette))
+        .corner_radius(7)
+        .inner_margin(egui::Margin::symmetric(9, 7))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             let wrapped = ui.horizontal_wrapped(|ui| {
@@ -227,11 +188,15 @@ pub(super) fn app_list_editor(
                     let mut clicked = false;
                     egui::Frame::new()
                         .fill(palette.raised)
-                        .stroke(Stroke::new(1.0_f32, palette.line))
-                        .corner_radius(4)
-                        .inner_margin(egui::Margin::symmetric(8, 3))
+                        .corner_radius(7)
+                        .inner_margin(egui::Margin::symmetric(9, 4))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
+                                let (dot, _) = ui.allocate_exact_size(
+                                    egui::vec2(8.0, 18.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(dot.center(), 2.5, accent);
                                 ui.label(RichText::new(stem).size(12.5).color(palette.text));
                                 // Bare × (no button chrome): muted at
                                 // rest, plain text color and slightly
@@ -261,14 +226,6 @@ pub(super) fn app_list_editor(
                         });
                     if clicked {
                         remove = Some(idx);
-                    }
-                    // Max two chips per row: after every 2nd chip the
-                    // row breaks, so further apps flow downward
-                    // instead of stretching the box sideways. The text
-                    // entry then follows the last chip on its row when
-                    // there is room, or wraps under a full row.
-                    if (idx + 1) % 2 == 0 {
-                        ui.end_row();
                     }
                 }
                 // Inline text entry for the next app name. Sized to

@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
 
 use eframe::egui::{self, pos2, Align2, Color32, FontId, Rect, Stroke, TextureHandle, Vec2};
 
@@ -60,6 +59,11 @@ pub fn game_name(folder: &str) -> &str {
         "rv there yet" | "rv there yet?" => "RV There Yet?",
         "shift at midnight" => "Shift At Midnight",
         "desktop" => "Desktop",
+        // Apps the recorder commonly captures: one spelling everywhere, so
+        // `chrome`, `Chrome` and `chrome.exe` never become three categories.
+        "chrome" | "google chrome" | "chrome.exe" => "Chrome",
+        "discord" | "discord.exe" => "Discord",
+        "spotify" | "spotify.exe" => "Spotify",
         _ => folder,
     }
 }
@@ -72,7 +76,9 @@ pub struct GameIcons {
     /// Native exe icons extracted by the recorder and cached as PNGs
     /// (`crate::app_icons`), keyed by file stem (the slug itself).
     app_textures: HashMap<String, GameArt>,
-    last_app_scan: Instant,
+    /// `app_icons::generation()` at the last cache scan: the directory
+    /// is only reread when the worker actually wrote something new.
+    app_generation: u64,
     pending: HashSet<String>,
     requests: Sender<String>,
     results: Receiver<(String, Option<egui::ColorImage>)>,
@@ -108,6 +114,7 @@ impl GameIcons {
         let (requests, queued) = mpsc::channel::<String>();
         let (completed, results) = mpsc::channel();
         let mut app_textures = HashMap::new();
+        let app_generation = crate::app_icons::generation();
         scan_app_icons(ctx, &mut app_textures);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -125,17 +132,39 @@ impl GameIcons {
             custom_textures: HashMap::new(),
             steam_textures: HashMap::new(),
             app_textures,
-            last_app_scan: Instant::now(),
+            app_generation,
             pending: HashSet::new(),
             requests,
             results,
         }
     }
 
+    /// Every game name the icon system already knows about: embedded art,
+    /// user-chosen icons and Steam icons loaded this session.
+    pub fn known_games(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.textures.keys().cloned().collect();
+        names.extend(self.custom_textures.keys().cloned());
+        names.extend(self.steam_textures.keys().cloned());
+        names.sort_by_key(|name| name.to_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        names
+    }
+
     pub fn request_steam<'a>(&mut self, names: impl IntoIterator<Item = &'a str>) {
         for name in names {
-            if name != "Desktop"
-                && !self.custom_textures.contains_key(name)
+            if name == "Desktop" {
+                continue;
+            }
+            // Built-in art beats the exe icon, so only names without a
+            // logo ask Windows for the original app icon (the request
+            // is queued once per name and never blocks).
+            let has_logo = self.textures.contains_key(name)
+                || self.textures.contains_key(game_name(name))
+                || self.custom_textures.contains_key(name);
+            if !has_logo {
+                crate::app_icons::request(name);
+            }
+            if !self.custom_textures.contains_key(name)
                 && !self.steam_textures.contains_key(name)
                 && self.pending.insert(name.to_owned())
                 && self.requests.send(name.to_owned()).is_err()
@@ -153,11 +182,12 @@ impl GameIcons {
                 self.steam_textures.insert(name, art);
             }
         }
-        // The recorder keeps extracting icons for apps it hears for
-        // the first time; pick new cache files up within a few seconds
-        // without rescanning the directory every frame.
-        if self.last_app_scan.elapsed() >= Duration::from_secs(2) {
-            self.last_app_scan = Instant::now();
+        // The recorder and the shortcut worker keep extracting icons
+        // in the background; pick new cache files up when one was
+        // written without rereading the directory every frame.
+        let generation = crate::app_icons::generation();
+        if generation != self.app_generation {
+            self.app_generation = generation;
             scan_app_icons(ctx, &mut self.app_textures);
         }
     }
@@ -176,19 +206,25 @@ impl GameIcons {
 
     /// Replaces (or clears) the custom icon of one game without reloading the rest.
     pub fn set_custom(&mut self, ctx: &egui::Context, name: &str, path: Option<&Path>) {
-        match path.and_then(|path| custom_art(ctx, name, path)) {
-            Some(art) => {
-                self.custom_textures.insert(name.to_owned(), art);
-            }
-            None => {
-                self.custom_textures.remove(name);
-            }
+        // One icon per game, regardless of the spelling it was saved under.
+        self.custom_textures
+            .retain(|known, _| !known.eq_ignore_ascii_case(name));
+        if let Some(art) = path.and_then(|path| custom_art(ctx, name, path)) {
+            self.custom_textures.insert(name.to_owned(), art);
         }
     }
 
+    fn custom_art(&self, name: &str) -> Option<&GameArt> {
+        self.custom_textures.get(name).or_else(|| {
+            self.custom_textures
+                .iter()
+                .find(|(known, _)| known.eq_ignore_ascii_case(name))
+                .map(|(_, art)| art)
+        })
+    }
+
     fn art(&self, name: &str) -> Option<&GameArt> {
-        self.custom_textures
-            .get(name)
+        self.custom_art(name)
             .or_else(|| self.game_art(name))
             .or_else(|| self.app_textures.get(&crate::app_icons::slug(name)))
     }
@@ -433,6 +469,15 @@ mod tests {
         assert_eq!(game_name("CS2"), "Counter-Strike 2");
         assert_eq!(game_name("Counter-Strike"), "Counter-Strike");
         assert_eq!(game_name("Some-Game"), "Some-Game");
+    }
+
+    #[test]
+    fn known_apps_use_one_canonical_spelling() {
+        assert_eq!(game_name("chrome"), "Chrome");
+        assert_eq!(game_name("Chrome.exe"), "Chrome");
+        assert_eq!(game_name("google chrome"), "Chrome");
+        assert_eq!(game_name("discord"), "Discord");
+        assert_eq!(game_name("Spotify.exe"), "Spotify");
     }
 
     #[test]

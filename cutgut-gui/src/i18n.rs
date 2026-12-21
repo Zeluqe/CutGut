@@ -416,28 +416,10 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Landscape 16:9"
             }
         }
-        "gpu_hq" => {
-            if pl {
-                "GPU · wysoka jakość"
-            } else {
-                "GPU · high quality"
-            }
-        }
-        "gpu_fast" => {
-            if pl {
-                "GPU · szybki"
-            } else {
-                "GPU · fast"
-            }
-        }
-        "cpu_hq" => "CPU · 2-pass",
-        "cpu_fast" => {
-            if pl {
-                "CPU · szybki"
-            } else {
-                "CPU · fast"
-            }
-        }
+        "gpu_hq" => "NVENC/AMF · HQ",
+        "gpu_fast" => "NVENC/AMF · Fast",
+        "cpu_hq" => "CPU · HQ (2-pass)",
+        "cpu_fast" => "CPU · Fast",
         "settings_title" => {
             if pl {
                 "Ustawienia"
@@ -550,11 +532,25 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Brief play/pause icon on preview"
             }
         }
+        "pause_overlay_hint" => {
+            if pl {
+                "Pokaż tymczasową nakładkę po kliknięciu"
+            } else {
+                "Show temporary overlay on click"
+            }
+        }
         "pause_on_minimize" => {
             if pl {
                 "Wstrzymuj odtwarzanie po zminimalizowaniu okna"
             } else {
                 "Pause playback when minimized"
+            }
+        }
+        "pause_on_minimize_hint" => {
+            if pl {
+                "Oszczędza CPU, gdy aplikacja działa w tle"
+            } else {
+                "Saves CPU when app is in background"
             }
         }
         "volume" => {
@@ -1471,6 +1467,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Choose image…"
             }
         }
+        "use_game_name" => {
+            if pl {
+                "Użyj nazwy"
+            } else {
+                "Use"
+            }
+        }
         "use_automatic" => {
             if pl {
                 "Użyj automatycznej"
@@ -1480,16 +1483,16 @@ pub fn t(lang: Lang, key: &str) -> &str {
         }
         "icon_automatic" => {
             if pl {
-                "Automatyczna (Steam lub inicjał)"
+                "Automatyczna (grafika, Steam, ikona aplikacji lub inicjał)"
             } else {
-                "Automatic (Steam or initial)"
+                "Automatic (art, Steam, app icon or initial)"
             }
         }
         "auto_icon_note" => {
             if pl {
-                "Bez własnej ikony CutGut szuka gry na Steam. Jeśli nic nie znajdzie, rysuje pierwszą literę w kolorze wyliczonym z nazwy."
+                "Bez własnej ikony CutGut używa wbudowanej grafiki gry, potem Steam, a następnie ikony aplikacji z Windows. Jeśli nic nie znajdzie, rysuje pierwszą literę w kolorze wyliczonym z nazwy."
             } else {
-                "Without a custom icon, CutGut searches Steam. If it finds nothing, it draws the first letter with a colour derived from the name."
+                "Without a custom icon, CutGut uses built-in game art, then Steam, then the app's Windows icon. If none is found, it draws the first letter in a colour derived from the name."
             }
         }
         "assigned" => {
@@ -1696,6 +1699,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "clips"
             }
         }
+        "clips_few" => {
+            if pl {
+                "klipy"
+            } else {
+                "clips"
+            }
+        }
         "total_size" => {
             if pl {
                 "Łączny rozmiar"
@@ -1820,6 +1830,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Grupowanie"
             } else {
                 "Group by"
+            }
+        }
+        "sort_by" => {
+            if pl {
+                "Sortuj według"
+            } else {
+                "Sort by"
+            }
+        }
+        "order_by" => {
+            if pl {
+                "Kolejność"
+            } else {
+                "Order by"
             }
         }
         "card_size" => {
@@ -1970,6 +1994,97 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Miejsce zajmowane przez nagrania"
             } else {
                 "Space used by recordings"
+            }
+        }
+        "storage_used" => {
+            if pl {
+                "zajęte"
+            } else {
+                "used"
+            }
+        }
+        "storage_available" => {
+            if pl {
+                "dostępne"
+            } else {
+                "available"
+            }
+        }
+        "storage_clean_up" => {
+            if pl {
+                "Wyczyść"
+            } else {
+                "Clean up"
+            }
+        }
+        "cleanup_title" => {
+            if pl {
+                "Czyszczenie"
+            } else {
+                "Clean up"
+            }
+        }
+        "cleanup_hint" => {
+            if pl {
+                "Zaznaczone klipy trafią do kosza, pamięć podręczna zostanie usunięta."
+            } else {
+                "Ticked clips go to the Recycle Bin; the cache is deleted."
+            }
+        }
+        "cleanup_cache" => {
+            if pl {
+                "Pamięć miniatur"
+            } else {
+                "Thumbnail cache"
+            }
+        }
+        "cleanup_move" => {
+            if pl {
+                "Przenieś do kosza"
+            } else {
+                "Move to Recycle Bin"
+            }
+        }
+        "cleanup_frees" => {
+            if pl {
+                "Zwolni:"
+            } else {
+                "Frees"
+            }
+        }
+        "cleanup_freed" => {
+            if pl {
+                "Zwolniono"
+            } else {
+                "Freed"
+            }
+        }
+        "cleanup_failed" => {
+            if pl {
+                "Nie udało się usunąć części plików"
+            } else {
+                "Some files could not be removed"
+            }
+        }
+        "cleanup_empty" => {
+            if pl {
+                "Nic do wyczyszczenia"
+            } else {
+                "Nothing to clean up"
+            }
+        }
+        "storage_folder" => {
+            if pl {
+                "Zarządzaj folderem nagrań"
+            } else {
+                "Manage storage folder"
+            }
+        }
+        "other" => {
+            if pl {
+                "Inne"
+            } else {
+                "Other"
             }
         }
         "kb_play" => {
@@ -2667,6 +2782,20 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Background"
             }
         }
+        "background_opacity" => {
+            if pl {
+                "Krycie tła"
+            } else {
+                "Background opacity"
+            }
+        }
+        "background_blur" => {
+            if pl {
+                "Rozmycie"
+            } else {
+                "Blur"
+            }
+        }
         "settings_accent" => {
             if pl {
                 "Kolor akcentu"
@@ -2984,13 +3113,6 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Discord (separate track)"
             }
         }
-        "recorder_discord_on_always" => {
-            if pl {
-                "Discord jest już na liście „Zawsze nagrywaj” powyżej, więc ten przełącznik nie jest potrzebny."
-            } else {
-                "Discord is already on the Always capture list above, so this switch is not needed."
-            }
-        }
         "recorder_discord_on_never" => {
             if pl {
                 "Discord jest na liście „Nigdy nie nagrywaj”, więc osobny utwór dla niego nie powstanie."
@@ -3116,6 +3238,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "{on}/{total} ścieżek"
             } else {
                 "{on}/{total} tracks"
+            }
+        }
+        "preview_tracks_count_one" => {
+            if pl {
+                "{on}/{total} ścieżka"
+            } else {
+                "{on}/{total} track"
             }
         }
         "tracks_system_double" => {
@@ -3399,6 +3528,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Automatically deleted: {count} {clips} · freed {size}"
             }
         }
+        "storage_limit_favorites_block" => {
+            if pl {
+                "Limit dysku nie może być spełniony bez usuwania ulubionych klipów."
+            } else {
+                "Storage limit cannot be met without deleting favorite clips."
+            }
+        }
         "storage_limit_tray_body" => {
             if pl {
                 "Zajęte {used} z limitu {limit} GB. Kliknij ikonę, aby otworzyć CutGut."
@@ -3448,6 +3584,144 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Hide game categories"
             }
         }
+        "edit_tags" => {
+            if pl {
+                "Tagi klipu"
+            } else {
+                "Clip tags"
+            }
+        }
+        "move_to" => {
+            if pl {
+                "Przenies do..."
+            } else {
+                "Move to..."
+            }
+        }
+        "move" => {
+            if pl {
+                "Przenieś"
+            } else {
+                "Move"
+            }
+        }
+        "current_folder" => {
+            if pl {
+                "Bieżący folder"
+            } else {
+                "Current folder"
+            }
+        }
+        "current_badge" => {
+            if pl {
+                "BIEŻĄCY"
+            } else {
+                "CURRENT"
+            }
+        }
+        "select_destination" => {
+            if pl {
+                "Wybierz miejsce docelowe"
+            } else {
+                "Select destination"
+            }
+        }
+        "no_tags_yet" => {
+            if pl {
+                "Brak tagow"
+            } else {
+                "No tags yet"
+            }
+        }
+        "tag_hint" => {
+            if pl {
+                "Nowy tag (np. clutch)"
+            } else {
+                "New tag (e.g. clutch)"
+            }
+        }
+        "add_tag" => {
+            if pl {
+                "Dodaj"
+            } else {
+                "Add"
+            }
+        }
+        "remove_tag" => {
+            if pl {
+                "Usun tag"
+            } else {
+                "Remove tag"
+            }
+        }
+        "no_folders_yet" => {
+            if pl {
+                "Brak podfolderow"
+            } else {
+                "No subfolders yet"
+            }
+        }
+        "new_folder" => {
+            if pl {
+                "Nowy folder"
+            } else {
+                "New folder"
+            }
+        }
+        "folder_name_hint" => {
+            if pl {
+                "Nazwa nowego folderu"
+            } else {
+                "New folder name"
+            }
+        }
+        "create" => {
+            if pl {
+                "Utworz"
+            } else {
+                "Create"
+            }
+        }
+        "moved_clips" => {
+            if pl {
+                "Przeniesiono {count} klip(ow) do {folder}"
+            } else {
+                "Moved {count} clip(s) to {folder}"
+            }
+        }
+        "move_failed" => {
+            if pl {
+                "Nie udalo sie przeniesc klipow"
+            } else {
+                "Could not move the clips"
+            }
+        }
+        "clear_filters" => {
+            if pl {
+                "Wyczysc filtry"
+            } else {
+                "Clear filters"
+            }
+        }
         _ => key,
     }
+}
+
+/// "1 clip", "2 klipy", "5 klipów", "2 clips" - the one place that knows
+/// how the count is inflected in each language.
+pub fn clip_count(lang: Lang, count: usize) -> String {
+    let key = if count == 1 {
+        "clip_one"
+    } else if lang == Lang::Pl {
+        let last = count % 10;
+        let teen = count % 100;
+        if (2..=4).contains(&last) && !(12..=14).contains(&teen) {
+            "clips_few"
+        } else {
+            "clips_short"
+        }
+    } else {
+        "clips_short"
+    };
+    format!("{count} {}", t(lang, key))
 }
