@@ -296,6 +296,7 @@ impl CutGutApp {
     }
 
     pub(super) fn editor_ui(&mut self, ui: &mut egui::Ui) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
         let lang = self.lang;
         let view_height = ui.available_height();
         let mut editor_scroll = egui::ScrollArea::vertical();
