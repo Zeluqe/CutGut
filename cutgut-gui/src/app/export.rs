@@ -339,7 +339,12 @@ impl CutGutApp {
                     &cancel_thread,
                 )
             } else {
+                #[cfg(windows)]
                 let game = media::read_cutgut_game(Path::new(&path)).or(game_for_thread);
+                #[cfg(not(windows))]
+                let game = media::read_cutgut_game(Path::new(&path))
+                    .or_else(|| crate::gallery::recorded_game(Path::new(&path)))
+                    .or(game_for_thread);
                 ffmpeg::encode_video_with_game_mode(
                     &path,
                     &output_for_thread.to_string_lossy(),

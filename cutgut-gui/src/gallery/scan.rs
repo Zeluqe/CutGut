@@ -339,11 +339,36 @@ fn regroup_by_recorded_game(folders: Vec<(String, Vec<Clip>)>) -> Vec<(String, V
 }
 
 /// The game label the recorder wrote next to the clip.
-fn recorded_game(path: &Path) -> Option<String> {
+pub(crate) fn recorded_game(path: &Path) -> Option<String> {
     let bytes = std::fs::read(clip_sidecar_path(path)).ok()?;
     let manifest: cutgut::clipcap::ClipManifest = serde_json::from_slice(&bytes).ok()?;
     let label = manifest.label.trim();
     (!label.is_empty()).then(|| label.to_owned())
+}
+
+/// Fills audio track titles from the `.cutgut.json` sidecar so the Linux
+/// recorder can rename GSR's output straight into place without a second
+/// `ffmpeg -c copy` remux.
+#[cfg(not(windows))]
+pub(crate) fn apply_sidecar_tracks(path: &Path, info: &mut cutgut::plan::VideoInfo) {
+    let Ok(bytes) = std::fs::read(clip_sidecar_path(path)) else {
+        return;
+    };
+    let Ok(manifest) = serde_json::from_slice::<cutgut::clipcap::ClipManifest>(&bytes) else {
+        return;
+    };
+    for stream in &mut info.audio_streams {
+        if let Some(track) = manifest
+            .tracks
+            .iter()
+            .find(|t| t.stream_index == stream.ordinal as usize)
+        {
+            let label = track.label.trim();
+            if !label.is_empty() {
+                stream.title = label.to_owned();
+            }
+        }
+    }
 }
 
 pub(super) fn group_games(folders: Vec<(String, Vec<Clip>)>) -> Vec<(String, Vec<Clip>)> {

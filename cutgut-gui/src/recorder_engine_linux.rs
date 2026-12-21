@@ -10,11 +10,13 @@
 //!
 //! This module owns that process, maps the recorder settings onto its options
 //! and speaks the same line-delimited JSON protocol as the Windows engine, so
-//! `recorder_service` and the settings UI stay exactly as they are. A saved
-//! replay is remuxed into CutGut's clip naming with the `cutgut_game`
-//! container tag and a `.cutgut.json` sidecar, which is what the gallery and
-//! the exporter read. MKV keeps the stream-copy path; MP4 copies video and
-//! uses AAC audio for player compatibility.
+//! `recorder_service` and the settings UI stay exactly as they are. For MKV,
+//! `gpu-screen-recorder` saves the replay straight into a hidden staging folder
+//! inside `clips_dir` (same filesystem, zero extra copy) and CutGut moves it
+//! into place atomically with a `.cutgut.json` sidecar holding the game label
+//! and per-track audio titles (no second `ffmpeg -c copy` remux). MP4 keeps the
+//! remux path so video stays stream-copied while audio is transcoded to AAC
+//! with `+faststart` for player compatibility.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::FileTypeExt;
@@ -1154,64 +1156,89 @@ fn finalize_clip(
     ));
     let unique_final_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.{extension}"));
     let audio_streams = probe.as_ref().map(|p| p.audio_streams).unwrap_or(0);
-    let mut args = vec![
-        "-hide_banner".to_owned(),
-        "-loglevel".to_owned(),
-        "warning".to_owned(),
-        "-y".to_owned(),
-        "-i".to_owned(),
-        saved.to_string_lossy().into_owned(),
-        "-map".to_owned(),
-        "0".to_owned(),
-        "-metadata".to_owned(),
-        format!("cutgut_game={label}"),
-    ];
-    if container == RecordingContainer::Mp4 {
-        // MP4 players expect H.264/AV1 video and AAC audio. Keep the video
-        // stream copy, but make the audio codec explicit instead of copying
-        // a source codec that an older player may not understand.
-        args.extend([
+    let final_path = if container == RecordingContainer::Mp4 {
+        // MP4 players expect H.264/AV1 video and AAC audio with faststart.
+        // Keep the video stream copy, and transcode audio to AAC.
+        let mut args = vec![
+            "-hide_banner".to_owned(),
+            "-loglevel".to_owned(),
+            "warning".to_owned(),
+            "-y".to_owned(),
+            "-i".to_owned(),
+            saved.to_string_lossy().into_owned(),
+            "-map".to_owned(),
+            "0".to_owned(),
+            "-metadata".to_owned(),
+            format!("cutgut_game={label}"),
             "-c:v".to_owned(),
             "copy".to_owned(),
             "-c:a".to_owned(),
             "aac".to_owned(),
+        ];
+        for (index, track) in info.tracks.iter().enumerate().take(audio_streams) {
+            args.push(format!("-metadata:s:a:{index}"));
+            args.push(format!("title={}", track.label));
+        }
+        args.extend([
+            "-f".to_owned(),
+            container.ffmpeg_format().to_owned(),
+            "-movflags".to_owned(),
+            "+faststart".to_owned(),
+            part_path.to_string_lossy().into_owned(),
         ]);
-    } else {
-        args.extend(["-c".to_owned(), "copy".to_owned()]);
-    }
-    // GSR names each track after the raw source list ("All applications
-    // except: ..."), which is noise in the editor's track picker; the clip
-    // gets CutGut's own titles, in the order the tracks were requested.
-    for (index, track) in info.tracks.iter().enumerate().take(audio_streams) {
-        args.push(format!("-metadata:s:a:{index}"));
-        args.push(format!("title={}", track.label));
-    }
-    args.extend(["-f".to_owned(), container.ffmpeg_format().to_owned()]);
-    if container == RecordingContainer::Mp4 {
-        args.extend(["-movflags".to_owned(), "+faststart".to_owned()]);
-    }
-    args.push(part_path.to_string_lossy().into_owned());
-    let output = cutgut::ffmpeg::command(&config.ffmpeg_path)
-        .args(&args)
-        .output()
-        .map_err(|e| format!("clip assembly: {e}"))?;
-    if !output.status.success() || !part_path.is_file() {
-        let _ = std::fs::remove_file(&part_path);
-        let last = String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .last()
-            .unwrap_or_default()
-            .to_owned();
-        return Err(format!("clip assembly failed: {last}"));
-    }
-    let final_path = match move_without_overwrite(&part_path, &final_base, &unique_final_path) {
-        Ok(path) => path,
-        Err(error) => {
+        let output = cutgut::ffmpeg::command(&config.ffmpeg_path)
+            .args(&args)
+            .output()
+            .map_err(|e| format!("clip assembly: {e}"))?;
+        if !output.status.success() || !part_path.is_file() {
             let _ = std::fs::remove_file(&part_path);
-            return Err(format!("finalize clip: {error}"));
+            let last = String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .to_owned();
+            return Err(format!("clip assembly failed: {last}"));
+        }
+        let path = match move_without_overwrite(&part_path, &final_base, &unique_final_path) {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = std::fs::remove_file(&part_path);
+                return Err(format!("finalize clip: {error}"));
+            }
+        };
+        let _ = std::fs::remove_file(saved);
+        path
+    } else {
+        // MKV: move the GSR output straight into place on the same filesystem
+        // (no second `ffmpeg -c copy` remux). Game label and audio track
+        // titles live in the `.cutgut.json` sidecar written below.
+        match move_without_overwrite(saved, &final_base, &unique_final_path) {
+            Ok(path) => path,
+            Err(error) => {
+                // Cross-device fallback (only if staging could not live inside
+                // `clips_dir`): copy to a temp file in `dir`, move atomically,
+                // and only remove `saved` once the destination is safe.
+                if error.raw_os_error() == Some(18) {
+                    std::fs::copy(saved, &part_path).map_err(|e| {
+                        let _ = std::fs::remove_file(&part_path);
+                        format!("copy clip: {e}")
+                    })?;
+                    let path =
+                        match move_without_overwrite(&part_path, &final_base, &unique_final_path) {
+                            Ok(path) => path,
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&part_path);
+                                return Err(format!("finalize clip: {e}"));
+                            }
+                        };
+                    let _ = std::fs::remove_file(saved);
+                    path
+                } else {
+                    return Err(format!("finalize clip: {error}"));
+                }
+            }
         }
     };
-    let _ = std::fs::remove_file(saved);
     let ended = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1299,12 +1326,22 @@ pub fn run(config_path: &Path) -> i32 {
         fail(format!("ring dir: {error}"));
         return 0;
     }
-    let staging = ring_dir.join("gsr");
+    // Stage GSR saves inside `clips_dir` (dot-folder ignored by the gallery
+    // scanner) so finalizing is an instant same-filesystem rename with zero
+    // extra disk writes, even when `ring_dir` is on a different drive (e.g.
+    // NVMe `/home` vs HDD clips folder).
+    let preferred_staging = Path::new(&config.clips_dir).join(".cutgut-staging");
+    let staging = if std::fs::create_dir_all(&preferred_staging).is_ok() {
+        preferred_staging
+    } else {
+        let fallback = ring_dir.join("gsr");
+        if let Err(error) = std::fs::create_dir_all(&fallback) {
+            fail(format!("ring dir: {error}"));
+            return 0;
+        }
+        fallback
+    };
     clear_dir(&staging);
-    if let Err(error) = std::fs::create_dir_all(&staging) {
-        fail(format!("ring dir: {error}"));
-        return 0;
-    }
 
     let (actions, inbox) = mpsc::channel::<Action>();
     let shared = Arc::new(Shared {
