@@ -31,9 +31,11 @@ pub(super) struct CleanupEntry {
 #[derive(Default)]
 pub(crate) struct CleanupSheet {
     open: bool,
+    needs_collect: bool,
     entries: Vec<CleanupEntry>,
     sort_largest: bool,
     compress_request: Option<PathBuf>,
+    preview_request: Option<PathBuf>,
     /// A sweep running on a worker: bytes freed, clips removed, failures.
     worker: Option<std::sync::mpsc::Receiver<(u64, Vec<PathBuf>, usize)>>,
 }
@@ -166,10 +168,12 @@ impl CleanupSheet {
 
 impl CutGutApp {
     /// Opens the clean-up sheet from the storage card.
-    pub(crate) fn open_cleanup(&mut self, lang: Lang) {
+    pub(crate) fn open_cleanup(&mut self, _lang: Lang) {
         self.cleanup_sheet.sort_largest = true;
         self.cleanup_sheet.compress_request = None;
-        self.cleanup_sheet.collect(&self.gallery, lang);
+        self.cleanup_sheet.preview_request = None;
+        self.cleanup_sheet.entries.clear();
+        self.cleanup_sheet.needs_collect = true;
         self.cleanup_sheet.open = true;
     }
 
@@ -202,6 +206,15 @@ impl CutGutApp {
         if let Some(path) = self.cleanup_sheet.compress_request.take() {
             self.cleanup_sheet.open = false;
             self.load_video(&path.to_string_lossy());
+        }
+        if let Some(path) = self.cleanup_sheet.preview_request.take() {
+            self.cleanup_sheet.open = false;
+            self.show_gallery = true;
+            self.gallery.select_clip(&path);
+        }
+        if self.cleanup_sheet.needs_collect {
+            self.cleanup_sheet.collect(&self.gallery, self.lang);
+            self.cleanup_sheet.needs_collect = false;
         }
         if !self.cleanup_sheet.open {
             return;
@@ -339,7 +352,7 @@ impl CutGutApp {
         }
 
         let modal = widgets::modal("cleanup_sheet", palette).show(ctx, |ui| {
-            ui.set_width(460.0);
+            ui.set_width(620.0);
             ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
             widgets::modal_header(ui, Icon::Trash, t(lang, "cleanup_title"), None);
             widgets::modal_body(ui, |ui| {
@@ -355,9 +368,12 @@ impl CutGutApp {
                     } else {
                         "Oldest"
                     };
-                    if widgets::icon_button(ui, Icon::Sort, label, BtnKind::Secondary, 0.0)
-                        .clicked()
-                    {
+                    let sort_button = ui.add(
+                        egui::Button::new(label)
+                            .fill(egui::Color32::from_gray(58))
+                            .corner_radius(7.0),
+                    );
+                    if sort_button.clicked() {
                         self.cleanup_sheet.sort_largest = !self.cleanup_sheet.sort_largest;
                         if self.cleanup_sheet.sort_largest {
                             self.cleanup_sheet
@@ -401,6 +417,7 @@ impl CutGutApp {
                                         entry,
                                         !busy,
                                         &mut self.cleanup_sheet.compress_request,
+                                        &mut self.cleanup_sheet.preview_request,
                                     );
                                 }
                             });
@@ -453,8 +470,9 @@ fn cleanup_row(
     entry: &mut CleanupEntry,
     enabled: bool,
     compress_request: &mut Option<PathBuf>,
+    preview_request: &mut Option<PathBuf>,
 ) {
-    let height = 36.0;
+    let height = 46.0;
     let sense = if enabled {
         Sense::click()
     } else {
@@ -462,9 +480,6 @@ fn cleanup_row(
     };
     let (rect, mut response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
-    if enabled && response.clicked() {
-        entry.checked = !entry.checked;
-    }
     if let Some(texture) = entry.thumbnail.clone() {
         response = response.on_hover_ui(move |ui| {
             ui.image((texture.id(), Vec2::new(240.0, 135.0)));
@@ -483,8 +498,8 @@ fn cleanup_row(
     }
     let painter = ui.painter();
     let check = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 15.0, rect.center().y),
-        Vec2::splat(13.0),
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(28.0),
     );
     if entry.checked {
         painter.rect_filled(check, 3.5, palette.accent);
@@ -497,6 +512,29 @@ fn cleanup_row(
             egui::StrokeKind::Inside,
         );
     }
+    let check_clicked = enabled
+        && ui
+            .interact(check, ui.id().with(("check", &entry.path)), Sense::click())
+            .clicked();
+    if check_clicked {
+        entry.checked = !entry.checked;
+    }
+    let content_rect = egui::Rect::from_min_max(
+        egui::pos2(check.right() + 4.0, rect.top()),
+        egui::pos2(rect.right() - 44.0, rect.bottom()),
+    );
+    let content_clicked = enabled
+        && ui
+            .interact(
+                content_rect,
+                ui.id().with(("content", &entry.path)),
+                Sense::click(),
+            )
+            .clicked();
+    if content_clicked {
+        *preview_request = Some(entry.path.clone());
+    }
+
     let size_galley = painter.layout_no_wrap(
         size_label(entry.size),
         FontId::proportional(11.0),
@@ -517,7 +555,7 @@ fn cleanup_row(
     }
     icons::paint(
         ui.painter(),
-        Icon::Scissors,
+        Icon::Pencil,
         btn_rect.shrink(4.0),
         if btn_response.hovered() {
             palette.text
