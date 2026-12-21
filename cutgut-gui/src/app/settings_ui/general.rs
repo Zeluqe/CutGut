@@ -2577,5 +2577,5 @@ fn flat_button(ui: &mut egui::Ui, icon: Icon, label: &str, width: f32) -> egui::
         galley,
         egui::Color32::WHITE,
     );
-    response
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

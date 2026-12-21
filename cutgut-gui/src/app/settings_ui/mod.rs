@@ -352,7 +352,8 @@ impl CutGutApp {
                                     ui.set_min_height(height + 40.0);
                                     ui.add_space(4.0);
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 7.0;
+                                        ui.add_space(8.0);
+                                        ui.spacing_mut().item_spacing.x = 4.0;
                                         let (gear, _) = ui
                                             .allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                                         icons::paint(
@@ -385,6 +386,7 @@ impl CutGutApp {
                                 .show(ui, |ui| {
                                     ui.spacing_mut().item_spacing = Vec2::new(9.0, 6.0);
                                     ui.horizontal(|ui| {
+                                        ui.add_space(14.0);
                                         if searching {
                                             ui.label(
                                                 RichText::new(t(lang, "search_results"))
