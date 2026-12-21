@@ -103,9 +103,23 @@ jobs:
             target/release/cutgut
             cutgut-gui/assets/backgrounds/**
 
+      - name: Package Linux app
+        run: |
+          mkdir -p linux-package/assets
+          cp target/release/cutgut-gui linux-package/cutgut-gui
+          cp target/release/cutgut linux-package/cutgut
+          cp -R cutgut-gui/assets/backgrounds linux-package/assets/
+          tar -czf CutGut-linux-x86_64.tar.gz -C linux-package cutgut-gui cutgut assets
+
+      - name: Upload Linux package
+        uses: actions/upload-artifact@v4
+        with:
+          name: CutGut-linux-package
+          path: CutGut-linux-x86_64.tar.gz
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: windows
+    needs: [windows, linux]
     runs-on: windows-latest
     permissions:
       contents: write
@@ -115,6 +129,12 @@ jobs:
           # Tags and full history are needed to build the release notes from
           # the commits since the previous tag.
           fetch-depth: 0
+
+      - name: Download Linux package
+        uses: actions/download-artifact@v4
+        with:
+          name: CutGut-linux-package
+          path: linux-package
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -183,5 +203,6 @@ jobs:
             CutGut-portable.zip
             cutgut-cli.zip
             dist/CutGut-Setup-*.exe
+            linux-package/CutGut-linux-x86_64.tar.gz
           body_path: RELEASE_NOTES.md
           generate_release_notes: false
