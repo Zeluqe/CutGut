@@ -32,6 +32,12 @@ impl CutGutApp {
         if gallery {
             self.pause_playback();
             self.gallery.set_dirs(self.settings.gallery_dirs.clone());
+            if self.editing_from_cleanup {
+                self.editing_from_cleanup = false;
+                self.show_settings = true;
+                self.cleanup_sheet.open = true;
+                self.cleanup_sheet.needs_collect = true;
+            }
         } else {
             self.gallery.close_modal();
         }

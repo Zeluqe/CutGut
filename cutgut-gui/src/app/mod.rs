@@ -189,6 +189,7 @@ pub struct CutGutApp {
     theme_reveal: Option<theme::Reveal>,
     show_settings: bool,
     opened_from_cleanup: bool,
+    editing_from_cleanup: bool,
     settings_page: SettingsPage,
     /// Context time when the settings page changed, so its content can slide
     /// into place instead of appearing in one frame.
@@ -414,6 +415,7 @@ impl CutGutApp {
             theme_reveal: None,
             show_settings: false,
             opened_from_cleanup: false,
+            editing_from_cleanup: false,
             settings_page: SettingsPage::General,
             settings_page_time: f64::NEG_INFINITY,
             keyboard: KeyboardEditor::default(),
@@ -1071,6 +1073,10 @@ impl eframe::App for CutGutApp {
                         self.show_toast(message);
                     }
                     if let Some((path, at)) = self.gallery.take_edit() {
+                        if self.opened_from_cleanup {
+                            self.editing_from_cleanup = true;
+                        }
+                        self.opened_from_cleanup = false;
                         self.switch_view(false);
                         self.load_video_at(&path, at);
                     }
