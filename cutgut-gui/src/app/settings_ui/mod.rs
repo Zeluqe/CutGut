@@ -13,8 +13,10 @@ use crate::update::{self, Status};
 use crate::widgets::{self, BtnKind};
 
 use super::{preset_thumb, storage_usage_ui, CutGutApp};
+mod cleanup;
 mod general;
 mod recording;
+pub(crate) use cleanup::CleanupSheet;
 use recording::{edit_keybinds_button, keybind_settings, KEYBIND_GROUPS};
 
 const PANEL_WIDTH: f32 = 520.0;
@@ -284,6 +286,11 @@ impl CutGutApp {
         // Leave the blurred gallery visible around the sheet: the dialog is
         // inset ~55px from the window edges, so it floats instead of filling.
         let height = (ctx.content_rect().height() - 200.0).clamp(240.0, 760.0);
+        // The sheet fills the window width (keeping the ~55 px inset on each
+        // side), so every page gets the whole content column instead of a
+        // narrow centred strip.
+        let modal_width =
+            (ctx.content_rect().width() - 110.0).max(PANEL_WIDTH + SIDEBAR_WIDTH + 46.0);
         let mut tuned = theme::settings_style(&ctx.style(), self.settings.accent);
         // A thin bar in its own gutter: it fades in on hover and never
         // covers the cards.
@@ -311,17 +318,14 @@ impl CutGutApp {
         // sidebar can be darker than the content area.
         let frame = theme::dialog(&style)
             .inner_margin(0)
-            .corner_radius(12)
+            .corner_radius(theme::modal::RADIUS)
             .fill(egui::Color32::TRANSPARENT)
             .stroke(Stroke::NONE)
             .shadow(shadow);
         let query = self.settings_search.trim().to_lowercase();
         let modal = egui::Modal::new(modal_id)
-            .backdrop_color(egui::Color32::from_black_alpha(if dark { 124 } else { 80 }))
-            .area(
-                egui::Modal::default_area(modal_id)
-                    .default_size([PANEL_WIDTH + SIDEBAR_WIDTH + 46.0, height + 72.0]),
-            )
+            .backdrop_color(widgets::modal_backdrop(Palette::for_context(ctx, dark)))
+            .area(egui::Modal::default_area(modal_id).default_size([modal_width, height + 72.0]))
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_style(style);
@@ -347,11 +351,24 @@ impl CutGutApp {
                                     ui.set_width(SIDEBAR_WIDTH);
                                     ui.set_min_height(height + 40.0);
                                     ui.add_space(4.0);
-                                    ui.label(
-                                        RichText::new(t(lang, "settings_title"))
-                                            .size(19.0)
-                                            .strong(),
-                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(8.0);
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        let (gear, _) = ui
+                                            .allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+                                        icons::paint(
+                                            ui.painter(),
+                                            Icon::Settings,
+                                            gear,
+                                            palette.text,
+                                            1.4,
+                                        );
+                                        ui.label(
+                                            RichText::new(t(lang, "settings_title"))
+                                                .size(19.0)
+                                                .strong(),
+                                        );
+                                    });
                                     ui.add_space(12.0);
                                     settings_search_field(ui, lang, &mut self.settings_search);
                                     ui.add_space(4.0);
@@ -367,9 +384,9 @@ impl CutGutApp {
                             egui::Frame::new()
                                 .inner_margin(egui::Margin::symmetric(22, 16))
                                 .show(ui, |ui| {
-                                    ui.set_width(PANEL_WIDTH);
                                     ui.spacing_mut().item_spacing = Vec2::new(9.0, 6.0);
                                     ui.horizontal(|ui| {
+                                        ui.add_space(14.0);
                                         if searching {
                                             ui.label(
                                                 RichText::new(t(lang, "search_results"))
@@ -441,8 +458,7 @@ impl CutGutApp {
                                             // Fill whatever the viewport
                                             // leaves after the scrollbar
                                             // gutter, so no card is clipped.
-                                            let width = ui.available_width().min(PANEL_WIDTH);
-                                            ui.set_width(width);
+                                            ui.set_width(ui.available_width());
                                             ui.add_space(9.0);
                                             let entered = self.settings_page_time;
                                             let mut page_changed = false;
@@ -496,11 +512,18 @@ impl CutGutApp {
 
                 ui.painter().set(
                     panel_bg,
-                    egui::Shape::rect_filled(full, 12, theme::glass_panel(palette)),
+                    egui::Shape::rect_filled(
+                        full,
+                        theme::modal::RADIUS,
+                        theme::glass_panel(palette),
+                    ),
                 );
                 // Both washes are queued behind the content: the sheet reads as a
                 // material, while the text on it stays exactly as crisp.
-                ui.painter().set(sheen, theme::glass_sheen(full, palette));
+                ui.painter().set(
+                    sheen,
+                    theme::glass_sheen(full, theme::modal::RADIUS, palette),
+                );
                 ui.painter()
                     .set(grain, theme::glass_grain(ui.ctx(), full, palette));
                 let band = egui::Rect::from_min_max(full.min, egui::pos2(split_x, full.max.y));
@@ -509,8 +532,8 @@ impl CutGutApp {
                     egui::Shape::rect_filled(
                         band,
                         egui::CornerRadius {
-                            nw: 12,
-                            sw: 12,
+                            nw: theme::modal::RADIUS,
+                            sw: theme::modal::RADIUS,
                             ne: 0,
                             se: 0,
                         },
@@ -528,7 +551,8 @@ impl CutGutApp {
                     theme::paint_scroll_fade(ui.painter(), fade, palette);
                 }
             });
-        if close || modal.should_close() {
+        // While the clean-up sheet is on top, Escape belongs to it.
+        if (close || modal.should_close()) && !self.cleanup_sheet.is_open() {
             self.show_settings = false;
             self.settings_page = SettingsPage::General;
             self.settings_search.clear();
@@ -751,41 +775,9 @@ fn section_heading(ui: &mut egui::Ui, label: &str) -> egui::Response {
     )
 }
 
-/// Circled-i explainer button: one treatment everywhere (encoder
-/// picker, audio list editors) — muted at rest, accent on hover.
-/// `height` only sizes the hit area; the circle itself never changes.
-/// Returns true when clicked.
-fn circled_info_button(
-    ui: &mut egui::Ui,
-    palette: &Palette,
-    hover: egui::Color32,
-    height: f32,
-) -> bool {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(22.0, height), egui::Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let ink = if response.hovered() {
-        hover
-    } else {
-        palette.muted
-    };
-    // Kept small (12.5 px across) so the badge sits at the same visual
-    // weight as the other iconography instead of shouting over it; the
-    // 22 px hit area above stays generous.
-    ui.painter()
-        .circle_stroke(rect.center(), 6.25, egui::Stroke::new(1.2_f32, ink));
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        "i",
-        egui::FontId::proportional(11.0),
-        ink,
-    );
-    response.clicked()
-}
-
-/// A subheading that separates a group of settings: an accent tick, the
-/// group name in tracked-out mono, and a hairline running to the card edge,
-/// so Buffer / Audio / Video read as chapter titles, not just labels.
+/// A subheading that separates a group of settings: an accent tick and the
+/// group name in tracked-out mono, so Buffer / Audio / Video read as chapter
+/// titles, not just labels. No hairline: the tick carries the hierarchy.
 fn group_heading(ui: &mut egui::Ui, label: &str) {
     let palette = Palette::get(ui);
     ui.horizontal(|ui| {
@@ -793,20 +785,11 @@ fn group_heading(ui: &mut egui::Ui, label: &str) {
         let (tick, _) = ui.allocate_exact_size(egui::vec2(14.0, 16.0), egui::Sense::hover());
         let bar = egui::Rect::from_center_size(tick.center(), egui::vec2(14.0, 3.0));
         ui.painter().rect_filled(bar, 1, palette.accent);
-        let response = ui.label(
+        ui.label(
             theme::mono(label.to_uppercase())
                 .size(11.5)
                 .extra_letter_spacing(0.35)
                 .color(palette.text),
-        );
-        let (line, _) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width().max(0.0), 16.0),
-            egui::Sense::hover(),
-        );
-        ui.painter().hline(
-            line.x_range(),
-            response.rect.center().y,
-            egui::Stroke::new(1.0_f32, palette.line),
         );
     });
 }
@@ -818,6 +801,24 @@ fn group_heading(ui: &mut egui::Ui, label: &str) {
 fn settings_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
         ui.label(label);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui))
+            .inner
+    })
+    .inner
+}
+
+/// A settings row whose label carries a pinned `(i)` explainer. The hint is
+/// read on demand instead of taking a line under every control.
+fn settings_row_info<R>(
+    ui: &mut egui::Ui,
+    label: &str,
+    tip: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let palette = Palette::get(ui);
+    ui.horizontal(|ui| {
+        ui.label(label);
+        widgets::info_button(ui, &palette, palette.accent, 20.0, tip);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui))
             .inner
     })
@@ -930,7 +931,8 @@ fn search_result_row(ui: &mut egui::Ui, hit: &SearchHit, palette: Palette) -> bo
         .clicked()
 }
 
-/// A plain search box: one soft wash, no outline, text inset from the edge.
+/// A plain search box: one soft wash, no outline, a magnifier and the text
+/// inset from it - the same field the gallery toolbar uses.
 fn settings_search_field(ui: &mut egui::Ui, lang: Lang, query: &mut String) {
     let palette = Palette::get(ui);
     let width = ui.available_width();
@@ -943,9 +945,20 @@ fn settings_search_field(ui: &mut egui::Ui, lang: Lang, query: &mut String) {
         egui::Color32::from_black_alpha(if hover { 10 } else { 7 })
     };
     ui.painter().rect_filled(rect, 8, fill);
+    // The icon keeps its slot whether or not there is a query, so the text
+    // never shifts while typing.
+    let magnifier = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    icons::paint(ui.painter(), Icon::Search, magnifier, palette.muted, 1.45);
+    let text_left = 32.0;
     let mut field = ui.new_child(
         egui::UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(10.0, 0.0)))
+            .max_rect(egui::Rect::from_min_max(
+                egui::pos2(rect.left() + text_left, rect.top()),
+                egui::pos2(rect.right() - 10.0, rect.bottom()),
+            ))
             .layout(Layout::left_to_right(Align::Center)),
     );
     let has_text = !query.is_empty();
@@ -960,7 +973,7 @@ fn settings_search_field(ui: &mut egui::Ui, lang: Lang, query: &mut String) {
             )
             .font(egui::TextStyle::Small)
             .margin(egui::Margin::ZERO)
-            .desired_width(rect.width() - 20.0 - inset),
+            .desired_width(rect.width() - text_left - 10.0 - inset),
     );
     let mut cleared = false;
     if has_text {

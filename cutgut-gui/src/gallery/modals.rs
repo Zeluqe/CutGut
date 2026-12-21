@@ -28,48 +28,140 @@ impl Gallery {
             name,
             icon: None,
             clear_icon: false,
+            suggestions_open: false,
+            highlight: 0,
+            scroll_to_highlight: false,
         });
     }
 
     pub(super) fn assign_modal(&mut self, ctx: &egui::Context, lang: Lang) {
-        let Some(mut assign) = self.assign.clone() else {
+        let Some(mut assign) = self.assign.take() else {
             return;
         };
-        let existing_icon = self.library.game_icons.get(assign.name.trim()).cloned();
+        let existing: Vec<(String, usize)> = self
+            .groups
+            .iter()
+            .map(|(name, clips)| (name.clone(), clips.len()))
+            .collect();
+        let mut known = self.game_icons.known_games();
+        known.extend(self.library.game_icons.keys().cloned());
+        known.sort_by_key(|name| name.to_lowercase());
+        known.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let existing_icon = self
+            .library
+            .game_icons
+            .iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(assign.name.trim()))
+            .map(|(_, path)| path.clone());
+        let game_icons = &self.game_icons;
         let mut confirm = false;
         let mut cancel = false;
-        let modal = egui::Modal::new(egui::Id::new("assign_game"))
-            .frame(theme::dialog(&ctx.style()))
-            .show(ctx, |ui| {
-                ui.set_width(430.0);
-                widgets::heading(ui, Icon::Gallery, t(lang, "assign_game"));
-                ui.add_space(3.0);
-                let count = assign.paths.len();
-                ui.label(
-                    RichText::new(format!(
-                        "{} {}",
-                        count,
-                        t(
-                            lang,
-                            if count == 1 {
-                                "clip_one"
-                            } else {
-                                "clips_short"
-                            }
-                        )
-                    ))
-                    .size(12.0)
-                    .color(Palette::get(ui).muted),
+        let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
+        let count_text = clip_count(lang, assign.paths.len());
+        let modal = widgets::modal("assign_game", palette).show(ctx, |ui| {
+            ui.set_width(430.0);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            widgets::modal_header(ui, Icon::Gamepad, t(lang, "assign_game"), Some(&count_text));
+            widgets::modal_body(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                widgets::modal_field_label(
+                    ui,
+                    t(lang, "game_name"),
+                    theme::modal::section(palette),
+                    13.9,
                 );
+
+                // Read these keys before the text field: while the list is
+                // open, Enter and the arrows belong to the suggestions.
+                if assign.suggestions_open {
+                    let rows = game_suggestions(&assign.name, &existing, &known);
+                    let mut close_list = false;
+                    let mut step = 0_i32;
+                    let mut accept = false;
+                    ui.input_mut(|input| {
+                        if input.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                            close_list = true;
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                            step = 1;
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                            step = -1;
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) {
+                            accept = true;
+                        }
+                    });
+                    if close_list {
+                        assign.suggestions_open = false;
+                    }
+                    if step != 0 && !rows.is_empty() {
+                        let len = rows.len();
+                        assign.highlight = if step > 0 {
+                            (assign.highlight + 1) % len
+                        } else {
+                            (assign.highlight + len - 1) % len
+                        };
+                        assign.scroll_to_highlight = true;
+                    }
+                    if accept {
+                        if let Some(row) =
+                            rows.get(assign.highlight.min(rows.len().saturating_sub(1)))
+                        {
+                            assign.name = row.name.clone();
+                            assign.suggestions_open = false;
+                            assign.highlight = 0;
+                        }
+                    }
+                }
+
+                let entry =
+                    widgets::modal_text_field(ui, &mut assign.name, t(lang, "game_name_hint"));
+                if entry.clicked() || entry.gained_focus() {
+                    assign.suggestions_open = true;
+                }
+                if entry.changed() {
+                    assign.suggestions_open = true;
+                    assign.highlight = 0;
+                    assign.scroll_to_highlight = false;
+                }
+
+                if assign.suggestions_open {
+                    let rows = game_suggestions(&assign.name, &existing, &known);
+                    if assign.highlight >= rows.len() {
+                        assign.highlight = rows.len().saturating_sub(1);
+                    }
+                    egui::Frame::new()
+                        .fill(theme::modal::field(palette))
+                        .corner_radius(CornerRadius::ZERO)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            egui::ScrollArea::vertical()
+                                .id_salt("assign_game_suggestions")
+                                .max_height(180.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    for (index, row) in rows.iter().enumerate() {
+                                        let response = game_suggestion_row(
+                                            ui,
+                                            game_icons,
+                                            row,
+                                            index == assign.highlight,
+                                            lang,
+                                        );
+                                        if assign.scroll_to_highlight && index == assign.highlight {
+                                            response.scroll_to_me(Some(Align::Center));
+                                        }
+                                        if response.clicked() {
+                                            assign.name = row.name.clone();
+                                            assign.suggestions_open = false;
+                                            assign.highlight = 0;
+                                        }
+                                    }
+                                });
+                        });
+                    assign.scroll_to_highlight = false;
+                }
+
                 ui.add_space(8.0);
-                ui.label(RichText::new(t(lang, "game_name")).color(Palette::get(ui).muted));
-                ui.add(
-                    egui::TextEdit::singleline(&mut assign.name)
-                        .margin(egui::Margin::symmetric(9, 7))
-                        .desired_width(ui.available_width())
-                        .hint_text(t(lang, "game_name_hint")),
-                );
-                ui.add_space(7.0);
                 let icon_name = if let Some(path) = assign.icon.as_ref() {
                     file_name(path)
                 } else if assign.clear_icon {
@@ -80,22 +172,30 @@ impl Gallery {
                         .map(|path| file_name(path))
                         .unwrap_or_else(|| t(lang, "icon_automatic").to_owned())
                 };
+                // Label on the left, value on the right - one row, no gap.
                 ui.horizontal(|ui| {
-                    ui.label(t(lang, "game_icon"));
+                    widgets::modal_section(ui, t(lang, "game_icon"));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(egui::Label::new(RichText::new(icon_name).size(11.5)).truncate());
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(icon_name).size(11.5).color(palette.muted),
+                            )
+                            .truncate(),
+                        );
                     });
                 });
+                ui.add_space(6.0);
+                let gap = 4.0;
+                let button = (ui.available_width() - gap) * 0.5;
                 ui.horizontal(|ui| {
-                    if widgets::icon_button(
+                    ui.spacing_mut().item_spacing.x = gap;
+                    if widgets::modal_flat_button(
                         ui,
                         Icon::Image,
                         t(lang, "choose_image"),
+                        egui::vec2(button, 30.0),
                         BtnKind::Secondary,
-                        150.0,
-                    )
-                    .clicked()
-                    {
+                    ) {
                         if let Some(path) = rfd::FileDialog::new()
                             .add_filter("Images", &["png", "jpg", "jpeg"])
                             .pick_file()
@@ -104,58 +204,45 @@ impl Gallery {
                             assign.clear_icon = false;
                         }
                     }
-                    if widgets::icon_button(
+                    if widgets::modal_flat_button(
                         ui,
                         Icon::Refresh,
                         t(lang, "use_automatic"),
+                        egui::vec2(button, 30.0),
                         BtnKind::Secondary,
-                        150.0,
-                    )
-                    .clicked()
-                    {
+                    ) {
                         assign.icon = None;
                         assign.clear_icon = true;
                     }
                 });
-                ui.add_space(5.0);
+                ui.add_space(6.0);
                 ui.label(
                     RichText::new(t(lang, "auto_icon_note"))
-                        .size(11.5)
-                        .color(Palette::get(ui).muted),
+                        .size(11.0)
+                        .color(palette.muted),
                 );
-                ui.add_space(10.0);
-                let gap = ui.spacing().item_spacing.x;
-                let button = (ui.available_width() - gap) * 0.5;
-                ui.horizontal(|ui| {
-                    let empty = assign.name.trim().is_empty();
-                    ui.add_enabled_ui(!empty, |ui| {
-                        confirm = widgets::icon_button(
-                            ui,
-                            Icon::Check,
-                            t(lang, "save"),
-                            BtnKind::Primary,
-                            button,
-                        )
-                        .clicked();
-                    });
-                    if widgets::icon_button(
-                        ui,
-                        Icon::Close,
-                        t(lang, "cancel"),
-                        BtnKind::Secondary,
-                        button,
-                    )
-                    .clicked()
-                    {
-                        cancel = true;
-                    }
-                });
             });
+            let empty = assign.name.trim().is_empty();
+            let clicked = widgets::modal_actions(
+                ui,
+                &[
+                    widgets::ModalAction::new(Icon::Check, t(lang, "save"), BtnKind::Primary)
+                        .enabled(!empty),
+                    widgets::ModalAction::new(Icon::Close, t(lang, "cancel"), BtnKind::Secondary),
+                ],
+            );
+            confirm = clicked == Some(0);
+            cancel = clicked == Some(1);
+        });
+        let should_close = modal.should_close();
         if confirm && !assign.name.trim().is_empty() {
-            self.assign = None;
             self.apply_assign(assign, lang);
-        } else if cancel || modal.should_close() {
-            self.assign = None;
+        } else if cancel || should_close {
+            // The dialog is gone; `assign` was already taken out of `self`.
+        } else {
+            // Keep every keystroke: the field edits the live buffer, not a
+            // per-frame clone that would be thrown away.
+            self.assign = Some(assign);
         }
     }
 
@@ -164,11 +251,25 @@ impl Gallery {
         if name.is_empty() {
             return;
         }
+        // Use the spelling the gallery already shows for this game. Keeps an
+        // old `chrome` category intact instead of forking a second `Chrome`.
+        let canonical = game_icons::game_name(&name);
+        let target = self
+            .groups
+            .iter()
+            .map(|(known, _)| known)
+            .chain(self.library.game_icons.keys())
+            .find(|known| known.eq_ignore_ascii_case(canonical))
+            .cloned()
+            .unwrap_or_else(|| canonical.to_owned());
         let mut library = self.library.clone();
         if let Some(source) = assign.icon.as_ref() {
-            match store_custom_icon(&name, source) {
+            match store_custom_icon(&target, source) {
                 Ok(path) => {
-                    library.game_icons.insert(name.clone(), path);
+                    library
+                        .game_icons
+                        .retain(|known, _| !known.eq_ignore_ascii_case(&target));
+                    library.game_icons.insert(target.clone(), path);
                 }
                 Err(error) => {
                     self.notice = Some(format!("{}: {error}", t(lang, "icon_failed")));
@@ -176,87 +277,83 @@ impl Gallery {
                 }
             }
         } else if assign.clear_icon {
-            library.game_icons.remove(&name);
+            library
+                .game_icons
+                .retain(|known, _| !known.eq_ignore_ascii_case(&target));
         }
         for path in &assign.paths {
-            library.game_overrides.insert(path.clone(), name.clone());
+            library.game_overrides.insert(path.clone(), target.clone());
         }
-        let icon = library.game_icons.get(&name).cloned();
+        let icon = library
+            .game_icons
+            .iter()
+            .find(|(known, _)| known.eq_ignore_ascii_case(&target))
+            .map(|(_, path)| path.clone());
         if !self.store_library(library, lang) {
             return;
         }
 
         let paths: HashSet<PathBuf> = assign.paths.iter().cloned().collect();
-        for (_, clips) in &mut self.groups {
-            for clip in clips {
-                if paths.contains(&clip.path) {
-                    clip.group = name.clone();
-                }
-            }
-        }
-        self.groups = group_games(self.groups.clone());
+        self.groups = apply_game_overrides(self.groups.clone(), &self.library.game_overrides);
         apply_category_order(&mut self.groups, &self.library.category_order);
         for clip in &mut self.imported {
             if paths.contains(&clip.path) {
-                clip.group = name.clone();
+                clip.group = target.clone();
             }
         }
         if let Some(selected) = &mut self.selected {
             if paths.contains(&selected.path) {
-                selected.group = name.clone();
+                selected.group = target.clone();
+            }
+        }
+        if let Filter::Group(active) = &self.filter {
+            if active.eq_ignore_ascii_case(&target) {
+                self.filter = Filter::Group(target.clone());
             }
         }
         self.sort_dirty = true;
         self.game_icons
-            .set_custom(&self.ctx, &name, icon.as_deref());
+            .set_custom(&self.ctx, &target, icon.as_deref());
         if icon.is_none() {
-            self.game_icons.request_steam([name.as_str()]);
+            self.game_icons.request_steam([target.as_str()]);
         }
-        self.notice = Some(format!("{} → {name}", t(lang, "assigned")));
+        self.notice = Some(format!("{} → {target}", t(lang, "assigned")));
     }
 
     pub(super) fn rename_delete_modals(&mut self, ctx: &egui::Context, lang: Lang) {
         if let Some((_, buffer)) = self.rename.as_mut() {
+            let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
             let mut confirm = false;
-            let modal = egui::Modal::new(egui::Id::new("rename"))
-                .frame(theme::dialog(&ctx.style()))
-                .show(ctx, |ui| {
-                    ui.set_width(380.0);
-                    widgets::heading(ui, Icon::Pencil, t(lang, "rename"));
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(t(lang, "new_name")).color(Palette::get(ui).muted));
-                    let entry = ui.add(
-                        egui::TextEdit::singleline(buffer)
-                            .margin(egui::Margin::symmetric(9, 7))
-                            .desired_width(ui.available_width()),
+            let mut cancel = false;
+            let modal = widgets::modal("rename", palette).show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                widgets::modal_header(ui, Icon::Pencil, t(lang, "rename"), None);
+                widgets::modal_body(ui, |ui| {
+                    widgets::modal_field_label(
+                        ui,
+                        t(lang, "new_name"),
+                        theme::modal::section(palette),
+                        13.9,
                     );
+                    let entry = widgets::modal_text_field(ui, buffer, "");
                     confirm =
                         entry.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                    ui.add_space(10.0);
-                    let gap = ui.spacing().item_spacing.x;
-                    let button = (ui.available_width() - gap) * 0.5;
-                    ui.horizontal(|ui| {
-                        confirm |= widgets::icon_button(
-                            ui,
-                            Icon::Pencil,
-                            t(lang, "save"),
-                            BtnKind::Primary,
-                            button,
-                        )
-                        .clicked();
-                        if widgets::icon_button(
-                            ui,
+                });
+                let clicked = widgets::modal_actions(
+                    ui,
+                    &[
+                        widgets::ModalAction::new(Icon::Check, t(lang, "save"), BtnKind::Primary),
+                        widgets::ModalAction::new(
                             Icon::Close,
                             t(lang, "cancel"),
                             BtnKind::Secondary,
-                            button,
-                        )
-                        .clicked()
-                        {
-                            ui.close();
-                        }
-                    });
-                });
+                        ),
+                    ],
+                );
+                confirm |= clicked == Some(0);
+                cancel = clicked == Some(1);
+            });
             if confirm {
                 if let Some((path, name)) = self.rename.clone() {
                     match self.perform_rename(&path, &name, lang) {
@@ -264,35 +361,36 @@ impl Gallery {
                         Err(key) => self.notice = Some(t(lang, key).to_owned()),
                     }
                 }
-            } else if modal.should_close() {
+            } else if cancel || modal.should_close() {
                 self.rename = None;
             }
         }
 
         if let Some(paths) = self.delete.clone() {
+            let palette = Palette::for_context(ctx, ctx.style().visuals.dark_mode);
             let mut confirm = false;
-            let modal = egui::Modal::new(egui::Id::new("delete"))
-                .frame(theme::dialog(&ctx.style()))
-                .show(ctx, |ui| {
-                    ui.set_width(392.0);
-                    let palette = Palette::get(ui);
-                    let title = if paths.len() > 1 {
-                        t(lang, "confirm_delete_many")
-                    } else {
-                        t(lang, "confirm_delete")
-                    };
-                    widgets::heading(ui, Icon::Trash, title);
-                    ui.add_space(4.0);
-                    // The files themselves get their own card, so it is obvious
-                    // what the dialog is about even when several clips are selected.
+            let mut cancel = false;
+            let modal = widgets::modal("delete", palette).show(ctx, |ui| {
+                ui.set_width(392.0);
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                let title = if paths.len() > 1 {
+                    t(lang, "confirm_delete_many")
+                } else {
+                    t(lang, "confirm_delete")
+                };
+                widgets::modal_header(ui, Icon::Trash, title, None);
+                widgets::modal_body(ui, |ui| {
+                    // The files themselves get their own card, so it is
+                    // obvious what the dialog is about even when several
+                    // clips are selected.
                     let clips: Vec<Clip> = self
                         .all_clips()
                         .filter(|clip| paths.iter().any(|path| clip.path == Path::new(path)))
                         .cloned()
                         .collect();
                     egui::Frame::new()
-                        .fill(palette.well)
-                        .corner_radius(6)
+                        .fill(theme::modal::field(palette))
+                        .corner_radius(egui::CornerRadius::same(theme::modal::RADIUS))
                         .inner_margin(egui::Margin::symmetric(11, 9))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -315,20 +413,33 @@ impl Gallery {
                                         .color(palette.muted),
                                 );
                             }
+                            // One line under the names: what the clip is,
+                            // how heavy it is and how long it runs, instead
+                            // of a stray size under the title.
                             let total: u64 = clips.iter().map(|clip| clip.size).sum();
-                            ui.add_space(3.0);
+                            let seconds: f64 = paths
+                                .iter()
+                                .filter_map(|path| self.durations.get(path.as_str()))
+                                .sum();
+                            let mut parts = Vec::new();
+                            if paths.len() > 1 {
+                                parts.push(clip_count(lang, paths.len()));
+                            } else if let Some(clip) = clips.first() {
+                                parts.push(match clip.group.as_str() {
+                                    "" => t(lang, "imported").to_owned(),
+                                    OUTPUT_GROUP => t(lang, "cutgut_output").to_owned(),
+                                    game => game.to_owned(),
+                                });
+                            }
+                            parts.push(format!("{:.1} MB", total as f64 / 1_000_000.0));
+                            if seconds > 0.0 {
+                                parts.push(format_time(seconds));
+                            }
+                            ui.add_space(4.0);
                             ui.label(
-                                theme::mono(format!(
-                                    "{}  ·  {:.1} MB",
-                                    if paths.len() > 1 {
-                                        format!("{} {}", paths.len(), t(lang, "clips_short"))
-                                    } else {
-                                        clips.first().and_then(recording_date).unwrap_or_default()
-                                    },
-                                    total as f64 / 1_000_000.0
-                                ))
-                                .size(11.0)
-                                .color(palette.muted),
+                                theme::mono(parts.join("  ·  "))
+                                    .size(11.0)
+                                    .color(palette.muted),
                             );
                         });
                     ui.add_space(9.0);
@@ -337,31 +448,25 @@ impl Gallery {
                             .size(12.0)
                             .color(palette.muted),
                     );
-                    ui.add_space(11.0);
-                    let gap = ui.spacing().item_spacing.x;
-                    let button = (ui.available_width() - gap) * 0.5;
-                    ui.horizontal(|ui| {
-                        confirm = widgets::icon_button(
-                            ui,
+                });
+                let clicked = widgets::modal_actions(
+                    ui,
+                    &[
+                        widgets::ModalAction::new(
                             Icon::Trash,
                             t(lang, "yes"),
-                            BtnKind::Danger,
-                            button,
-                        )
-                        .clicked();
-                        if widgets::icon_button(
-                            ui,
+                            BtnKind::DangerSolid,
+                        ),
+                        widgets::ModalAction::new(
                             Icon::Check,
                             t(lang, "keep_clip"),
-                            BtnKind::Secondary,
-                            button,
-                        )
-                        .clicked()
-                        {
-                            ui.close();
-                        }
-                    });
-                });
+                            BtnKind::Accent,
+                        ),
+                    ],
+                );
+                confirm = clicked == Some(0);
+                cancel = clicked == Some(1);
+            });
             if confirm {
                 self.delete = None;
                 // If the open clip is among them, the preview should not vanish:
@@ -412,7 +517,7 @@ impl Gallery {
                         self.open_clip(&clip);
                     }
                 }
-            } else if modal.should_close() {
+            } else if cancel || modal.should_close() {
                 self.delete = None;
             }
         }
@@ -455,33 +560,12 @@ impl Gallery {
         let mut selected = self.storage_selected.clone();
         let mut delete_clicked = false;
         let mut ignore_clicked = false;
-        let frame = egui::Frame::new()
-            .fill(icons::lerp_color(
-                theme::opaque_window_fill(&ctx.style()),
-                palette.danger,
-                0.20,
-            ))
-            .stroke(Stroke::new(1.5_f32, palette.danger))
-            .corner_radius(egui::CornerRadius::same(10))
-            .shadow(egui::Shadow::default())
-            .inner_margin(18.0);
-        let modal = egui::Modal::new(egui::Id::new("clip_storage_limit_alert"))
-            .frame(frame)
-            .show(ctx, |ui| {
-                let width = (ctx.content_rect().width() - 24.0).clamp(340.0, 680.0);
-                ui.set_width(width);
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-                    icons::paint(ui.painter(), Icon::Warning, rect, palette.danger, 1.6);
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(t(lang, "storage_limit_title"))
-                            .size(17.0)
-                            .strong()
-                            .color(palette.text),
-                    );
-                });
-                ui.add_space(4.0);
+        let modal = widgets::modal("clip_storage_limit_alert", palette).show(ctx, |ui| {
+            let width = (ctx.content_rect().width() - 24.0).clamp(340.0, 680.0);
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            widgets::modal_header(ui, Icon::Warning, t(lang, "storage_limit_title"), None);
+            widgets::modal_body(ui, |ui| {
                 ui.label(
                     RichText::new(
                         t(lang, "storage_limit_usage")
@@ -606,35 +690,26 @@ impl Gallery {
                     },
                 ));
                 ui.add_space(10.0);
-                let gap = ui.spacing().item_spacing.x;
-                let button = (ui.available_width() - gap) * 0.5;
-                ui.horizontal(|ui| {
-                    // "Ignore" is a dismissal with memory (see
-                    // `storage_silenced_at`), explained by its tooltip.
-                    if widgets::icon_button(
-                        ui,
+            });
+            let clicked = widgets::modal_actions(
+                ui,
+                &[
+                    widgets::ModalAction::new(
                         Icon::Close,
                         t(lang, "storage_limit_ignore"),
                         BtnKind::Secondary,
-                        button,
+                    ),
+                    widgets::ModalAction::new(
+                        Icon::Trash,
+                        t(lang, "storage_limit_delete_selected"),
+                        BtnKind::Danger,
                     )
-                    .on_hover_text(t(lang, "storage_limit_ignore_hint"))
-                    .clicked()
-                    {
-                        ignore_clicked = true;
-                    }
-                    ui.add_enabled_ui(!selected.is_empty(), |ui| {
-                        delete_clicked = widgets::icon_button(
-                            ui,
-                            Icon::Trash,
-                            t(lang, "storage_limit_delete_selected"),
-                            BtnKind::Danger,
-                            button,
-                        )
-                        .clicked();
-                    });
-                });
-            });
+                    .enabled(!selected.is_empty()),
+                ],
+            );
+            ignore_clicked = clicked == Some(0);
+            delete_clicked = clicked == Some(1);
+        });
         self.storage_selected = selected;
         // Backdrop click / Escape counts as "Ignore": without silencing
         // there would be no way out of the modal at all.
@@ -665,5 +740,204 @@ impl Gallery {
             return deleted;
         }
         Vec::new()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SuggestionKind {
+    Existing,
+    Known,
+    New,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GameSuggestion {
+    name: String,
+    count: Option<usize>,
+    kind: SuggestionKind,
+}
+
+/// Builds the autocomplete rows for the game name field.
+///
+/// Gallery categories always come first (prefix matches first, then by clip
+/// count). Known icon names fill in the rest only once the user types, and a
+/// final "use this name" row appears when the text matches nothing exactly.
+/// Matching is case-insensitive and keeps the original spelling of every name.
+fn game_suggestions(
+    query: &str,
+    existing: &[(String, usize)],
+    known: &[String],
+) -> Vec<GameSuggestion> {
+    let trimmed = query.trim();
+    let needle = trimmed.to_lowercase();
+    let matches = |name: &str| needle.is_empty() || name.to_lowercase().contains(&needle);
+    let rank = |name: &str| {
+        if !needle.is_empty() && name.to_lowercase().starts_with(&needle) {
+            0
+        } else {
+            1
+        }
+    };
+
+    let mut rows = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    let mut gallery: Vec<(String, usize)> = existing
+        .iter()
+        .filter(|(name, _)| matches(name))
+        .cloned()
+        .collect();
+    gallery
+        .sort_by_key(|(name, count)| (rank(name), std::cmp::Reverse(*count), name.to_lowercase()));
+    for (name, count) in gallery {
+        if seen.insert(name.to_lowercase()) {
+            rows.push(GameSuggestion {
+                name,
+                count: Some(count),
+                kind: SuggestionKind::Existing,
+            });
+        }
+    }
+
+    if !needle.is_empty() {
+        let mut games: Vec<String> = known.iter().filter(|name| matches(name)).cloned().collect();
+        games.sort_by_key(|name| (rank(name), name.to_lowercase()));
+        for name in games {
+            if seen.insert(name.to_lowercase()) {
+                rows.push(GameSuggestion {
+                    name,
+                    count: None,
+                    kind: SuggestionKind::Known,
+                });
+            }
+        }
+
+        if !seen.contains(&needle) {
+            rows.push(GameSuggestion {
+                name: trimmed.to_owned(),
+                count: None,
+                kind: SuggestionKind::New,
+            });
+        }
+    }
+
+    rows
+}
+
+/// One flat row of the game autocomplete list: icon, name and clip count.
+fn game_suggestion_row(
+    ui: &mut egui::Ui,
+    game_icons: &GameIcons,
+    row: &GameSuggestion,
+    highlighted: bool,
+    lang: Lang,
+) -> egui::Response {
+    let palette = Palette::get(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    if highlighted || response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, widgets::menu_hover(palette));
+    }
+
+    let icon_rect = Rect::from_center_size(
+        egui::pos2(rect.left() + 16.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    if row.kind == SuggestionKind::New {
+        icons::paint(ui.painter(), Icon::Plus, icon_rect, palette.accent, 1.5);
+    } else {
+        game_icons.paint(ui.painter(), &row.name, icon_rect);
+    }
+
+    let count_room = if row.count.is_some() { 72.0 } else { 10.0 };
+    let label_rect = Rect::from_min_max(
+        egui::pos2(rect.left() + 32.0, rect.top()),
+        egui::pos2(rect.right() - count_room, rect.bottom()),
+    );
+    let label = match row.kind {
+        SuggestionKind::New => format!("{} \"{}\"", t(lang, "use_game_name"), row.name),
+        _ => row.name.clone(),
+    };
+    let color = if row.kind == SuggestionKind::New {
+        palette.accent
+    } else {
+        palette.text
+    };
+    ui.painter().with_clip_rect(label_rect).text(
+        egui::pos2(label_rect.left(), rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(12.5),
+        color,
+    );
+
+    if let Some(count) = row.count {
+        ui.painter().text(
+            egui::pos2(rect.right() - 10.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            clip_count(lang, count),
+            FontId::proportional(10.5),
+            palette.muted,
+        );
+    }
+
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gallery() -> Vec<(String, usize)> {
+        vec![
+            ("Minecraft".to_owned(), 2),
+            ("chrome".to_owned(), 3),
+            ("Desktop".to_owned(), 8),
+        ]
+    }
+
+    #[test]
+    fn suggestions_match_case_insensitively_and_rank_prefixes() {
+        let known = vec!["Chromium".to_owned(), "Chrome".to_owned()];
+        let rows = game_suggestions("CHR", &gallery(), &known);
+        assert_eq!(rows[0].name, "chrome");
+        assert!(rows.iter().any(|row| row.name == "Chromium"));
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.name.eq_ignore_ascii_case("chrome"))
+                .count(),
+            1
+        );
+        assert_eq!(rows.last().map(|row| row.kind), Some(SuggestionKind::New));
+    }
+
+    #[test]
+    fn an_exact_existing_name_hides_the_new_name_row() {
+        let rows = game_suggestions("chrome", &gallery(), &[]);
+        assert_eq!(rows[0].name, "chrome");
+        assert!(!rows.iter().any(|row| row.kind == SuggestionKind::New));
+    }
+
+    #[test]
+    fn empty_query_lists_gallery_categories_by_clip_count() {
+        let rows = game_suggestions("", &gallery(), &["Valorant".to_owned()]);
+        assert_eq!(rows[0].name, "Desktop");
+        assert_eq!(rows[1].name, "chrome");
+        assert_eq!(rows[2].name, "Minecraft");
+        assert!(!rows.iter().any(|row| row.kind == SuggestionKind::Known));
+    }
+
+    #[test]
+    fn known_games_are_not_duplicated_and_a_new_name_keeps_its_case() {
+        let known = vec!["Minecraft".to_owned(), "Minesweeper".to_owned()];
+        let rows = game_suggestions("mine", &gallery(), &known);
+        assert_eq!(rows.iter().filter(|row| row.name == "Minecraft").count(), 1);
+        assert!(rows.iter().any(|row| row.name == "Minesweeper"));
+        let new_rows = game_suggestions("My New Game", &gallery(), &known);
+        assert_eq!(
+            new_rows.last().map(|row| row.name.as_str()),
+            Some("My New Game")
+        );
     }
 }

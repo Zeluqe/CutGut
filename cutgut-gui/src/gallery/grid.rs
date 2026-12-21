@@ -21,7 +21,7 @@ impl Gallery {
         self.poll_scan();
         self.game_icons.poll(ctx);
         self.poll_thumbnails(ctx);
-        self.poll_durations(ctx);
+        self.poll_clip_infos(ctx);
         self.poll_probe(lang);
         self.poll_player(ctx);
         self.poll_audio_merge(lang);
@@ -420,6 +420,7 @@ impl Gallery {
                     .cloned(),
             );
         }
+        let no_matches = sections.is_empty() && total > 0;
         let scroll_output = if sections.is_empty() {
             scroll.show(ui, |ui| {
                 ui.add_space(5.0);
@@ -448,6 +449,29 @@ impl Gallery {
                         .clicked()
                         {
                             self.import_dialog(lang);
+                        }
+                    }
+                    if no_matches {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(t(lang, "no_results"))
+                                .size(13.0)
+                                .color(palette.muted),
+                        );
+                        ui.add_space(4.0);
+                        let clear = widgets::icon_button(
+                            ui,
+                            Icon::Refresh,
+                            t(lang, "clear_filters"),
+                            BtnKind::Secondary,
+                            180.0,
+                        )
+                        .clicked();
+                        if clear {
+                            self.search.clear();
+                            self.tag_filter.clear();
+                            self.filter = Filter::All;
+                            self.reset_scroll = true;
                         }
                     }
                 });
@@ -693,6 +717,8 @@ impl Gallery {
         }
         self.rename_delete_modals(ctx, lang);
         self.assign_modal(ctx, lang);
+        self.tag_edit_modal(ctx, lang);
+        self.move_to_modal(ctx, lang);
     }
 
     fn update_filter_visibility(&mut self, ctx: &egui::Context, offset: f32, wheel: f32) {
@@ -716,6 +742,7 @@ impl Gallery {
     fn filter_bar(&mut self, ui: &mut egui::Ui, lang: Lang, total: usize, favorites: usize) {
         let palette = Palette::get(ui);
         let mut filter = None;
+        let mut tag_toggle: Option<String> = None;
         // Chips wrap onto another line instead of hiding behind a scrollbar, so
         // every category stays one click away.
         ui.horizontal_wrapped(|ui| {
@@ -735,6 +762,8 @@ impl Gallery {
             usage_menu(
                 &response,
                 t(lang, "all"),
+                None,
+                &self.game_icons,
                 || (self.category_stats(&Filter::All), self.total_bytes()),
                 lang,
             );
@@ -758,11 +787,14 @@ impl Gallery {
             usage_menu(
                 &response,
                 t(lang, "favorites"),
+                None,
+                &self.game_icons,
                 || (self.category_stats(&Filter::Favorites), self.total_bytes()),
                 lang,
             );
 
-            if self.show_output {
+            if self.show_output && (!self.output_paths.is_empty() || self.filter == Filter::Output)
+            {
                 let output = |p: &egui::Painter, rect| {
                     icons::paint(p, Icon::Folder, rect, palette.muted, 1.4)
                 };
@@ -781,6 +813,8 @@ impl Gallery {
                 usage_menu(
                     &response,
                     t(lang, "cutgut_output"),
+                    None,
+                    &self.game_icons,
                     || (self.category_stats(&Filter::Output), self.total_bytes()),
                     lang,
                 );
@@ -805,6 +839,8 @@ impl Gallery {
                 usage_menu(
                     &response,
                     t(lang, "imported"),
+                    None,
+                    &self.game_icons,
                     || (self.category_stats(&Filter::Imported), self.total_bytes()),
                     lang,
                 );
@@ -883,6 +919,8 @@ impl Gallery {
                         usage_menu(
                             &response,
                             name,
+                            Some(name.as_str()),
+                            &self.game_icons,
                             || {
                                 (
                                     self.category_stats(&Filter::Group(name.clone())),
@@ -935,6 +973,8 @@ impl Gallery {
                 usage_menu(
                     &response,
                     name,
+                    Some(name.as_str()),
+                    &self.game_icons,
                     || {
                         (
                             self.category_stats(&Filter::Group(name.clone())),
@@ -987,6 +1027,54 @@ impl Gallery {
             }
             self.chip_rects = frame_rects;
         });
+        // Tags get their own row: one quiet heading with the number of tagged
+        // clips, then the pills. They no longer read as extra game categories.
+        let all_tags = self.library.all_tags();
+        if !all_tags.is_empty() {
+            let tagged = self
+                .library
+                .tags
+                .values()
+                .filter(|tags| !tags.is_empty())
+                .count();
+            ui.add_space(3.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(3.0, 3.0);
+                let (mark, response) =
+                    ui.allocate_exact_size(egui::vec2(15.0, 15.0), Sense::hover());
+                icons::paint(ui.painter(), Icon::Tag, mark, palette.muted, 1.4);
+                ui.label(
+                    theme::mono(tagged.to_string())
+                        .size(10.5)
+                        .color(palette.muted),
+                )
+                .on_hover_text(format!("{tagged} · {}", t(lang, "tags")));
+                response.on_hover_text(format!("{tagged} · {}", t(lang, "tags")));
+                ui.add_space(2.0);
+                for tag in all_tags {
+                    let selected = self
+                        .tag_filter
+                        .iter()
+                        .any(|active| active.eq_ignore_ascii_case(&tag));
+                    if widgets::tag_pill(ui, &tag, selected).clicked() {
+                        tag_toggle = Some(tag);
+                    }
+                }
+            });
+        }
+        if let Some(tag) = tag_toggle {
+            if let Some(existing) = self
+                .tag_filter
+                .iter()
+                .find(|active| active.eq_ignore_ascii_case(&tag))
+                .cloned()
+            {
+                self.tag_filter.remove(&existing);
+            } else {
+                self.tag_filter.insert(tag);
+            }
+            self.reset_scroll = true;
+        }
         if let Some(filter) = filter {
             if self.filter != filter {
                 // Remember where to go back to when a game chip is clicked twice.
@@ -1007,6 +1095,8 @@ impl Gallery {
         let mut favorite = false;
         let mut copy = false;
         let mut reveal = false;
+        let mut move_marked = false;
+        let mut tag_marked = false;
         let mut delete: Option<Vec<String>> = None;
         egui::Frame::new()
             .fill(
@@ -1046,6 +1136,16 @@ impl Gallery {
                         {
                             reveal = true;
                         }
+                        if widgets::icon_square(ui, Icon::Folder, t(lang, "move_to"), 28.0)
+                            .clicked()
+                        {
+                            move_marked = true;
+                        }
+                        if widgets::icon_square(ui, Icon::Star, t(lang, "edit_tags"), 28.0)
+                            .clicked()
+                        {
+                            tag_marked = true;
+                        }
                         if widgets::icon_square(ui, Icon::Copy, t(lang, "copy_path"), 28.0)
                             .clicked()
                         {
@@ -1082,6 +1182,12 @@ impl Gallery {
             });
         if clear {
             self.clear_marks();
+        }
+        if move_marked {
+            self.move_marked();
+        }
+        if tag_marked {
+            self.tag_edit = Some((self.marked.clone(), String::new()));
         }
         if favorite {
             let clips = self.marked_clips();
@@ -1130,6 +1236,20 @@ impl Gallery {
         }
     }
 
+    /// One heading style across the gallery menus: quiet, tracked-out mono,
+    /// with no hairline under it.
+    fn menu_section(ui: &mut egui::Ui, label: &str) {
+        let palette = Palette::get(ui);
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(label.to_uppercase())
+                .size(10.0)
+                .extra_letter_spacing(0.3)
+                .color(palette.muted),
+        );
+        ui.add_space(1.0);
+    }
+
     fn sort_menu(&mut self, ui: &mut egui::Ui, lang: Lang) {
         let button = widgets::icon_square(
             ui,
@@ -1142,11 +1262,11 @@ impl Gallery {
             widgets::TOOLBAR_HEIGHT,
         );
         let previous = (self.sort_by, self.descending);
-        egui::Popup::menu(&button).show(|ui| {
+        widgets::glass_menu(egui::Popup::menu(&button).width(220.0), |ui| {
             widgets::animate_menu(ui);
-            ui.set_min_width(186.0);
-            ui.set_max_width(206.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.set_min_width(204.0);
+            ui.set_max_width(214.0);
+            Self::menu_section(ui, t(lang, "sort_by"));
             for sort in SortBy::ALL {
                 let selected = self.sort_by == sort;
                 if widgets::menu_row(ui, sort.icon(), sort.label(lang), selected).clicked()
@@ -1157,7 +1277,8 @@ impl Gallery {
                         matches!(sort, SortBy::Date | SortBy::Size | SortBy::Duration);
                 }
             }
-            ui.separator();
+            ui.add_space(4.0);
+            Self::menu_section(ui, t(lang, "order_by"));
             let (ascending, descending) = if lang == Lang::Pl {
                 ("Rosnąco", "Malejąco")
             } else {
@@ -1193,16 +1314,11 @@ impl Gallery {
             widgets::TOOLBAR_HEIGHT,
         );
         let previous = (self.group_by, self.card_size);
-        egui::Popup::menu(&button).show(|ui| {
+        widgets::glass_menu(egui::Popup::menu(&button).width(220.0), |ui| {
             widgets::animate_menu(ui);
-            ui.set_min_width(186.0);
-            ui.set_max_width(212.0);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(
-                RichText::new(t(lang, "group_by"))
-                    .size(10.5)
-                    .color(Palette::get(ui).muted),
-            );
+            ui.set_min_width(204.0);
+            ui.set_max_width(214.0);
+            Self::menu_section(ui, t(lang, "group_by"));
             for mode in GroupBy::ALL {
                 let selected = self.group_by == mode;
                 if widgets::menu_row(ui, Some(mode.icon()), mode.label(lang), selected).clicked()
@@ -1212,15 +1328,13 @@ impl Gallery {
                     self.reset_scroll = true;
                 }
             }
-            ui.separator();
-            ui.label(
-                RichText::new(t(lang, "card_size"))
-                    .size(10.5)
-                    .color(Palette::get(ui).muted),
-            );
+            ui.add_space(4.0);
+            Self::menu_section(ui, t(lang, "card_size"));
             for size in CardSize::ALL {
                 let selected = self.card_size == size;
-                if widgets::menu_row(ui, None, size.label(lang), selected).clicked() && !selected {
+                if widgets::menu_row(ui, Some(size.icon()), size.label(lang), selected).clicked()
+                    && !selected
+                {
                     self.card_size = size;
                     self.reset_scroll = true;
                 }
@@ -1279,7 +1393,6 @@ impl Gallery {
     }
     pub(super) fn sections(&self, lang: Lang) -> Vec<Section<'_>> {
         use std::borrow::Cow;
-        let query = self.search.trim().to_lowercase();
         let favorites_only = self.filter == Filter::Favorites;
         let output_only = self.filter == Filter::Output;
         let keep = |clip: &Clip, imported: bool| -> bool {
@@ -1289,9 +1402,14 @@ impl Gallery {
                 Filter::Group(active) => !imported && &clip.group == active,
             };
             allowed
-                && (!favorites_only || self.library.favorites.contains(&clip.path))
+                && clip_matches_filters(
+                    clip,
+                    &self.library,
+                    &self.search,
+                    &self.tag_filter,
+                    favorites_only,
+                )
                 && (!output_only || self.output_paths.contains(&clip.path))
-                && (query.is_empty() || clip.name().to_lowercase().contains(&query))
         };
         // Game order first, so the default grouping keeps the scanner's order.
         let mut entries: Vec<(bool, &Clip)> = Vec::new();

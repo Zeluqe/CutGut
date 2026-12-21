@@ -159,6 +159,8 @@ pub struct CutGutApp {
     /// Timeline zoom (1 = the whole clip) and the left edge of what is shown.
     zoom: f64,
     view_start: f64,
+    /// Sharp frames for the zoomed span; base tiles cover everything else.
+    detail: crate::timeline_lod::DetailCache,
     still: StillPreview,
     last_frame_request: Option<(Instant, f64)>,
     drag_mode: DragMode,
@@ -188,6 +190,8 @@ pub struct CutGutApp {
     pending_theme: Option<PendingTheme>,
     theme_reveal: Option<theme::Reveal>,
     show_settings: bool,
+    opened_from_cleanup: bool,
+    editing_from_cleanup: bool,
     settings_page: SettingsPage,
     /// Context time when the settings page changed, so its content can slide
     /// into place instead of appearing in one frame.
@@ -223,9 +227,10 @@ pub struct CutGutApp {
     github_mark: Option<TextureHandle>,
     /// Storage section shows a pie chart instead of the bar.
     storage_pie: bool,
-    /// Encoder explainer (the circled-i by the encoder picker): a
-    /// click toggles a centered modal; it is not a hover tooltip.
-    encoder_info_open: bool,
+    /// The clean-up sheet opened from the storage card.
+    cleanup_sheet: settings_ui::CleanupSheet,
+    /// Screenshot hook: opens the sheet once the gallery scan is in.
+    qa_cleanup: bool,
     /// Small textures of the background themes, decoded the first time the picker
     /// is opened and reused afterwards.
     theme_thumbs: std::collections::HashMap<&'static str, egui::TextureHandle>,
@@ -281,9 +286,6 @@ pub struct CutGutApp {
     /// Screenshot-QA hook (`CUTGUT_AUDIO_PICKERS`): keep the include
     /// list editor scrolled to the top of the settings page.
     audio_lists_qa_scroll: bool,
-    /// Which audio list editor's explainer modal is open (title +
-    /// hint i18n keys), opened by its circled-i button.
-    audio_list_info: Option<(&'static str, &'static str)>,
     /// Per-track export toggles for multi-track clips (recorder clips carry
     /// one track per application plus the microphone). `None` for ordinary
     /// single-track sources.
@@ -302,6 +304,12 @@ pub struct CutGutApp {
     /// Screenshot-QA hook (`CUTGUT_EDITOR_SCROLL`, pixels): pins the editor
     /// scroll area at this offset so below-the-fold cards can be shot.
     editor_qa_scroll: Option<f32>,
+    /// Screenshot-QA hook (`CUTGUT_SCREENSHOT_DELAY`, ms): how long the shot
+    /// waits before it fires, for states that need the decoders to settle.
+    screenshot_delay: Duration,
+    /// Screenshot-QA hook (`CUTGUT_TIMELINE_ZOOM`): opens the timeline already
+    /// zoomed, so the sharp-frame path can be shot without driving the wheel.
+    qa_zoom: Option<f64>,
     screenshot_path: Option<PathBuf>,
     screenshot_at: Instant,
     screenshot_requested: bool,
@@ -392,6 +400,7 @@ impl CutGutApp {
             preview_cached: None,
             zoom: 1.0,
             view_start: 0.0,
+            detail: crate::timeline_lod::DetailCache::default(),
             still: StillPreview::new(ctx),
             last_frame_request: None,
             drag_mode: DragMode::None,
@@ -414,6 +423,8 @@ impl CutGutApp {
             pending_theme: None,
             theme_reveal: None,
             show_settings: false,
+            opened_from_cleanup: false,
+            editing_from_cleanup: false,
             settings_page: SettingsPage::General,
             settings_page_time: f64::NEG_INFINITY,
             keyboard: KeyboardEditor::default(),
@@ -434,7 +445,8 @@ impl CutGutApp {
             ribbon_paper: None,
             github_mark: None,
             storage_pie: false,
-            encoder_info_open: false,
+            cleanup_sheet: settings_ui::CleanupSheet::default(),
+            qa_cleanup: false,
             theme_thumbs: std::collections::HashMap::new(),
             gallery,
             recorder: RecorderService::new(),
@@ -460,16 +472,17 @@ impl CutGutApp {
             audio_include_box_height: 0.0,
             audio_exclude_box_height: 0.0,
             audio_lists_qa_scroll: false,
-            audio_list_info: None,
             audio_exclude_picker_open: false,
             audio_track_selection: None,
             audio_track_gains: None,
             audio_track_mode: AudioTrackMode::Mix,
             toast: None,
             editor_qa_scroll: None,
+            qa_zoom: None,
             settings,
             settings_dirty: false,
             settings_changed_at: None,
+            screenshot_delay: Duration::from_millis(4200),
             screenshot_path: None,
             screenshot_at: Instant::now(),
             screenshot_requested: false,
@@ -509,10 +522,17 @@ impl CutGutApp {
             if let Some(scroll) = qa_env("CUTGUT_EDITOR_SCROLL") {
                 app.editor_qa_scroll = scroll.parse().ok();
             }
+            app.qa_zoom = qa_env("CUTGUT_TIMELINE_ZOOM").and_then(|zoom| zoom.parse().ok());
+            if let Some(delay) = qa_env("CUTGUT_SCREENSHOT_DELAY").and_then(|ms| ms.parse().ok()) {
+                app.screenshot_delay = Duration::from_millis(delay);
+            }
             // Lets UI QA land on a filtered settings view without typing.
             if let Some(query) = qa_env("CUTGUT_SETTINGS_QUERY") {
                 app.settings_search = query;
             }
+            // Screenshot hook: opens the storage clean-up sheet, once the
+            // gallery scan has clips to list.
+            app.qa_cleanup = qa_env("CUTGUT_QA_CLEANUP").is_some();
             app.show_settings = args.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
@@ -542,10 +562,6 @@ impl CutGutApp {
             }
             if args.iter().any(|arg| arg == "--clips") {
                 app.settings_page = SettingsPage::Clips;
-                // Screenshot hook: open the encoder explainer dialog.
-                if qa_env("CUTGUT_ENCODER_INFO").is_some() {
-                    app.encoder_info_open = true;
-                }
                 // Screenshot hook: open both audio app pickers and
                 // scroll the include editor into view.
                 if qa_env("CUTGUT_AUDIO_PICKERS").is_some() {
@@ -553,10 +569,6 @@ impl CutGutApp {
                     app.audio_exclude_picker_open = true;
                     app.audio_apps_cache = crate::recorder_engine::list_audio_session_apps();
                     app.audio_lists_qa_scroll = true;
-                }
-                if qa_env("CUTGUT_AUDIO_INFO").is_some() {
-                    app.audio_list_info =
-                        Some(("recorder_audio_include", "recorder_audio_include_hint"));
                 }
             }
             if args.get(3).map(|s| s.as_str()) == Some("--gallery") {
@@ -698,15 +710,15 @@ impl CutGutApp {
         self.preview_tex = None;
         self.plan = None;
         self.audio_plan = None;
-        self.audio_track_selection = if info.audio_streams.len() > 1 {
+        self.audio_track_selection = if info.audio_streams.is_empty() {
+            None
+        } else {
             Some(crate::gallery::default_track_selection(&info.audio_streams))
-        } else {
-            None
         };
-        self.audio_track_gains = if info.audio_streams.len() > 1 {
-            Some(vec![100.0; info.audio_streams.len()])
-        } else {
+        self.audio_track_gains = if info.audio_streams.is_empty() {
             None
+        } else {
+            Some(vec![100.0; info.audio_streams.len()])
         };
         self.plan_error = None;
         self.last_output = None;
@@ -725,6 +737,17 @@ impl CutGutApp {
 
         self.zoom = 1.0;
         self.view_start = 0.0;
+        // Screenshot hook: open already zoomed around the playhead, so the
+        // sharp-frame path can be shot without driving the wheel.
+        if let Some(zoom) = self.qa_zoom.take() {
+            let duration = self.video.as_ref().map_or(1.0, |video| video.info.duration);
+            if zoom > 1.0 {
+                let anchor = self.position;
+                let (zoom, start) = zoomed_window(1.0, 0.0, duration, zoom, anchor);
+                self.zoom = zoom;
+                self.view_start = start;
+            }
+        }
         self.preview_cached = None;
         self.request_frame(true);
         if let Some(video) = &self.video {
@@ -740,6 +763,7 @@ impl CutGutApp {
         self.playback = None;
         self.playback_end = 0.0;
         self.scrub.clear();
+        self.detail.clear();
         self.still.clear();
         self.preview_tex = None;
         self.preview_cached = None;
@@ -963,12 +987,24 @@ impl eframe::App for CutGutApp {
         self.handle_shortcuts(ctx);
         self.handle_dropped_files(ctx);
         self.gallery.sync_window(ctx);
+        if self.opened_from_cleanup && !self.gallery.has_modal() {
+            self.opened_from_cleanup = false;
+            self.show_gallery = false;
+            self.show_settings = true;
+            self.cleanup_sheet.open = true;
+        }
 
+        if self.qa_cleanup && self.gallery.scan_done() {
+            self.qa_cleanup = false;
+            self.open_cleanup(self.lang);
+        }
         let glass = !self.settings.background_theme.is_empty();
         self.background.paint(
             ctx,
             &self.settings.background_theme,
             self.settings.dark_theme,
+            self.settings.background_opacity,
+            self.settings.background_blur,
         );
         // A fullscreen preview owns the whole window; the top bar would only
         // peek through at the edges.
@@ -1041,6 +1077,10 @@ impl eframe::App for CutGutApp {
                         self.show_toast(message);
                     }
                     if let Some((path, at)) = self.gallery.take_edit() {
+                        if self.opened_from_cleanup {
+                            self.editing_from_cleanup = true;
+                        }
+                        self.opened_from_cleanup = false;
                         self.switch_view(false);
                         self.load_video_at(&path, at);
                     }
@@ -1052,6 +1092,7 @@ impl eframe::App for CutGutApp {
         self.poll_update();
         self.poll_history();
         self.settings_window(ctx);
+        self.cleanup_sheet(ctx, self.lang);
         // Above the settings sheet, so the keyboard gets every click.
         let clips_before = (
             self.settings.recorder.enabled,
@@ -1109,8 +1150,9 @@ impl eframe::App for CutGutApp {
 
         if let Some(path) = self.screenshot_path.clone() {
             if !self.screenshot_requested {
-                let remaining =
-                    Duration::from_millis(4200).saturating_sub(self.screenshot_at.elapsed());
+                let remaining = self
+                    .screenshot_delay
+                    .saturating_sub(self.screenshot_at.elapsed());
                 if remaining.is_zero() {
                     self.screenshot_requested = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(

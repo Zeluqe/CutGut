@@ -19,31 +19,52 @@ impl CutGutApp {
         ctx: &egui::Context,
         lang: Lang,
     ) -> bool {
-        let card = settings_card(Palette::get(ui));
+        // Appearance on the left, playback and file handling on the right,
+        // storage across the bottom. The right card is grown to the height the
+        // left one took, so the pair reads as one band.
+        let card = settings_card(Palette::get(ui)).corner_radius(7);
         let flash = self.search_flash;
-        let mut changed = glass_card_key(
-            ui,
-            card.inner_margin(egui::Margin::symmetric(14, APPEARANCE_GAP)),
-            "appearance",
-            flash,
-            |ui| {
-                ui.set_min_width(ui.available_width());
-                self.appearance_settings(ui, ctx, lang)
-            },
-        );
-        ui.add_space(CARD_GAP);
-        changed |= glass_card_key(ui, card, "playback", flash, |ui| {
-            ui.set_min_width(ui.available_width());
-            section_heading(ui, t(lang, "settings_playback_export"));
-            self.playback_settings(ui, lang)
-        });
-        ui.add_space(CARD_GAP);
-        glass_card_key(ui, card, "storage", flash, |ui| {
-            ui.set_min_width(ui.available_width());
-            storage_usage_ui(ui, &self.gallery, lang, &mut self.storage_pie, |ui| {
-                section_heading(ui, t(lang, "storage"));
+        let mut changed = false;
+        let mut appearance_height = 0.0;
+        ui.columns(2, |columns| {
+            changed |= glass_card_key(&mut columns[0], card, "appearance", flash, |ui| {
+                let changed = self.appearance_settings(ui, ctx, lang);
+                appearance_height = ui.min_rect().height();
+                changed
+            });
+            changed |= glass_card_key(&mut columns[1], card, "playback", flash, |ui| {
+                ui.set_min_height(appearance_height);
+                self.playback_settings(ui, lang)
             });
         });
+        ui.add_space(CARD_GAP);
+        let limit_gb = self.settings.recorder.clip_storage_limit_gb;
+        let folder = self.settings.recorder.clips_dir.clone();
+        let actions = glass_card_key(ui, card, "storage", flash, |ui| {
+            storage_usage_ui(
+                ui,
+                &self.gallery,
+                lang,
+                &mut self.storage_pie,
+                limit_gb,
+                &folder,
+                |ui| {
+                    ui.label(
+                        RichText::new(t(lang, "storage"))
+                            .size(13.5)
+                            .color(Palette::get(ui).text),
+                    );
+                },
+            )
+        });
+        if actions.clean_up {
+            self.open_cleanup(lang);
+        }
+        if actions.open_folder {
+            if let Some(message) = open_settings_folder(&folder, lang) {
+                self.show_toast_kind(ToastKind::Error, message);
+            }
+        }
         if !ffmpeg::ffmpeg_available()
             && widgets::icon_button(
                 ui,
@@ -63,9 +84,9 @@ impl CutGutApp {
         ui.spacing_mut().item_spacing.y = f32::from(APPEARANCE_GAP);
         ui.spacing_mut().interact_size.y = widgets::SETTINGS_CONTROL_HEIGHT;
         let mut changed = false;
-        section_heading(ui, t(lang, "settings_appearance"));
-        // Three rows, one decision each: the language is a page of its own, the
-        // theme is a single toggle, and the accent is a row of swatches.
+        card_heading(ui, t(lang, "settings_appearance"));
+        // One decision per row: the language is a page of its own, the theme is
+        // a single toggle, and the accent is a row of swatches.
         changed |= settings_row(ui, t(lang, "language"), |ui| {
             widgets::language_picker(ui, &mut self.lang)
         });
@@ -78,6 +99,28 @@ impl CutGutApp {
             accent_picker(ui, lang, &mut self.settings.accent)
         });
         changed |= self.background_settings(ui, ctx, lang);
+        ui.add_space(0.0);
+        let palette = Palette::get(ui);
+        changed |= settings_row(ui, t(lang, "background_opacity"), |ui| {
+            let mut fraction = f32::from(self.settings.background_opacity);
+            let response =
+                widgets::thin_slider(ui, &mut fraction, 0.0, 100.0, 150.0, palette.accent);
+            if response.changed() {
+                self.settings.background_opacity = fraction.round().clamp(0.0, 100.0) as u8;
+            }
+            ui.label(format!("{}%", self.settings.background_opacity));
+            response.changed()
+        });
+        changed |= settings_row(ui, t(lang, "background_blur"), |ui| {
+            let mut fraction = f32::from(self.settings.background_blur);
+            let response =
+                widgets::thin_slider(ui, &mut fraction, 0.0, 32.0, 150.0, palette.accent);
+            if response.changed() {
+                self.settings.background_blur = fraction.round().clamp(0.0, 32.0) as u8;
+            }
+            ui.label(format!("{}px", self.settings.background_blur));
+            response.changed()
+        });
         changed
     }
 
@@ -98,100 +141,88 @@ impl CutGutApp {
                 "Could not change the background file",
             )
         };
-        let (custom_preset, picked) = ui
-            .horizontal(|ui| {
-                ui.label(label);
+        let mut custom_preset = None;
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let is_default = self.settings.background_theme.is_empty();
+                let selected = theme::background_preset(&self.settings.background_theme)
+                    .map_or(default, |preset| preset.label(lang));
+                let combo_width = ui.available_width().min(BACKGROUND_CONTROL_WIDTH);
+                widgets::settings_combo(ui, "background_theme", selected, combo_width, |ui| {
+                    ui.set_max_width(316.0);
+                    if widgets::theme_row(ui, None, default, is_default).clicked() && !is_default {
+                        self.settings.background_theme.clear();
+                        changed = true;
+                    }
+                    for preset in theme::BACKGROUND_PRESETS {
+                        let thumb = if preset.id == "custom-media" {
+                            self.background
+                                .recent_previews(preset, ctx)
+                                .ok()
+                                .and_then(|previews| previews.first())
+                                .map(|preview| preview.texture.clone())
+                        } else {
+                            preset_thumb(ctx, &mut self.theme_thumbs, preset)
+                        };
+                        let selected = self.settings.background_theme == preset.id;
+                        if widgets::theme_row(ui, thumb.as_ref(), preset.label(lang), selected)
+                            .clicked()
+                            && !selected
+                        {
+                            self.settings.background_theme = preset.id.to_owned();
+                            changed = true;
+                        }
+                    }
+                });
+                custom_preset = theme::background_preset(&self.settings.background_theme)
+                    .filter(|preset| preset.id == "custom-media");
+            });
+        });
+
+        let mut picked = None;
+        if let Some(preset) = custom_preset {
+            // The recent-image strip gets a row of its own under the
+            // dropdown: sharing the row with the label is what used to clip
+            // `Background` to `Backg…`.
+            ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let is_default = self.settings.background_theme.is_empty();
-                    let selected = theme::background_preset(&self.settings.background_theme)
-                        .map_or(default, |preset| preset.label(lang));
-                    widgets::settings_combo(
-                        ui,
-                        "background_theme",
-                        selected,
-                        BACKGROUND_CONTROL_WIDTH,
-                        |ui| {
-                            ui.set_max_width(316.0);
-                            if widgets::theme_row(ui, None, default, is_default).clicked()
-                                && !is_default
-                            {
-                                self.settings.background_theme.clear();
-                                changed = true;
-                            }
-                            for preset in theme::BACKGROUND_PRESETS {
-                                let thumb = if preset.id == "custom-media" {
-                                    self.background
-                                        .recent_previews(preset, ctx)
-                                        .ok()
-                                        .and_then(|previews| previews.first())
-                                        .map(|preview| preview.texture.clone())
-                                } else {
-                                    preset_thumb(ctx, &mut self.theme_thumbs, preset)
-                                };
-                                let selected = self.settings.background_theme == preset.id;
-                                if widgets::theme_row(
-                                    ui,
-                                    thumb.as_ref(),
-                                    preset.label(lang),
-                                    selected,
-                                )
-                                .clicked()
-                                    && !selected
-                                {
-                                    self.settings.background_theme = preset.id.to_owned();
-                                    changed = true;
+                    match self.background.recent_previews(preset, ctx) {
+                        Ok(previews) => {
+                            let size = Vec2::new(48.0, 27.0);
+                            for preview in previews {
+                                let response = ui
+                                    .add(
+                                        egui::Image::new((preview.texture.id(), size))
+                                            .uv(theme::cover_uv(preview.texture.size_vec2(), size))
+                                            .corner_radius(
+                                                ui.visuals().widgets.inactive.corner_radius,
+                                            )
+                                            .sense(Sense::click()),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(&preview.name);
+                                response.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::WidgetType::Button,
+                                        true,
+                                        &preview.name,
+                                    )
+                                });
+                                if response.clicked() {
+                                    picked = Some(preview.path.clone());
                                 }
-                            }
-                        },
-                    );
-                    let preset = theme::background_preset(&self.settings.background_theme)
-                        .filter(|preset| preset.id == "custom-media");
-                    let picked = preset.and_then(|preset| {
-                        let mut picked = None;
-                        match self.background.recent_previews(preset, ctx) {
-                            Ok(previews) => {
-                                let size = Vec2::new(36.0, widgets::SETTINGS_CONTROL_HEIGHT);
-                                for preview in previews {
-                                    let response = ui
-                                        .add(
-                                            egui::Image::new((preview.texture.id(), size))
-                                                .uv(theme::cover_uv(
-                                                    preview.texture.size_vec2(),
-                                                    size,
-                                                ))
-                                                .corner_radius(
-                                                    ui.visuals().widgets.inactive.corner_radius,
-                                                )
-                                                .sense(Sense::click()),
-                                        )
-                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                        .on_hover_text(&preview.name);
-                                    response.widget_info(|| {
-                                        egui::WidgetInfo::labeled(
-                                            egui::WidgetType::Button,
-                                            true,
-                                            &preview.name,
-                                        )
-                                    });
-                                    if response.clicked() {
-                                        picked = Some(preview.path.clone());
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                let message = format!("{failure} · {error}");
-                                ui.add(egui::Label::new(&message).truncate())
-                                    .on_hover_text(message);
                             }
                         }
-                        picked
-                    });
-                    (preset, picked)
-                })
-                .inner
-            })
-            .inner;
-
+                        Err(error) => {
+                            let message = format!("{failure} · {error}");
+                            ui.add(egui::Label::new(&message).truncate())
+                                .on_hover_text(message);
+                        }
+                    }
+                });
+            });
+        }
         if let Some(preset) = custom_preset {
             if let Some(path) = picked {
                 if let Err(error) = self.background.use_recent_image(preset, &path) {
@@ -201,24 +232,28 @@ impl CutGutApp {
             let (choose, reset_clicked) = ui
                 .horizontal(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let width = (BACKGROUND_CONTROL_WIDTH - ui.spacing().item_spacing.x) / 2.0;
-                        let choose = widgets::icon_button(
-                            ui,
-                            Icon::Image,
-                            t(lang, "choose"),
-                            BtnKind::Secondary,
-                            width,
-                        )
-                        .clicked();
+                        // Both buttons take the wider label so the pair stays
+                        // even, but never so wide that they overflow the row.
+                        let measure = |text: &str| {
+                            ui.painter()
+                                .layout_no_wrap(
+                                    text.to_owned(),
+                                    FontId::proportional(13.0),
+                                    egui::Color32::WHITE,
+                                )
+                                .size()
+                                .x
+                                + 48.0
+                        };
+                        let gap = ui.spacing().item_spacing.x;
+                        let width = measure(t(lang, "choose"))
+                            .max(measure(reset))
+                            .min((ui.available_width() - gap) / 2.0);
+                        let choose =
+                            flat_button(ui, Icon::Image, t(lang, "choose"), width).clicked();
                         let reset = ui
                             .add_enabled_ui(preset.has_custom_image(), |ui| {
-                                widgets::icon_button(
-                                    ui,
-                                    Icon::Refresh,
-                                    reset,
-                                    BtnKind::Secondary,
-                                    width,
-                                )
+                                flat_button(ui, Icon::Refresh, reset, width)
                             })
                             .inner
                             .clicked();
@@ -256,25 +291,34 @@ impl CutGutApp {
     }
 
     fn playback_settings(&mut self, ui: &mut egui::Ui, lang: Lang) -> bool {
+        let palette = Palette::get(ui);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.spacing_mut().interact_size.y = widgets::SETTINGS_CONTROL_HEIGHT;
         let mut changed = false;
-        changed |= widgets::switch_row(
+        card_heading(ui, t(lang, "settings_playback_export"));
+        changed |= widgets::switch_row_hint(
             ui,
             &mut self.settings.pause_overlay,
             t(lang, "pause_overlay"),
+            t(lang, "pause_overlay_hint"),
         )
         .changed();
-        changed |= widgets::switch_row(
+        row_separator(ui, palette);
+        changed |= widgets::switch_row_hint(
             ui,
             &mut self.settings.pause_on_minimize,
             t(lang, "pause_on_minimize"),
+            t(lang, "pause_on_minimize_hint"),
         )
         .changed();
+        row_separator(ui, palette);
         changed |= widgets::switch_row(
             ui,
             &mut self.settings.gallery_on_startup,
             t(lang, "gallery_startup"),
         )
         .changed();
+        row_separator(ui, palette);
         let launch_before = self.settings.launch_on_startup;
         changed |= widgets::switch_row(
             ui,
@@ -285,11 +329,13 @@ impl CutGutApp {
         if self.settings.launch_on_startup != launch_before {
             crate::app::system::sync_autostart(self.settings.launch_on_startup);
         }
+        row_separator(ui, palette);
         ui.horizontal(|ui| {
             ui.label(t(lang, "original_cleanup"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let current = t(lang, self.settings.original_cleanup.label());
-                widgets::settings_combo(ui, "original_cleanup_mode", current, 172.0, |ui| {
+                let combo_width = ui.available_width().min(172.0);
+                widgets::settings_combo(ui, "original_cleanup_mode", current, combo_width, |ui| {
                     for (mode, label) in OriginalCleanup::OPTIONS {
                         let selected = self.settings.original_cleanup == mode;
                         if widgets::menu_row_sized(
@@ -379,12 +425,10 @@ impl CutGutApp {
             ui.horizontal(|ui| {
                 section_heading(ui, t(lang, "gallery_dir"));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::icon_button(
+                    if widgets::bar_text_button(
                         ui,
-                        Icon::Plus,
-                        t(lang, "add_watch_folder"),
-                        BtnKind::Ghost,
-                        0.0,
+                        &format!("+ {}", t(lang, "add_watch_folder")),
+                        24.0,
                     )
                     .clicked()
                     {
@@ -462,7 +506,7 @@ impl CutGutApp {
                                             .x
                                     })
                                     .fold(0.0_f32, f32::max);
-                                    widgets::opaque_menu(
+                                    widgets::glass_menu(
                                         egui::Popup::menu(&menu).width(widest + 44.0),
                                         |ui| {
                                             for (enabled, label, command) in [
@@ -513,24 +557,42 @@ impl CutGutApp {
                                         Layout::left_to_right(Align::Center),
                                         |ui| {
                                             ui.spacing_mut().item_spacing.x = 8.0;
+                                            // Widths are measured first so the
+                                            // path elides without pushing the
+                                            // chip or the stats off the row.
+                                            let stats = folder_stats_label(lang, clips, bytes);
+                                            let stats_width = mono_width(ui, &stats, 10.5);
+                                            let pill_width = if index == 0 {
+                                                primary_pill_width(ui, lang)
+                                            } else {
+                                                0.0
+                                            };
+                                            // One gap per neighbour the path has.
+                                            let gaps = if index == 0 { 16.0 } else { 8.0 };
+                                            let path_width = (ui.available_width()
+                                                - stats_width
+                                                - pill_width
+                                                - gaps)
+                                                .max(48.0);
+                                            // The path elides, never pushes: the
+                                            // chip keeps its place right beside
+                                            // whatever of the path is shown.
+                                            ui.scope(|ui| {
+                                                ui.set_max_width(path_width);
+                                                folder_path(ui, path);
+                                            });
+                                            // The chip marks where new recordings
+                                            // land, right of the path it names.
                                             if index == 0 {
                                                 primary_pill(ui, lang, palette);
                                             }
-                                            // The stats sit on the far right, so
-                                            // the path keeps the room it needs.
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
                                                     ui.label(
-                                                        theme::mono(folder_stats_label(
-                                                            lang, clips, bytes,
-                                                        ))
-                                                        .size(10.5)
-                                                        .color(palette.muted),
-                                                    );
-                                                    ui.with_layout(
-                                                        Layout::left_to_right(Align::Center),
-                                                        |ui| folder_path(ui, path),
+                                                        theme::mono(stats)
+                                                            .size(10.5)
+                                                            .color(palette.muted),
                                                     );
                                                 },
                                             );
@@ -540,6 +602,11 @@ impl CutGutApp {
                             });
                         });
                 });
+            }
+            // The list closes with its own add row, dashed like a drop target.
+            ui.add_space(6.0);
+            if add_folder_row(ui, lang) {
+                action = Some(FolderAction::Add);
             }
             ui.add_space(5.0);
             ui.separator();
@@ -655,17 +722,18 @@ impl CutGutApp {
                 }
             };
             ui.label(RichText::new(status).size(12.0).color(palette.muted));
-            ui.label(
-                RichText::new(t(lang, "recorder_hint"))
-                    .size(12.0)
-                    .color(palette.muted),
-            );
             ui.add_space(4.0);
             // The master switch owns the process lifecycle directly:
             // on spawns the recorder, off terminates it (see
             // `CutGutApp::set_recorder_enabled`).
             let mut enabled = self.settings.recorder.enabled;
-            if widgets::switch_row(ui, &mut enabled, t(lang, "recorder_enable")).changed()
+            if widgets::switch_row_info(
+                ui,
+                &mut enabled,
+                t(lang, "recorder_enable"),
+                t(lang, "recorder_hint"),
+            )
+            .changed()
                 && enabled != self.settings.recorder.enabled
             {
                 self.set_recorder_enabled(enabled);
@@ -845,20 +913,17 @@ impl CutGutApp {
                     // start; on, capture moves to the focused window's
                     // monitor (see the hint).
                     let mut follow = self.settings.recorder.monitor_follow_focus;
-                    if widgets::switch_row(ui, &mut follow, t(lang, "recorder_monitor_follow"))
-                        .changed()
+                    if widgets::switch_row_info(
+                        ui,
+                        &mut follow,
+                        t(lang, "recorder_monitor_follow"),
+                        t(lang, "recorder_monitor_auto_hint"),
+                    )
+                    .changed()
                     {
                         self.settings.recorder.monitor_follow_focus = follow;
                         changed = true;
                         restart = true;
-                    }
-                    if self.settings.recorder.monitor_follow_focus {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_monitor_auto_hint"))
-                                .size(11.0)
-                                .color(palette.muted),
-                        );
-                        ui.add_space(2.0);
                     }
                 }
                 // Games-only mode: while the bare desktop is focused the
@@ -866,24 +931,17 @@ impl CutGutApp {
                 // it begins automatically when a game/app is focused.
                 {
                     let mut only_in_games = self.settings.recorder.only_in_games;
-                    if widgets::switch_row(
+                    if widgets::switch_row_info(
                         ui,
                         &mut only_in_games,
                         t(lang, "recorder_only_in_games"),
+                        t(lang, "recorder_only_in_games_hint"),
                     )
                     .changed()
                     {
                         self.settings.recorder.only_in_games = only_in_games;
                         changed = true;
                         restart = true;
-                    }
-                    if self.settings.recorder.only_in_games {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_only_in_games_hint"))
-                                .size(11.0)
-                                .color(palette.muted),
-                        );
-                        ui.add_space(2.0);
                     }
                 }
                 // Smart Idle Pause: after 15 s without input or audible
@@ -892,10 +950,11 @@ impl CutGutApp {
                 // is kept across the pause.
                 {
                     let mut pause_on_idle = self.settings.recorder.pause_on_idle;
-                    if widgets::switch_row(
+                    if widgets::switch_row_info(
                         ui,
                         &mut pause_on_idle,
                         t(lang, "recorder_pause_on_idle"),
+                        t(lang, "recorder_pause_on_idle_hint"),
                     )
                     .changed()
                     {
@@ -903,81 +962,68 @@ impl CutGutApp {
                         changed = true;
                         restart = true;
                     }
-                    if self.settings.recorder.pause_on_idle {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_pause_on_idle_hint"))
-                                .size(11.0)
-                                .color(palette.muted),
-                        );
-                        ui.add_space(2.0);
-                    }
                 }
                 ui.add_space(14.0);
                 group_heading(ui, t(lang, "recorder_group_audio"));
                 ui.add_space(6.0);
-                settings_row(ui, t(lang, "recorder_audio"), |ui| {
-                    let current = t(
-                        lang,
-                        match self.settings.recorder.audio_mode {
-                            1 => "recorder_audio_system",
-                            2 => "recorder_audio_apps",
-                            _ => "recorder_audio_both",
-                        },
-                    );
-                    widgets::settings_combo(ui, "recorder_audio_mode", current, 198.0, |ui| {
-                        for (mode, label) in [
-                            (0u8, "recorder_audio_both"),
-                            (2u8, "recorder_audio_apps"),
-                            (1u8, "recorder_audio_system"),
-                        ] {
-                            let selected = self.settings.recorder.audio_mode == mode;
-                            if widgets::menu_row_sized(
-                                ui,
-                                None,
-                                t(lang, label),
-                                selected,
-                                None,
-                                22.0,
-                                7.0,
-                            )
-                            .clicked()
-                                && !selected
-                            {
-                                self.settings.recorder.audio_mode = mode;
-                                changed = true;
-                                restart = true;
+                settings_row_info(
+                    ui,
+                    t(lang, "recorder_audio"),
+                    t(lang, "recorder_audio_both_hint"),
+                    |ui| {
+                        let current = t(
+                            lang,
+                            match self.settings.recorder.audio_mode {
+                                1 => "recorder_audio_system",
+                                2 => "recorder_audio_apps",
+                                _ => "recorder_audio_both",
+                            },
+                        );
+                        widgets::settings_combo(ui, "recorder_audio_mode", current, 198.0, |ui| {
+                            for (mode, label) in [
+                                (0u8, "recorder_audio_both"),
+                                (2u8, "recorder_audio_apps"),
+                                (1u8, "recorder_audio_system"),
+                            ] {
+                                let selected = self.settings.recorder.audio_mode == mode;
+                                if widgets::menu_row_sized(
+                                    ui,
+                                    None,
+                                    t(lang, label),
+                                    selected,
+                                    None,
+                                    22.0,
+                                    7.0,
+                                )
+                                .clicked()
+                                    && !selected
+                                {
+                                    self.settings.recorder.audio_mode = mode;
+                                    changed = true;
+                                    restart = true;
+                                }
                             }
-                        }
-                    });
-                });
-                if self.settings.recorder.audio_mode == 0 {
-                    ui.label(
-                        RichText::new(t(lang, "recorder_audio_both_hint"))
-                            .size(11.0)
-                            .color(palette.muted),
-                    );
-                    ui.add_space(2.0);
-                }
+                        });
+                    },
+                );
                 if self.settings.recorder.audio_mode != 1 {
                     let mut auto = self.settings.recorder.audio_auto_detect;
-                    if widgets::switch_row(ui, &mut auto, t(lang, "recorder_audio_auto")).changed()
+                    if widgets::switch_row_info(
+                        ui,
+                        &mut auto,
+                        t(lang, "recorder_audio_auto"),
+                        t(lang, "recorder_audio_auto_hint"),
+                    )
+                    .changed()
                         && auto != self.settings.recorder.audio_auto_detect
                     {
                         self.settings.recorder.audio_auto_detect = auto;
                         changed = true;
                         restart = true;
                     }
-                    if self.settings.recorder.audio_auto_detect {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_audio_auto_hint"))
-                                .size(11.0)
-                                .color(palette.muted),
-                        );
-                        ui.add_space(2.0);
-                    }
                     // Threshold + app lists sit under Auto-detect as a
-                    // subordinate group: indented, with a hairline down
-                    // the left edge like a tree branch.
+                    // subordinate group: indented like a tree branch, with
+                    // no rule to keep the surface borderless.
                     let threshold_db = &mut self.settings.recorder.audio_threshold_db;
                     let include_input = &mut self.audio_include_input;
                     let exclude_input = &mut self.audio_exclude_input;
@@ -988,54 +1034,55 @@ impl CutGutApp {
                         ui.add_space(14.0);
                         let resp = ui.allocate_ui(egui::vec2(group_w, 0.0), |ui| {
                             let resp = ui.vertical(|ui| {
-                                settings_row(ui, t(lang, "recorder_audio_threshold"), |ui| {
-                                    // Peak gate (dBFS): apps quieter than this count
-                                    // as silent and earn no track of their own.
-                                    let previous = *threshold_db;
-                                    let (label_rect, _) = ui.allocate_exact_size(
-                                        egui::vec2(92.0, widgets::SETTINGS_CONTROL_HEIGHT),
-                                        egui::Sense::hover(),
-                                    );
-                                    ui.painter().text(
-                                        label_rect.right_center(),
-                                        egui::Align2::RIGHT_CENTER,
-                                        format!("{} dB", previous.round() as i32),
-                                        egui::FontId::proportional(12.5),
-                                        palette.text,
-                                    );
-                                    let mut db = previous;
-                                    let slider = widgets::thin_slider(
-                                        ui,
-                                        &mut db,
-                                        -60.0,
-                                        0.0,
-                                        96.0,
-                                        palette.control_accent,
-                                    );
-                                    let db = db.round().clamp(-60.0, 0.0);
-                                    if slider.changed() && db != previous {
-                                        *threshold_db = db;
-                                    }
-                                    if slider.changed()
-                                        && db != previous
-                                        && (slider.drag_stopped() || !slider.dragged())
-                                    {
-                                        changed = true;
-                                        restart = true;
-                                    }
-                                });
-                                ui.label(
-                                    RichText::new(t(lang, "recorder_audio_threshold_hint"))
-                                        .size(11.0)
-                                        .color(palette.muted),
+                                settings_row_info(
+                                    ui,
+                                    t(lang, "recorder_audio_threshold"),
+                                    t(lang, "recorder_audio_threshold_hint"),
+                                    |ui| {
+                                        // Peak gate (dBFS): apps quieter than this count
+                                        // as silent and earn no track of their own.
+                                        let previous = *threshold_db;
+                                        let (label_rect, _) = ui.allocate_exact_size(
+                                            egui::vec2(92.0, widgets::SETTINGS_CONTROL_HEIGHT),
+                                            egui::Sense::hover(),
+                                        );
+                                        ui.painter().text(
+                                            label_rect.right_center(),
+                                            egui::Align2::RIGHT_CENTER,
+                                            format!("{} dB", previous.round() as i32),
+                                            egui::FontId::proportional(12.5),
+                                            palette.text,
+                                        );
+                                        let mut db = previous;
+                                        let slider = widgets::thin_slider(
+                                            ui,
+                                            &mut db,
+                                            -60.0,
+                                            0.0,
+                                            96.0,
+                                            palette.control_accent,
+                                        );
+                                        let db = db.round().clamp(-60.0, 0.0);
+                                        if slider.changed() && db != previous {
+                                            *threshold_db = db;
+                                        }
+                                        if slider.changed()
+                                            && db != previous
+                                            && (slider.drag_stopped() || !slider.dragged())
+                                        {
+                                            changed = true;
+                                            restart = true;
+                                        }
+                                    },
                                 );
                                 ui.add_space(8.0);
                                 let picker_was_open = self.audio_include_picker_open
                                     || self.audio_exclude_picker_open;
                                 // Always-capture (left, green) and never-capture
-                                // (right, red) side by side, split by a hairline.
-                                // The content column is a fixed 520 px, so each
-                                // editor gets ~252 px — enough for name + dB + add.
+                                // (right, red) side by side, separated by a plain
+                                // gap. The content column is a fixed 520 px, so
+                                // each editor gets ~252 px — enough for name +
+                                // dB + add.
                                 // Bindings are pre-taken so the editor closures can
                                 // capture plain locals instead of `self` fields.
                                 let include_list = &mut self.settings.recorder.audio_include_apps;
@@ -1048,19 +1095,14 @@ impl CutGutApp {
                                 // Both tag boxes stretch to the taller one's height
                                 // (measured last frame) so their bottoms align.
                                 let tag_box_target = (*include_box_h).max(*exclude_box_h);
-                                let list_info = &mut self.audio_list_info;
                                 let qa_scroll = self.audio_lists_qa_scroll;
                                 let apps_cache = &mut self.audio_apps_cache;
                                 let app_icons = self.gallery.game_icons();
-                                let col_w = (ui.available_width() - 17.0) / 2.0;
-                                let mut sep_x = 0.0f32;
-                                let mut cols_top = 0.0f32;
-                                let mut cols_bottom = 0.0f32;
+                                let col_w = (ui.available_width() - 16.0) / 2.0;
                                 ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 0.0;
                                     // `allocate_ui` inherits the horizontal layout,
-                                    // so each column re-declares a vertical one and
-                                    // reports its real rect for the separator line.
+                                    // so each column re-declares a vertical one.
                                     let left = ui.allocate_ui(egui::vec2(col_w, 0.0), |ui| {
                                         let resp = ui.vertical(|ui| {
                                             app_list_editor(
@@ -1076,25 +1118,16 @@ impl CutGutApp {
                                                 tag_box_target,
                                                 &mut *include_box_h,
                                                 palette.good,
-                                                list_info,
                                                 qa_scroll,
                                             )
                                         });
-                                        (resp.inner, resp.response.rect)
+                                        resp.inner
                                     });
-                                    if left.inner.0 {
+                                    if left.inner {
                                         changed = true;
                                         restart = true;
                                     }
-                                    cols_top = left.inner.1.top();
-                                    cols_bottom = left.inner.1.bottom();
-                                    ui.add_space(8.0);
-                                    let (sep_slot, _) = ui.allocate_exact_size(
-                                        egui::vec2(1.0, 0.0),
-                                        egui::Sense::hover(),
-                                    );
-                                    sep_x = sep_slot.center().x;
-                                    ui.add_space(8.0);
+                                    ui.add_space(16.0);
                                     let right = ui.allocate_ui(egui::vec2(col_w, 0.0), |ui| {
                                         let resp = ui.vertical(|ui| {
                                             app_list_editor(
@@ -1110,26 +1143,16 @@ impl CutGutApp {
                                                 tag_box_target,
                                                 &mut *exclude_box_h,
                                                 palette.danger,
-                                                list_info,
                                                 false,
                                             )
                                         });
-                                        (resp.inner, resp.response.rect)
+                                        resp.inner
                                     });
-                                    if right.inner.0 {
+                                    if right.inner {
                                         changed = true;
                                         restart = true;
                                     }
-                                    cols_bottom = cols_bottom.max(right.inner.1.bottom());
                                 });
-                                ui.painter().rect_filled(
-                                    egui::Rect::from_min_max(
-                                        egui::pos2(sep_x, cols_top),
-                                        egui::pos2(sep_x + 1.0, cols_bottom),
-                                    ),
-                                    0,
-                                    palette.line,
-                                );
                                 if *include_picker && !picker_was_open {
                                     *apps_cache = crate::recorder_engine::list_audio_session_apps();
                                 }
@@ -1266,11 +1289,7 @@ impl CutGutApp {
                         list.iter().any(|stem| stem.eq_ignore_ascii_case("discord"))
                     };
                     if discord_listed(&self.settings.recorder.audio_include_apps) {
-                        ui.label(
-                            RichText::new(t(lang, "recorder_discord_on_always"))
-                                .size(11.5)
-                                .color(palette.muted),
-                        );
+                        // Already visible as a chip in the Always list above.
                     } else if discord_listed(&self.settings.recorder.audio_exclude_apps) {
                         ui.label(
                             RichText::new(t(lang, "recorder_discord_on_never"))
@@ -1330,17 +1349,23 @@ impl CutGutApp {
                             }
                         }
                     });
-                    // Circled-i explainer next to the encoder picker:
-                    // clicking it opens a centered dialog spelling out
-                    // what each choice costs (see `encoder_info_window`).
-                    if circled_info_button(
+                    // Circled-i explainer next to the encoder picker. It
+                    // pins a tooltip instead of covering the page with a
+                    // dialog, so the settings stay visible while reading.
+                    let info = format!(
+                        "{}: {}\n\nNVENC · AMF · QSV: {}\n\nCPU: {}",
+                        t(lang, "recorder_encoder_auto"),
+                        t(lang, "recorder_encoder_info_auto"),
+                        t(lang, "recorder_encoder_info_hw"),
+                        t(lang, "recorder_encoder_info_cpu"),
+                    );
+                    widgets::info_button(
                         ui,
                         &palette,
                         palette.accent,
                         widgets::SETTINGS_CONTROL_HEIGHT,
-                    ) {
-                        self.encoder_info_open = !self.encoder_info_open;
-                    }
+                        &info,
+                    );
                 });
                 settings_row(ui, t(lang, "recorder_format"), |ui| {
                     let current = t(
@@ -1474,19 +1499,19 @@ impl CutGutApp {
                 // NVIDIA-style layout: clips land in a subfolder named
                 // after the game/app inside the clips folder.
                 let mut organize = self.settings.recorder.organize_by_app;
-                if widgets::switch_row(ui, &mut organize, t(lang, "recorder_organize_by_app"))
-                    .changed()
+                if widgets::switch_row_info(
+                    ui,
+                    &mut organize,
+                    t(lang, "recorder_organize_by_app"),
+                    t(lang, "recorder_organize_by_app_hint"),
+                )
+                .changed()
                     && organize != self.settings.recorder.organize_by_app
                 {
                     self.settings.recorder.organize_by_app = organize;
                     changed = true;
                     restart = true;
                 }
-                ui.label(
-                    RichText::new(t(lang, "recorder_organize_by_app_hint"))
-                        .size(11.0)
-                        .color(palette.muted),
-                );
                 ui.add_space(4.0);
                 // Storage budget for this very folder and what happens
                 // when a clip pushes it over (GUI-side enforcement, so
@@ -1547,63 +1572,7 @@ impl CutGutApp {
         if restart_now || restart {
             self.restart_recorder();
         }
-        if self.encoder_info_open {
-            self.encoder_info_window(ui, lang);
-        }
-        if self.audio_list_info.is_some() {
-            self.audio_list_info_window(ui, lang);
-        }
         changed
-    }
-
-    /// Centered encoder explainer, opened by the circled-i button.
-    /// A modal, not a hover tooltip: it sits in the middle of the
-    /// window, fully opaque, with bold lead-ins per choice, and
-    /// closes on backdrop click, Esc, or the Close button — so it
-    /// never overlaps the settings rows behind it.
-    fn encoder_info_window(&mut self, ui: &mut egui::Ui, lang: Lang) {
-        let palette = Palette::get(ui);
-        let frame = egui::Frame::new()
-            .fill(theme::opaque_window_fill(ui.style()))
-            .stroke(Stroke::new(1.0_f32, palette.line))
-            .corner_radius(egui::CornerRadius::same(10))
-            .shadow(egui::Shadow::default())
-            .inner_margin(18.0);
-        let mut close = false;
-        let modal = egui::Modal::new(egui::Id::new("recorder_encoder_info"))
-            .frame(frame)
-            .show(ui.ctx(), |ui| {
-                ui.set_width(380.0);
-                ui.label(
-                    RichText::new(t(lang, "recorder_encoder"))
-                        .strong()
-                        .size(16.0)
-                        .color(palette.text),
-                );
-                ui.add_space(8.0);
-                for (lead, body) in [
-                    (
-                        t(lang, "recorder_encoder_auto"),
-                        t(lang, "recorder_encoder_info_auto"),
-                    ),
-                    (
-                        "NVENC \u{b7} AMF \u{b7} QSV",
-                        t(lang, "recorder_encoder_info_hw"),
-                    ),
-                    ("CPU", t(lang, "recorder_encoder_info_cpu")),
-                ] {
-                    ui.label(RichText::new(lead).strong().size(13.0).color(palette.text));
-                    ui.label(RichText::new(body).size(12.5).color(palette.muted));
-                    ui.add_space(6.0);
-                }
-                ui.separator();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = ui.button(t(lang, "close")).clicked();
-                });
-            });
-        if close || modal.should_close() {
-            self.encoder_info_open = false;
-        }
     }
 
     pub(super) fn update_settings(&mut self, ui: &mut egui::Ui, lang: Lang) -> bool {
@@ -2171,12 +2140,83 @@ fn format_size_mb(bytes: u64) -> String {
     }
 }
 
+/// Card heading: the section name in tracked-out mono, quiet enough that the
+/// rows below stay the loudest thing on the card.
+fn card_heading(ui: &mut egui::Ui, label: &str) {
+    let palette = Palette::get(ui);
+    ui.label(
+        theme::mono(label.to_uppercase())
+            .size(10.5)
+            .extra_letter_spacing(0.6)
+            .color(palette.muted),
+    );
+    ui.add_space(1.0);
+}
+
+/// Hairline between two rows of the same card.
+fn row_separator(ui: &mut egui::Ui, palette: Palette) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, 0, palette.line.gamma_multiply(0.45));
+}
+
+/// A slider that only shows a value: the design's opacity and blur rows, drawn
+/// until there is a setting behind them to drag.
+/// A labelled slider with its value on the label line: the caption stays put
+/// while the number follows the drag.
+#[allow(dead_code)]
+fn look_slider(
+    ui: &mut egui::Ui,
+    width: f32,
+    label: &str,
+    value: &mut u8,
+    max: u8,
+    unit: &str,
+) -> bool {
+    let palette = Palette::get(ui);
+    ui.allocate_ui_with_layout(Vec2::new(width, 40.0), Layout::top_down(Align::Min), |ui| {
+        ui.set_min_height(40.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(
+                RichText::new(format!("{label}: "))
+                    .size(11.5)
+                    .color(palette.muted),
+            );
+            ui.label(
+                RichText::new(format!("{value}{unit}"))
+                    .size(11.5)
+                    .color(palette.text),
+            );
+        });
+        let mut fraction = f32::from(*value);
+        let response = widgets::thin_slider(
+            ui,
+            &mut fraction,
+            0.0,
+            f32::from(max),
+            width,
+            palette.accent,
+        );
+        if response.changed() {
+            *value = fraction.round().clamp(0.0, f32::from(max)) as u8;
+            true
+        } else {
+            false
+        }
+    })
+    .inner
+}
+
 fn accent_picker(ui: &mut egui::Ui, lang: Lang, current: &mut theme::Accent) -> bool {
     use theme::Accent;
 
-    const SLOT: f32 = 24.0;
-    const GAP: f32 = 4.0;
-    const PIPETTE: f32 = 26.0;
+    // Compact enough that the swatch row still fits beside its label in the
+    // half-width Appearance card.
+    const SLOT: f32 = 22.0;
+    const GAP: f32 = 3.0;
+    const PIPETTE: f32 = 24.0;
     let palette = Palette::get(ui);
     let mut changed = false;
     let count = Accent::ALL.len() as f32;
@@ -2199,7 +2239,7 @@ fn accent_picker(ui: &mut egui::Ui, lang: Lang, current: &mut theme::Accent) -> 
                     )
                 });
                 let center = rect.center();
-                let disk = SLOT * 0.5 - 3.5;
+                let disk = SLOT * 0.5 - 3.0;
                 let painter = ui.painter();
                 // The check alone marks the choice; a focus ring joins it only
                 // for the keyboard, so the row never shows two markers at once.
@@ -2253,7 +2293,7 @@ fn accent_picker(ui: &mut egui::Ui, lang: Lang, current: &mut theme::Accent) -> 
                 .align(egui::RectAlign::BOTTOM_END)
                 .width(202.0)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-            widgets::opaque_menu(popup, |ui| {
+            widgets::glass_menu(popup, |ui| {
                 ui.set_min_width(194.0);
                 let mut hue = match *current {
                     Accent::Custom(hue) => hue,
@@ -2297,9 +2337,9 @@ pub(super) enum FolderAction {
     Remove(usize),
 }
 
-/// The output folder as one integrated bar: a folder glyph, the path, a dot
-/// that says whether the folder is still there and the three actions that
-/// belong to it. Shaped like an address bar, because that is what it is.
+/// The output folder: an address bar with the folder glyph, the path and a
+/// dot that says whether the folder is still there, then the three actions
+/// that belong to it.
 fn output_bar(ui: &mut egui::Ui, path: &str, palette: Palette, lang: Lang) -> Option<OutputAction> {
     let mut action = None;
     let exists = Path::new(path).is_dir();
@@ -2308,51 +2348,70 @@ fn output_bar(ui: &mut egui::Ui, path: &str, palette: Palette, lang: Lang) -> Op
     } else {
         egui::Color32::from_black_alpha(14)
     };
-    egui::Frame::new()
-        .fill(fill)
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 7.0;
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    for (label, command) in [
-                        (t(lang, "folder_reset"), OutputAction::Reset),
-                        (t(lang, "folder_open"), OutputAction::Open),
-                        (t(lang, "folder_browse"), OutputAction::Choose),
-                    ] {
-                        if widgets::bar_text_button(ui, label, 24.0).clicked() {
-                            action = Some(command);
-                        }
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 7.0;
-                        let (glyph, _) = ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
-                        icons::paint(ui.painter(), Icon::Folder, glyph, palette.muted, 1.4);
-                        let (dot, response) =
-                            ui.allocate_exact_size(Vec2::new(7.0, 15.0), Sense::hover());
-                        ui.painter().circle_filled(
-                            dot.center(),
-                            3.4,
-                            if exists { palette.good } else { palette.danger },
-                        );
-                        response.on_hover_text(if exists {
-                            t(lang, "folder_ready")
-                        } else {
-                            t(lang, "folder_missing")
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        // The actions keep their room on the right; the bar takes the rest.
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            for (label, command) in [
+                (t(lang, "folder_reset"), OutputAction::Reset),
+                (t(lang, "folder_open"), OutputAction::Open),
+                (t(lang, "folder_browse"), OutputAction::Choose),
+            ] {
+                if widgets::bar_text_button(ui, label, 24.0).clicked() {
+                    action = Some(command);
+                }
+            }
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 24.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    egui::Frame::new()
+                        .fill(fill)
+                        .corner_radius(8)
+                        .inner_margin(egui::Margin::symmetric(10, 4))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                let (glyph, _) =
+                                    ui.allocate_exact_size(Vec2::splat(15.0), Sense::hover());
+                                icons::paint(ui.painter(), Icon::Folder, glyph, palette.muted, 1.4);
+                                let (dot, response) =
+                                    ui.allocate_exact_size(Vec2::new(7.0, 15.0), Sense::hover());
+                                ui.painter().circle_filled(
+                                    dot.center(),
+                                    3.4,
+                                    if exists { palette.good } else { palette.danger },
+                                );
+                                response.on_hover_text(if exists {
+                                    t(lang, "folder_ready")
+                                } else {
+                                    t(lang, "folder_missing")
+                                });
+                                path_label(ui, path, palette.text);
+                            });
                         });
-                        path_label(ui, path, palette.text);
-                    });
-                });
-            });
+                },
+            );
         });
+    });
     action
 }
 
 /// Accent pill that marks the folder every new recording lands in: a solid
 /// CutGut badge with a star, a lit top edge and ink chosen for contrast
 /// against whatever the accent happens to be.
+fn primary_pill_width(ui: &egui::Ui, lang: Lang) -> f32 {
+    let text = t(lang, "primary_short").to_uppercase();
+    let font = FontId::new(9.5, egui::FontFamily::Name("Geist Mono".into()));
+    ui.painter()
+        .layout_no_wrap(text, font, egui::Color32::WHITE)
+        .size()
+        .x
+        + 26.0
+}
+
 fn primary_pill(ui: &mut egui::Ui, lang: Lang, palette: Palette) {
     let text = t(lang, "primary_short").to_uppercase();
     let accent = palette.accent;
@@ -2367,7 +2426,10 @@ fn primary_pill(ui: &mut egui::Ui, lang: Lang, palette: Palette) {
     };
     let font = FontId::new(9.5, egui::FontFamily::Name("Geist Mono".into()));
     let galley = ui.painter().layout_no_wrap(text, font, ink);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(galley.size().x + 26.0, 17.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(primary_pill_width(ui, lang), 17.0),
+        Sense::hover(),
+    );
     ui.painter().rect_filled(rect, 8, accent);
     // One bright pixel along the top edge: glass, not a flat sticker.
     let top = egui::Rect::from_min_max(
@@ -2407,7 +2469,7 @@ fn clips_label(lang: Lang, count: usize) -> String {
     format!("{count} {word}")
 }
 
-fn size_label(bytes: u64) -> String {
+pub(super) fn size_label(bytes: u64) -> String {
     let gb = bytes as f64 / 1_000_000_000.0;
     if gb >= 1.0 {
         format!("{gb:.1} GB")
@@ -2428,6 +2490,60 @@ fn folder_stats_label(lang: Lang, count: usize, bytes: u64) -> String {
 fn folder_path(ui: &mut egui::Ui, path: &str) {
     let palette = Palette::get(ui);
     path_label(ui, path, palette.muted);
+}
+
+/// Width a mono label will take, so a row can reserve room before placing it.
+fn mono_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
+    ui.painter()
+        .layout_no_wrap(
+            text.to_owned(),
+            FontId::new(size, egui::FontFamily::Monospace),
+            egui::Color32::WHITE,
+        )
+        .size()
+        .x
+}
+
+/// Dashed full-width row under the folder list: adds another watch folder.
+fn add_folder_row(ui: &mut egui::Ui, lang: Lang) -> bool {
+    let palette = Palette::get(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            response.enabled(),
+            t(lang, "add_watch_folder"),
+        )
+    });
+    let lit = response.hovered();
+    let stroke = Stroke::new(
+        1.0_f32,
+        icons::lerp_color(palette.line, palette.accent, if lit { 1.0 } else { 0.0 }),
+    );
+    let border = rect.shrink(0.5);
+    let corners = [
+        border.left_top(),
+        border.right_top(),
+        border.right_bottom(),
+        border.left_bottom(),
+        border.left_top(),
+    ];
+    let painter = ui.painter();
+    for edge in corners.windows(2) {
+        painter.extend(egui::Shape::dashed_line(edge, stroke, 4.0, 5.0));
+    }
+    let color = if lit { palette.accent } else { palette.muted };
+    let galley = painter.layout_no_wrap(
+        format!("+ {}", t(lang, "add_watch_folder")),
+        FontId::proportional(12.0),
+        color,
+    );
+    let label_pos = egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5);
+    painter.galley(label_pos, galley, color);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn path_label(ui: &mut egui::Ui, path: &str, color: egui::Color32) {
@@ -2458,4 +2574,34 @@ fn open_settings_folder(path: &str, lang: Lang) -> Option<String> {
         Ok(()) => None,
         Err(error) => Some(format!("{} · {error}", t(lang, "open_failed"))),
     }
+}
+
+fn flat_button(ui: &mut egui::Ui, icon: Icon, label: &str, width: f32) -> egui::Response {
+    let height = 30.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let bg = if response.hovered() {
+        egui::Color32::from_gray(72)
+    } else {
+        egui::Color32::from_gray(58)
+    };
+    ui.painter().rect_filled(rect, 7.0, bg);
+    let icon_rect = egui::Rect::from_min_size(
+        rect.min + egui::vec2(8.0, (height - 16.0) / 2.0),
+        egui::vec2(16.0, 16.0),
+    );
+    icons::paint(ui.painter(), icon, icon_rect, egui::Color32::WHITE, 1.5);
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        egui::FontId::default(),
+        egui::Color32::WHITE,
+    );
+    ui.painter().galley(
+        egui::pos2(
+            icon_rect.right() + 6.0,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        egui::Color32::WHITE,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

@@ -1,6 +1,6 @@
 use eframe::egui::{
-    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontId, Layout, Rect, Response,
-    RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+    self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Layout, Pos2, Rect,
+    Response, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
 use crate::i18n::{t, Lang};
@@ -12,25 +12,80 @@ pub const TOOLBAR_HEIGHT: f32 = 34.0;
 pub(crate) const SETTINGS_CONTROL_HEIGHT: f32 = 28.0;
 pub(crate) const SETTINGS_CONTROLS_TAG: &str = "settings_controls";
 const TOOLBAR_TINT: f32 = 0.065;
+/// Solid destructive fill (the move sheet's Cancel): a deep red with white
+/// text, the same in both themes.
+const DANGER_SOLID: Color32 = Color32::from_rgb(196, 83, 83);
+/// Label and glyph of a destructive glass control: the palette danger is a
+/// soft rose, which warns without reading as a delete, so the glass uses a
+/// saturated red instead (darker in the light theme, where red on white needs
+/// the weight).
+fn danger_glass_text(palette: Palette) -> Color32 {
+    if palette.dark {
+        Color32::from_rgb(255, 108, 102)
+    } else {
+        Color32::from_rgb(178, 30, 28)
+    }
+}
+/// Height of the editor transport strip, shared by its fill and controls row.
+const TRANSPORT_BAND_HEIGHT: f32 = 34.0;
+/// Padding of the editor's player surface. Both the transport strip and the
+/// preview stage bleed by exactly this much, so their fills meet the
+/// neighbouring sections' edges pixel for pixel.
+pub(crate) const SURFACE_PADDING: f32 = 5.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnKind {
     Primary,
+    /// The user's accent colour, reserved for a modal's affirmative action.
+    Accent,
     Secondary,
     Ghost,
     Danger,
+    /// Solid danger fill, for destructive actions that carry the same weight
+    /// as the affirmative accent button.
+    DangerSolid,
     /// Borderless glass button: a faint white wash that brightens on
     /// hover (used by the audio popover header).
     Glass,
+    /// Elegant glass action button: subtle vertical gradient, 1px top highlight,
+    /// stronger hover contrast, subtle active depression. Used for primary
+    /// export actions.
+    GlassActionPrimary,
+    /// Semi-transparent dark glass action button: same top highlight, clear
+    /// hover in accent color. Used for secondary actions (Export & copy, folder).
+    GlassActionSecondary,
+    /// The dark glass turned red: a destructive action that keeps the glass
+    /// face but reads as a delete at a glance, with a saturating red hover.
+    GlassActionDanger,
+    /// Barely-there neutral glass: lighter than the dark action face and
+    /// without its accent hover, so a shortcut between two actions reads as a
+    /// utility rather than a third decision.
+    GlassActionQuiet,
 }
 
-pub fn heading(ui: &mut Ui, icon: Icon, label: &str) {
-    let palette = Palette::get(ui);
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::splat(19.0), Sense::hover());
-        icons::paint(ui.painter(), icon, rect, palette.accent, 1.55);
-        ui.label(RichText::new(label).size(16.0).strong());
-    });
+/// One button in a modal's edge-to-edge action bar.
+#[derive(Clone, Copy)]
+pub struct ModalAction<'a> {
+    pub icon: Icon,
+    pub label: &'a str,
+    pub kind: BtnKind,
+    pub enabled: bool,
+}
+
+impl<'a> ModalAction<'a> {
+    pub fn new(icon: Icon, label: &'a str, kind: BtnKind) -> Self {
+        Self {
+            icon,
+            label,
+            kind,
+            enabled: true,
+        }
+    }
+
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
 }
 
 fn action_color(icon: Icon, palette: Palette) -> Color32 {
@@ -43,8 +98,10 @@ fn action_color(icon: Icon, palette: Palette) -> Color32 {
 }
 
 /// Size of the theme preview drawn in the background-theme picker.
-const PREVIEW_WIDTH: f32 = 58.0;
-const PREVIEW_HEIGHT: f32 = 19.0;
+// A true 16:9 thumbnail: wallpapers are wide, and a taller sample reads as
+// one instead of as a colour chip.
+const PREVIEW_WIDTH: f32 = 48.0;
+const PREVIEW_HEIGHT: f32 = 27.0;
 
 /// Small two-state switch between the bar and pie chart of the storage section.
 pub fn chart_toggle(ui: &mut Ui, pie: &mut bool, lang: Lang) -> Response {
@@ -133,8 +190,9 @@ pub fn menu_row_sized(
         .available_width()
         .max(8.0 + icon_room + galley.size().x + 28.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    // Square CutGut corners: dropdown rows are flat rectangles, not pills.
-    let radius = 2;
+    // Inner rows are square: only the menu panel itself carries the 7 px
+    // outer radius.
+    let radius = 0;
     response.widget_info(|| {
         WidgetInfo::selected(
             WidgetType::SelectableLabel,
@@ -211,7 +269,8 @@ pub fn theme_row(
     let width = ui
         .available_width()
         .max(6.0 + PREVIEW_WIDTH + 12.0 + galley.size().x + 26.0);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 23.0), Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, PREVIEW_HEIGHT + 6.0), Sense::click());
     response.widget_info(|| {
         WidgetInfo::selected(
             WidgetType::SelectableLabel,
@@ -297,81 +356,6 @@ pub fn animate_menu(ui: &mut Ui) {
     }
 }
 
-pub fn playback_speed(ui: &mut Ui, speed: &mut PlaybackRate, lang: Lang) -> bool {
-    const WIDTH: f32 = 84.0;
-    let palette = Palette::get(ui);
-    let previous = *speed;
-    let (rect, response) = ui.allocate_exact_size(vec2(WIDTH, 28.0), Sense::click());
-    let label = t(lang, "playback_speed");
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), label));
-    let hover = hover(ui, &response);
-    let panel = opaque(palette.panel);
-    // The speed pill sits on a dark control row, so it needs a surface that is
-    // actually lighter than the row instead of blending into it.
-    let fill = icons::lerp_color(
-        opaque(palette.raised),
-        opaque(palette.text),
-        0.06 + hover * 0.06,
-    );
-    let radius = 7;
-    ui.painter().rect_filled(rect, radius, fill);
-    ui.painter().text(
-        pos2(rect.left() + 9.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        speed.label(),
-        FontId::proportional(13.0),
-        palette.text,
-    );
-    let arrow = pos2(rect.right() - 13.0, rect.center().y);
-    ui.painter().add(Shape::convex_polygon(
-        vec![
-            arrow + vec2(-4.0, -2.0),
-            arrow + vec2(4.0, -2.0),
-            arrow + vec2(0.0, 3.0),
-        ],
-        palette.text,
-        Stroke::NONE,
-    ));
-    // Compact popup fitted to the widest rate label ("0.25x") plus the
-    // check mark and compact padding, instead of the pill's full width.
-    let row_width = PlaybackRate::OPTIONS
-        .iter()
-        .map(|rate| {
-            ui.painter()
-                .layout_no_wrap(
-                    rate.label().to_string(),
-                    FontId::proportional(13.0),
-                    palette.text,
-                )
-                .size()
-                .x
-        })
-        .fold(0.0_f32, f32::max)
-        + 26.0;
-    egui::Popup::menu(&response)
-        .width(row_width + 8.0)
-        .gap(3.0)
-        .frame(
-            egui::Frame::popup(ui.style())
-                .inner_margin(4)
-                .corner_radius(radius)
-                .fill(panel)
-                .stroke(Stroke::NONE),
-        )
-        .show(|ui| {
-            ui.set_width(row_width);
-            animate_menu(ui);
-            for rate in PlaybackRate::OPTIONS {
-                if choice_sized(ui, rate.label(), *speed == rate, row_width).clicked() {
-                    *speed = rate;
-                    ui.close();
-                }
-            }
-        });
-    finish(ui, response, rect, radius).on_hover_text(label);
-    *speed != previous
-}
-
 pub fn borderless_controls(ui: &mut Ui) {
     let visuals = &mut ui.style_mut().visuals.widgets;
     for visual in [
@@ -387,14 +371,6 @@ pub fn borderless_controls(ui: &mut Ui) {
 fn opaque(color: Color32) -> Color32 {
     let [r, g, b, _] = color.to_srgba_unmultiplied();
     Color32::from_rgb(r, g, b)
-}
-
-fn button_border(ui: &Ui, stroke: Stroke) -> Stroke {
-    if ui.visuals().widgets.inactive.bg_stroke == Stroke::NONE {
-        Stroke::NONE
-    } else {
-        stroke
-    }
 }
 
 pub fn playback_time(ui: &mut Ui, current: String, total: String, color: Color32) {
@@ -422,6 +398,437 @@ pub fn playback_time(ui: &mut Ui, current: String, total: String, color: Color32
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, &text));
     ui.painter()
         .text(rect.left_center(), Align2::LEFT_CENTER, text, font, color);
+}
+
+/// The translucent transport capsule shared by the gallery preview and the
+/// editor, so both read as the same piece of hardware.
+pub fn capsule_fill() -> Color32 {
+    Color32::from_rgba_unmultiplied(18, 20, 26, 175)
+}
+
+/// One capsule row with the shared margins and spacing.
+pub fn transport_capsule<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(capsule_fill())
+        .stroke(Stroke::NONE)
+        .corner_radius(18)
+        .inner_margin(egui::Margin::symmetric(6, 2))
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                add(ui)
+            })
+            .inner
+        })
+        .inner
+}
+
+/// Full-width variant for the editor transport. The callback receives the
+/// capsule's content row so it can pin the trim group to the exact centre and
+/// the frame controls to the right edge while the playback group starts left.
+pub fn transport_capsule_full<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui, Rect) -> R) -> R {
+    // The editor transport is one continuous strip: the fill spans the full
+    // width of the sheet (the same width as the export and audio sections) and
+    // bleeds past the row by the panel's own padding, so it meets the timeline
+    // above and the export section below instead of leaving pale slivers. The
+    // controls keep a small side inset.
+    let bleed = SURFACE_PADDING;
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), TRANSPORT_BAND_HEIGHT),
+        Sense::hover(),
+    );
+    // Horizontally the strip matches the export and audio sections, which are
+    // one surface padding wider than this row on each side.
+    let band = Rect::from_min_max(
+        pos2(ui.max_rect().left() - bleed, rect.top() - bleed),
+        pos2(ui.max_rect().right() + bleed, rect.bottom() + bleed),
+    );
+    let inset = 6.0;
+    // Near-black and mostly opaque, so the controls read as one continuous
+    // strip under the timeline.
+    ui.painter().with_clip_rect(band).rect_filled(
+        band,
+        0,
+        Color32::from_rgba_unmultiplied(4, 5, 7, 200),
+    );
+    let controls = rect.shrink2(vec2(inset, 0.0));
+    ui.spacing_mut().item_spacing.x = 5.0;
+    let mut row = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(controls)
+            .layout(Layout::left_to_right(egui::Align::Center)),
+    );
+    add(&mut row, controls)
+}
+
+pub fn capsule_separator(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.center().x, rect.top()),
+            Pos2::new(rect.center().x, rect.bottom()),
+        ],
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+    );
+}
+
+fn capsule_wash(ui: &Ui, response: &Response) -> Color32 {
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("capsule_hover"), response.hovered());
+    let pressed = response.is_pointer_button_down_on();
+    let alpha = (18.0 * hover + if pressed { 14.0 } else { 0.0 }).min(36.0);
+    Color32::from_white_alpha(alpha.round() as u8)
+}
+
+fn capsule_finish(ui: &Ui, response: Response, rect: Rect) -> Response {
+    capsule_finish_shaped(ui, response, rect, CornerRadius::same(9))
+}
+
+fn capsule_finish_shaped(
+    ui: &Ui,
+    response: Response,
+    rect: Rect,
+    radius: CornerRadius,
+) -> Response {
+    if response.has_focus() {
+        let palette = Palette::get(ui);
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.5_f32, palette.accent),
+            StrokeKind::Inside,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Transparent icon button for a capsule: only a soft wash on hover/press.
+pub fn capsule_icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    size: f32,
+    active: bool,
+) -> Response {
+    let palette = Palette::get(ui);
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let hover = ui
+        .ctx()
+        .animate_bool(response.id.with("icon_hover"), response.hovered());
+    let rect = if response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
+    } else {
+        rect
+    };
+    let fill = if active {
+        palette.accent_tint
+    } else {
+        capsule_wash(ui, &response)
+    };
+    if active || fill.a() > 0 {
+        ui.painter().rect_filled(rect, 9, fill);
+    }
+    icons::paint_animated(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(rect.center(), Vec2::splat(size * 0.6)),
+        if active { palette.accent } else { palette.text },
+        1.6,
+        hover,
+    );
+    capsule_finish(ui, response, rect).on_hover_text(label)
+}
+
+/// Width [`capsule_label_button`] will occupy, so a transport can centre a
+/// group before placing it.
+pub fn capsule_label_button_width(ui: &Ui, label: &str) -> f32 {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), Color32::WHITE);
+    10.0 + 15.0 + 5.0 + galley.size().x + 10.0
+}
+
+/// Icon plus text: the editor's trim-playback control inside the same
+/// capsule. `rest_fill` is the background painted while the button is idle
+/// (transparent for a fully flat control, a faint wash for a raised one).
+pub fn capsule_label_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    active: bool,
+    radius: CornerRadius,
+    rest_fill: Color32,
+) -> Response {
+    let palette = Palette::get(ui);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(12.5), palette.text);
+    let width = capsule_label_button_width(ui, label);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let fill = if active {
+        palette.accent_tint
+    } else {
+        // Hover adds to the resting wash instead of replacing it, so the
+        // raised button visibly brightens under the pointer.
+        let wash = capsule_wash(ui, &response);
+        if wash.a() > 0 {
+            Color32::from_rgba_unmultiplied(
+                wash.r(),
+                wash.g(),
+                wash.b(),
+                (wash.a() as u16 + rest_fill.a() as u16).min(255) as u8,
+            )
+        } else {
+            rest_fill
+        }
+    };
+    if active || fill.a() > 0 {
+        ui.painter().rect_filled(rect, radius, fill);
+    }
+    let ink = if active { palette.accent } else { palette.text };
+    icons::paint(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(pos2(rect.left() + 17.5, rect.center().y), Vec2::splat(14.0)),
+        ink,
+        1.5,
+    );
+    ui.painter().galley(
+        pos2(rect.left() + 30.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        ink,
+    );
+    capsule_finish_shaped(ui, response, rect, radius).on_hover_text(label)
+}
+
+/// Width [`capsule_trim_point`] will occupy.
+pub fn capsule_trim_point_width(ui: &Ui, label: &str, time: &str) -> f32 {
+    let time_width = ui
+        .painter()
+        .layout_no_wrap(time.to_owned(), FontId::monospace(11.0), Color32::WHITE)
+        .size()
+        .x;
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(9.5), Color32::WHITE)
+        .size()
+        .x;
+    8.0 + 14.0 + 4.0 + label_width + 5.0 + time_width + 8.0
+}
+
+/// IN/OUT marker in the capsule language: a coloured glyph and time, tinted
+/// with the marker's own green/red so the two ends read at a glance.
+pub fn capsule_trim_point(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    time: &str,
+    hint: &str,
+    radius: CornerRadius,
+) -> Response {
+    let palette = Palette::get(ui);
+    let color = if matches!(icon, Icon::MarkIn) {
+        palette.good
+    } else {
+        palette.danger
+    };
+    let time_font = FontId::monospace(11.0);
+    let label_font = FontId::proportional(9.5);
+    let label_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), label_font.clone(), color)
+        .size()
+        .x;
+    let width = capsule_trim_point_width(ui, label, time);
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 34.0), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::labeled(
+            WidgetType::Button,
+            response.enabled(),
+            format!("{hint} · {time}"),
+        )
+    });
+    ui.painter().rect_filled(
+        rect,
+        radius,
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34),
+    );
+    let fill = capsule_wash(ui, &response);
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, radius, fill);
+    }
+    icons::paint(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), Vec2::splat(14.0)),
+        color,
+        1.5,
+    );
+    let x = rect.left() + 26.0;
+    ui.painter().text(
+        pos2(x, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        label_font,
+        color,
+    );
+    ui.painter().text(
+        pos2(x + label_width + 5.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        time,
+        time_font,
+        palette.text,
+    );
+    capsule_finish_shaped(ui, response, rect, radius).on_hover_text(hint)
+}
+
+/// Playback-rate selector in capsule form, shared by both transports.
+pub fn capsule_speed(ui: &mut Ui, rate: &mut PlaybackRate, lang: Lang) -> bool {
+    let palette = Palette::get(ui);
+    let previous = *rate;
+    let text_font = FontId::proportional(13.0);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(rate.label().to_string(), text_font.clone(), palette.text)
+        .size()
+        .x;
+    let width = 8.0 + text_width + 8.0 + 8.0 + 8.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
+    let label = t(lang, "playback_speed");
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), label));
+    let fill = capsule_wash(ui, &response);
+    if fill.a() > 0 {
+        ui.painter().rect_filled(rect, 9, fill);
+    }
+    ui.painter().text(
+        Pos2::new(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        rate.label(),
+        text_font,
+        palette.text,
+    );
+    let arrow = Pos2::new(rect.left() + 8.0 + text_width + 8.0 + 4.0, rect.center().y);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            arrow + Vec2::new(-4.0, -2.0),
+            arrow + Vec2::new(4.0, -2.0),
+            arrow + Vec2::new(0.0, 3.0),
+        ],
+        palette.text,
+        Stroke::NONE,
+    ));
+    let row_width = PlaybackRate::OPTIONS
+        .iter()
+        .map(|rate| {
+            ui.painter()
+                .layout_no_wrap(
+                    rate.label().to_string(),
+                    FontId::proportional(13.0),
+                    palette.text,
+                )
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max)
+        + 26.0;
+    let popup = egui::Popup::menu(&response).width(row_width + 8.0).gap(3.0);
+    glass_menu_padded(popup, 4, |ui| {
+        ui.set_width(row_width);
+        animate_menu(ui);
+        for option in PlaybackRate::OPTIONS {
+            if choice_sized(ui, option.label(), *rate == option, row_width).clicked() {
+                *rate = option;
+                ui.close();
+            }
+        }
+    });
+    capsule_finish(ui, response, rect).on_hover_text(label);
+    *rate != previous
+}
+
+/// Mute button, slider and percentage in the capsule's own transparent
+/// language. Returns `true` when the volume changed.
+pub fn capsule_volume(
+    ui: &mut Ui,
+    volume: &mut Volume,
+    lang: Lang,
+    slider_width: f32,
+    show_percent: bool,
+) -> bool {
+    let palette = Palette::get(ui);
+    let before = volume.percent();
+    let mut percent = before;
+    ui.horizontal_centered(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        let muted = percent == 0.0;
+        let label = t(lang, if muted { "unmute" } else { "mute" });
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(24.0, 28.0), Sense::click());
+        if response.clicked() {
+            volume.toggle_mute();
+            percent = volume.percent();
+        }
+        response.widget_info(|| {
+            WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), muted, label)
+        });
+        let progress = ui
+            .ctx()
+            .animate_bool(response.id.with("mute"), percent == 0.0);
+        let fill = capsule_wash(ui, &response);
+        if fill.a() > 0 {
+            ui.painter().rect_filled(rect, 8, fill);
+        }
+        let speaker = Rect::from_center_size(rect.center(), Vec2::splat(19.0));
+        icons::speaker(
+            ui.painter(),
+            speaker,
+            palette.text,
+            1.5,
+            progress,
+            icons::speaker_waves(percent),
+        );
+        capsule_finish(ui, response, rect).on_hover_text(label);
+
+        let volume_label = t(lang, "volume");
+        let slider = thin_slider(
+            ui,
+            &mut percent,
+            0.0,
+            100.0,
+            slider_width,
+            palette.control_accent,
+        );
+        slider
+            .widget_info(|| WidgetInfo::slider(slider.enabled(), f64::from(percent), volume_label));
+        // The wheel over the slider nudges the volume: 5% a step, 1% with
+        // Shift for the exact level.
+        if slider.hovered() {
+            let (scroll, shift) =
+                ui.input(|input| (input.raw_scroll_delta.y, input.modifiers.shift));
+            if scroll != 0.0 {
+                let step = if shift { 1.0 } else { 5.0 };
+                percent = (percent + scroll.signum() * step).clamp(0.0, 100.0);
+            }
+        }
+        if slider.dragged() {
+            drag_value_bubble(ui, slider.rect, percent / 100.0, &format!("{percent:.0}%"));
+        }
+        slider.on_hover_text(volume_label);
+        if show_percent {
+            ui.add_sized(
+                [32.0, 22.0],
+                egui::Label::new(
+                    theme::mono(format!("{:>3.0}%", percent))
+                        .size(11.0)
+                        .color(palette.muted),
+                ),
+            );
+        }
+    });
+    volume.set_percent(percent);
+    volume.percent() != before
 }
 
 #[derive(Default)]
@@ -557,7 +964,7 @@ pub fn language_picker(ui: &mut Ui, lang: &mut Lang) -> bool {
         ],
         Stroke::new(1.35_f32, palette.muted),
     ));
-    let selected = opaque_menu(popup, |ui| {
+    let selected = glass_menu(popup, |ui| {
         ui.set_min_width(136.0);
         let mut picked = None;
         for option in Lang::ALL {
@@ -716,54 +1123,70 @@ pub fn icon_button_sized(
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
     let t = hover(ui, &response);
-    let solid_text = if palette.dark {
-        palette.canvas
-    } else {
-        Color32::WHITE
-    };
-    // From Uiverse.io by ashif_6672 - https://uiverse.io/ashif_6672/rare-bat-7
-    // MIT License, Copyright (c) elijahgummer (Elijah W Gummer), ashif_6672 (Ashif).
-    // The silver bevel is re-tinted with the theme's accent colour.
-    let silver = kind == BtnKind::Primary && response.enabled() && !in_settings;
-    let solid_primary = in_settings && kind == BtnKind::Primary && response.enabled();
-    let (fill, text, border) = match kind {
-        BtnKind::Primary if silver => (
+    // Flat controls everywhere: no bevel and no hairline. The settings page
+    // keeps its glass wash; modals and the rest of the app use the shared
+    // sheet palette.
+    let (fill, text, hover_fill) = match kind {
+        BtnKind::Primary if response.enabled() => (
             palette.control_accent,
-            silver_text(palette.control_accent),
-            Stroke::new(1.0_f32, silver_border(palette.control_accent)),
+            Color32::WHITE,
+            icons::lerp_color(palette.control_accent, Color32::WHITE, 0.08),
         ),
-        BtnKind::Primary if response.enabled() && !in_settings => {
-            (palette.control_accent, solid_text, Stroke::NONE)
-        }
-        BtnKind::Primary if response.enabled() => {
-            let (fill, border) = toolbar_surface(palette, palette.control_accent, TOOLBAR_TINT, t);
-            (fill, palette.accent, Stroke::new(1.0_f32, border))
-        }
+        BtnKind::Primary => (palette.raised, palette.muted, palette.raised),
+        BtnKind::Accent => (
+            palette.control_accent,
+            Color32::WHITE,
+            icons::lerp_color(palette.control_accent, Color32::WHITE, 0.12),
+        ),
         BtnKind::Danger => (
-            icons::lerp_color(palette.panel, palette.danger, 0.09),
+            icons::lerp_color(theme::modal::control(palette), palette.danger, 0.18),
             palette.danger,
-            Stroke::new(1.0_f32, palette.line),
+            icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.22),
         ),
-        BtnKind::Ghost => (Color32::TRANSPARENT, palette.muted, Stroke::NONE),
-        BtnKind::Glass => (Color32::from_white_alpha(20), palette.text, Stroke::NONE),
-        _ => (
-            palette.raised,
+        BtnKind::DangerSolid => (
+            DANGER_SOLID,
+            Color32::WHITE,
+            icons::lerp_color(DANGER_SOLID, Color32::WHITE, 0.10),
+        ),
+        BtnKind::Ghost => (
+            Color32::TRANSPARENT,
+            palette.muted,
+            Color32::from_white_alpha(10),
+        ),
+        BtnKind::Glass => (
+            Color32::from_white_alpha(20),
             palette.text,
-            Stroke::new(1.0_f32, palette.line),
+            Color32::from_white_alpha(30),
         ),
-    };
-    // The settings primary is the only solid control: full accent with white
-    // text, so it outranks the ghost button next to it.
-    let text = if solid_primary { Color32::WHITE } else { text };
-    let hover_fill = match kind {
-        BtnKind::Primary if silver => text,
-        BtnKind::Primary if response.enabled() && !in_settings => solid_text,
-        _ => palette.text,
+        // The two glass actions are painted by `glass_action` below, which
+        // owns the wash, the top rim and the pressed inset. Here we only name
+        // the label colour: white on the accent wash, soft light on the dark
+        // glass.
+        BtnKind::GlassActionPrimary => (Color32::TRANSPARENT, Color32::WHITE, Color32::TRANSPARENT),
+        BtnKind::GlassActionSecondary => (
+            Color32::TRANSPARENT,
+            if palette.dark {
+                Color32::from_white_alpha(208)
+            } else {
+                palette.text
+            },
+            Color32::TRANSPARENT,
+        ),
+        BtnKind::GlassActionDanger => (
+            Color32::TRANSPARENT,
+            danger_glass_text(palette),
+            Color32::TRANSPARENT,
+        ),
+        _ => (
+            theme::modal::control(palette),
+            palette.text,
+            theme::modal::control_hover(palette),
+        ),
     };
     let hover_strength = if response.is_pointer_button_down_on() {
-        0.16
+        1.0
     } else {
-        0.08 * t
+        t
     };
     // In the settings dialog every control is glass: a translucent wash and
     // no border at all - except the primary, which is painted solid.
@@ -778,32 +1201,26 @@ pub fn icon_button_sized(
         } else {
             settings_glass(palette, lit)
         }
-    } else if silver {
+    } else if glass_action(kind) {
+        // Handled by `glass_action` below, which needs the pressed state
+        // before it can pick the rect it paints into.
         fill
     } else {
-        icons::lerp_color(fill, hover_fill, hover_strength)
+        icons::lerp_color(fill, hover_fill, hover_strength * 0.85)
     };
     let painter = ui.painter();
-    let radius = ui.visuals().widgets.inactive.corner_radius.nw;
-    if silver {
-        paint_silver_accent(
-            ui,
-            rect,
-            radius,
-            palette.control_accent,
-            t,
-            response.is_pointer_button_down_on(),
-        );
-    } else if in_settings {
-        painter.rect_filled(rect, radius, fill);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    // A pressed action sinks by one pixel: the inset shows the surface under
+    // it on the top edge, which is the cheapest honest "pushed" cue.
+    let rect = if glass_action(kind) && response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
     } else {
-        painter.rect(
-            rect,
-            radius,
-            fill,
-            button_border(ui, border),
-            StrokeKind::Inside,
-        );
+        rect
+    };
+    if glass_action(kind) {
+        glass_action_paint(ui, rect, kind, palette, t, response.enabled());
+    } else {
+        painter.rect_filled(rect, radius, fill);
     }
     let (icon_rect, text_x) = if roomy {
         (
@@ -827,18 +1244,760 @@ pub fn icon_button_sized(
         action_color(icon, palette)
     };
     icons::paint_animated(painter, icon, icon_rect, icon_color, 1.6, t);
-    painter.text(
-        pos2(text_x, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        font,
+    match kind {
+        // Action labels read as lit signage: not flat white, but an accent
+        // that warms to white down the cap height, a touch bolder and with
+        // a little tracking.
+        BtnKind::Primary | BtnKind::Accent | BtnKind::Secondary => gradient_text(
+            painter,
+            pos2(text_x, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font,
+            (palette.accent, Color32::WHITE),
+            1.5,
+        ),
+        _ => {
+            painter.text(
+                pos2(text_x, rect.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                font,
+                text,
+            );
+        }
+    };
+    finish_shaped(ui, response, rect, radius)
+}
+
+fn glass_action(kind: BtnKind) -> bool {
+    matches!(
+        kind,
+        BtnKind::GlassActionPrimary
+            | BtnKind::GlassActionSecondary
+            | BtnKind::GlassActionDanger
+            | BtnKind::GlassActionQuiet
+    )
+}
+
+/// The shared glass action paint: a vertical wash, one hairline rim along the
+/// top edge only, and an accent veil on hover. No outline anywhere, so the
+/// button reads as a pane of coloured glass instead of a framed control.
+fn glass_action_paint(
+    ui: &Ui,
+    rect: Rect,
+    kind: BtnKind,
+    palette: Palette,
+    lit: f32,
+    enabled: bool,
+) {
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    glass_action_paint_shaped(ui, rect, kind, palette, lit, enabled, radius);
+}
+
+/// Same wash and top rim, but with the caller's corners: a tab resting on the
+/// picture edge squares off its bottom while the top stays rounded.
+fn glass_action_paint_shaped(
+    ui: &Ui,
+    rect: Rect,
+    kind: BtnKind,
+    palette: Palette,
+    lit: f32,
+    enabled: bool,
+    radius: CornerRadius,
+) {
+    let painter = ui.painter();
+    let lit = if enabled { lit } else { 0.0 };
+    let (top, bottom) = glass_action_wash(kind, palette, lit);
+    painter.add(theme::vertical_wash(rect, radius, top, bottom));
+    painter.add(top_rim(
+        rect,
+        radius.nw as f32,
+        glass_action_rim(kind, palette, lit),
+    ));
+}
+
+/// The two ends of the glass wash, split out from the painting so the
+/// direction of the light and the hover response can be asserted in a test.
+fn glass_action_wash(kind: BtnKind, palette: Palette, lit: f32) -> (Color32, Color32) {
+    match kind {
+        // Accent glass: the top is the accent lifted toward white, the bottom
+        // is the accent pushed down, so the face reads lit from above.
+        BtnKind::GlassActionPrimary => {
+            let base = if palette.dark {
+                palette.control_accent
+            } else {
+                icons::lerp_color(palette.control_accent, palette.text, 0.12)
+            };
+            (
+                icons::lerp_color(base, Color32::WHITE, 0.13 + 0.07 * lit),
+                icons::lerp_color(base, Color32::BLACK, 0.18 - 0.07 * lit),
+            )
+        }
+        // Red glass: the same translucent ink as the secondary action, dyed
+        // toward a saturated red that deepens under the pointer, so deleting
+        // reads as destructive without turning into a solid red slab.
+        BtnKind::GlassActionDanger => {
+            let (base, hover) = if palette.dark {
+                (
+                    Color32::from_rgba_unmultiplied(74, 30, 32, 214),
+                    Color32::from_rgba_unmultiplied(142, 42, 44, 232),
+                )
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(255, 243, 242, 236),
+                    Color32::from_rgba_unmultiplied(255, 216, 214, 246),
+                )
+            };
+            let face = icons::lerp_color(base, hover, lit);
+            let lift = if palette.dark {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
+            (
+                icons::lerp_color(face, lift, 0.08 + 0.05 * lit),
+                icons::lerp_color(face, lift, 0.0),
+            )
+        }
+        // Quiet glass: the same ink without any accent, only a little
+        // lighter, so it separates from the actions around it instead of
+        // competing with them.
+        BtnKind::GlassActionQuiet => {
+            let (base, hover) = if palette.dark {
+                (Color32::from_white_alpha(14), Color32::from_white_alpha(30))
+            } else {
+                (Color32::from_black_alpha(9), Color32::from_black_alpha(20))
+            };
+            let face = icons::lerp_color(base, hover, lit);
+            (face, face)
+        }
+        // Dark glass: a translucent ink wash that keeps whatever the sheet
+        // paints underneath visible, lifting under the pointer. The hover is
+        // a cooler tint of the same glass, never the raw accent, so the
+        // button cannot read as a flat, framed control.
+        _ => {
+            let (base, hover) = if palette.dark {
+                (
+                    Color32::from_rgba_unmultiplied(38, 41, 48, 214),
+                    Color32::from_rgba_unmultiplied(56, 64, 82, 224),
+                )
+            } else {
+                (
+                    Color32::from_rgba_unmultiplied(247, 248, 251, 236),
+                    Color32::from_rgba_unmultiplied(228, 236, 252, 242),
+                )
+            };
+            let face = icons::lerp_color(base, hover, lit);
+            let lift = if palette.dark {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
+            (
+                icons::lerp_color(face, lift, 0.15 - 0.03 * lit),
+                icons::lerp_color(face, lift, 0.0),
+            )
+        }
+    }
+}
+
+/// The one-pixel light line that sits on the top edge only: the glass has no
+/// other edge, which is what keeps the buttons free of a full outline.
+fn glass_action_rim(kind: BtnKind, palette: Palette, lit: f32) -> Color32 {
+    if kind == BtnKind::GlassActionDanger {
+        return if palette.dark {
+            Color32::from_rgba_unmultiplied(255, 138, 132, 90 + (50.0 * lit) as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(196, 70, 64, 130)
+        };
+    }
+    if palette.dark {
+        Color32::from_white_alpha(45 + (15.0 * lit) as u8)
+    } else {
+        Color32::from_white_alpha(150)
+    }
+}
+
+/// A one-pixel light line hugging the top edge and the upper half of both
+/// corners of `rect`.
+fn top_rim(rect: Rect, radius: f32, color: Color32) -> Shape {
+    let rect = rect.shrink(0.5);
+    let radius = radius
+        .max(0.0)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    let steps = 6;
+    let left = pos2(rect.left() + radius, rect.top() + radius);
+    let right = pos2(rect.right() - radius, rect.top() + radius);
+    let mut points = Vec::with_capacity(steps * 2 + 2);
+    for step in 0..=steps {
+        let angle = std::f32::consts::PI + std::f32::consts::FRAC_PI_2 * step as f32 / steps as f32;
+        points.push(left + vec2(angle.cos(), angle.sin()) * radius);
+    }
+    for step in 0..=steps {
+        let angle =
+            std::f32::consts::PI * 1.5 + std::f32::consts::FRAC_PI_2 * step as f32 / steps as f32;
+        points.push(right + vec2(angle.cos(), angle.sin()) * radius);
+    }
+    Shape::line(points, Stroke::new(1.0_f32, color))
+}
+
+/// Paints text with a vertical gradient, a hair of faux bold and extra
+/// tracking. egui has no gradient text, so the galley is painted band by band
+/// under a matching clip; the double pass fakes the weight the single Geist
+/// face cannot provide.
+pub fn gradient_text(
+    painter: &egui::Painter,
+    pos: Pos2,
+    align: Align2,
+    text: &str,
+    font: FontId,
+    fade: (Color32, Color32),
+    tracking: f32,
+) {
+    let (from, to) = fade;
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
         text,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            color: Color32::PLACEHOLDER,
+            extra_letter_spacing: tracking,
+            ..Default::default()
+        },
     );
-    finish(ui, response, rect, radius)
+    let galley = painter.layout_job(job);
+    let rect = align.anchor_size(pos, galley.size());
+    let height = galley.size().y.max(1.0);
+    let bands = (height.round() as usize).clamp(2, 16);
+    for band in 0..bands {
+        let t0 = band as f32 / bands as f32;
+        let t1 = (band + 1) as f32 / bands as f32;
+        let strip = Rect::from_min_max(
+            pos2(rect.left() - 1.0, rect.top() + height * t0),
+            pos2(rect.right() + 1.0, rect.top() + height * t1),
+        );
+        let clip = painter.clip_rect().intersect(strip);
+        if clip.width() <= 0.0 || clip.height() <= 0.0 {
+            continue;
+        }
+        let color = icons::lerp_color(from, to, (t0 + t1) * 0.5);
+        let band_painter = painter.with_clip_rect(clip);
+        band_painter.galley(rect.min, galley.clone(), color);
+        band_painter.galley(rect.min + vec2(0.4, 0.0), galley.clone(), color);
+    }
 }
 
 /// A label-only button, used inside the folder bar where three icons would
 /// shout louder than the path they belong to.
+/// The shared modal sheet: one body tone, one 7 px radius and no border.
+pub fn modal_frame(palette: Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(theme::modal::body(palette))
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(theme::modal::RADIUS))
+        .inner_margin(egui::Margin::ZERO)
+        .shadow(egui::Shadow::default())
+}
+
+/// One dimming strength for every modal, so a dialog never reads as a
+/// lighter layer than its neighbour.
+pub fn modal_backdrop(palette: Palette) -> Color32 {
+    Color32::from_black_alpha(if palette.dark { 150 } else { 92 })
+}
+
+/// A modal with the shared sheet frame and backdrop.
+pub fn modal(id: impl std::hash::Hash, palette: Palette) -> egui::Modal {
+    egui::Modal::new(egui::Id::new(id))
+        .frame(modal_frame(palette))
+        .backdrop_color(modal_backdrop(palette))
+}
+
+/// Header data waiting for the sheet's final width. The body can widen the
+/// modal after the header is placed, so painting is deferred to the footer.
+#[derive(Clone)]
+struct PendingHeader {
+    shape: egui::layers::ShapeIdx,
+    rect: Rect,
+    icon: Icon,
+    title: String,
+    trailing: Option<String>,
+    /// Draw the trailing text as a count pill instead of plain right-aligned
+    /// text.
+    pill: bool,
+}
+
+/// Full-width header strip. Top corners follow the sheet, bottom corners are
+/// square so the strip meets the body without a seam or a hairline.
+pub fn modal_header(ui: &mut Ui, icon: Icon, title: &str, trailing: Option<&str>) {
+    modal_header_sized(ui, icon, title, trailing, theme::modal::HEADER_HEIGHT);
+}
+
+/// Header whose trailing text sits in a rounded count pill rather than as
+/// plain right-aligned text.
+pub fn modal_header_pill(ui: &mut Ui, icon: Icon, title: &str, trailing: &str) {
+    modal_header_impl(
+        ui,
+        icon,
+        title,
+        Some(trailing),
+        theme::modal::HEADER_HEIGHT,
+        true,
+    );
+}
+
+/// Header strip with an explicit height, for sheets that need a taller band
+/// than the shared modal chrome.
+pub fn modal_header_sized(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    trailing: Option<&str>,
+    height: f32,
+) {
+    modal_header_impl(ui, icon, title, trailing, height, false);
+}
+
+fn modal_header_impl(
+    ui: &mut Ui,
+    icon: Icon,
+    title: &str,
+    trailing: Option<&str>,
+    height: f32,
+    pill: bool,
+) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let shape = ui.painter().add(egui::Shape::Noop);
+    let id = ui.id().with("modal_header");
+    ui.data_mut(|data| {
+        data.insert_temp(
+            id,
+            Some(PendingHeader {
+                shape,
+                rect,
+                icon,
+                title: title.to_owned(),
+                trailing: trailing.map(str::to_owned),
+                pill,
+            }),
+        );
+    });
+}
+
+fn flush_modal_header(ui: &mut Ui) {
+    let id = ui.id().with("modal_header");
+    let Some(Some(pending)) = ui.data_mut(|data| data.remove_temp::<Option<PendingHeader>>(id))
+    else {
+        return;
+    };
+    let palette = Palette::get(ui);
+    let width = ui
+        .min_rect()
+        .width()
+        .max(ui.available_width())
+        .max(pending.rect.width());
+    let rect = Rect::from_min_size(pending.rect.min, vec2(width, pending.rect.height()));
+    let painter = ui.painter();
+    painter.set(
+        pending.shape,
+        egui::Shape::rect_filled(
+            rect,
+            CornerRadius {
+                nw: theme::modal::RADIUS,
+                ne: theme::modal::RADIUS,
+                sw: 0,
+                se: 0,
+            },
+            theme::modal::header(palette),
+        ),
+    );
+    let icon_rect =
+        Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(16.0));
+    icons::paint(painter, pending.icon, icon_rect, palette.accent, 1.5);
+    painter.text(
+        pos2(rect.left() + 38.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        pending.title,
+        FontId::proportional(13.5),
+        palette.text,
+    );
+    if let Some(trailing) = pending.trailing {
+        if pending.pill {
+            let galley =
+                painter.layout_no_wrap(trailing, FontId::proportional(11.0), palette.muted);
+            let size = vec2(galley.size().x + 16.0, 21.0);
+            let pill = Rect::from_center_size(
+                pos2(
+                    rect.right() - theme::modal::PAD as f32 - size.x * 0.5,
+                    rect.center().y,
+                ),
+                size,
+            );
+            painter.rect_filled(
+                pill,
+                CornerRadius::same((size.y * 0.5) as u8),
+                icons::lerp_color(theme::modal::header(palette), palette.accent, 0.10),
+            );
+            painter.galley(pill.center() - galley.size() * 0.5, galley, palette.muted);
+        } else {
+            painter.text(
+                pos2(rect.right() - theme::modal::PAD as f32, rect.center().y),
+                Align2::RIGHT_CENTER,
+                trailing,
+                FontId::proportional(11.5),
+                palette.muted,
+            );
+        }
+    }
+}
+
+/// Padded body under the header. Spacing defaults to 8 px in both axes; a
+/// sheet that needs flush rows overrides it inside the closure.
+pub fn modal_body<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .inner_margin(egui::Margin {
+            left: theme::modal::PAD,
+            right: theme::modal::PAD,
+            top: 12,
+            bottom: 14,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            add(ui)
+        })
+        .inner
+}
+
+pub fn modal_section(ui: &mut Ui, label: &str) {
+    let palette = Palette::get(ui);
+    ui.label(
+        RichText::new(label)
+            .size(12.5)
+            .color(theme::modal::section(palette)),
+    );
+}
+
+/// A field label that reads as a subheading rather than a quiet caption.
+/// It lines up with the text inside a modal field (9 px inset), reserves only
+/// the painted glyph height, and leaves exactly one pixel before the field.
+pub fn modal_field_label(ui: &mut Ui, label: &str, color: Color32, size: f32) {
+    let font = FontId::new(size, FontFamily::Name("Geist Mono".into()));
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+    let bounds = galley.mesh_bounds;
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), bounds.height()), Sense::hover());
+    ui.painter().galley(
+        rect.min + vec2(9.0, 0.0) - bounds.min.to_vec2(),
+        galley,
+        color,
+    );
+    // The surrounding layout adds its item spacing before the next widget, so
+    // cancel it and add the one pixel the label is supposed to leave.
+    ui.add_space(1.0 - ui.spacing().item_spacing.y);
+}
+
+/// Recessed, borderless single-line field. Hover and focus share one slightly
+/// lighter fill; the focus state is remembered for one frame so the fill can be
+/// painted before the text widget is placed.
+pub fn modal_text_field(ui: &mut Ui, text: &mut String, hint: &str) -> Response {
+    let width = ui.available_width();
+    modal_text_field_sized(ui, text, hint, width)
+}
+
+pub fn modal_text_field_sized(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
+    modal_text_field_sized_height(ui, text, hint, width, 30.0)
+}
+
+/// Same recessed field, with an explicit height so it can line up exactly
+/// with a neighbouring button instead of guessing from the text row.
+pub fn modal_text_field_sized_height(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    height: f32,
+) -> Response {
+    modal_text_field_styled(ui, text, hint, width, height, CornerRadius::ZERO, None)
+}
+
+/// Recessed field with per-corner rounding and an optional leading icon. The
+/// icon sits 17 px from the left edge and pushes the text inset to 36 px, the
+/// same geometry as the destination sheet's new-folder row.
+pub fn modal_text_field_styled(
+    ui: &mut Ui,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    height: f32,
+    radius: CornerRadius,
+    leading: Option<(Icon, Color32)>,
+) -> Response {
+    let palette = Palette::get(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let focus_id = ui.make_persistent_id(("modal_field", hint));
+    let focused = ui.data(|data| data.get_temp::<bool>(focus_id).unwrap_or(false));
+    let hovered = ui.rect_contains_pointer(rect);
+    let fill = if hovered || focused {
+        theme::modal::field_hover(palette)
+    } else {
+        theme::modal::field(palette)
+    };
+    ui.painter().rect_filled(rect, radius, fill);
+    if let Some((icon, color)) = leading {
+        let icon_rect =
+            Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), Vec2::splat(13.0));
+        icons::paint(ui.painter(), icon, icon_rect, color, 1.45);
+    }
+    let mut visuals = ui.visuals().clone();
+    visuals.extreme_bg_color = Color32::TRANSPARENT;
+    visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+    visuals.override_text_color = Some(palette.text);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(55, 92, 189, 140);
+    visuals.selection.stroke = Stroke::new(0.0_f32, palette.text);
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.bg_fill = Color32::TRANSPARENT;
+        widget.bg_stroke = Stroke::NONE;
+        widget.corner_radius = CornerRadius::ZERO;
+    }
+    let inset = if leading.is_some() { 36.0 } else { 9.0 };
+    let text_rect = Rect::from_min_max(
+        pos2(rect.left() + inset, rect.top()),
+        pos2(rect.right() - 9.0, rect.bottom()),
+    );
+    let response = ui
+        .scope(|ui| {
+            *ui.visuals_mut() = visuals;
+            let margin = (((height - 18.0) * 0.5).max(4.0)) as i8;
+            ui.put(
+                text_rect,
+                egui::TextEdit::singleline(text)
+                    .frame(false)
+                    .margin(egui::Margin::symmetric(0, margin))
+                    .desired_width(f32::INFINITY)
+                    .hint_text(hint),
+            )
+        })
+        .inner;
+    let focused_now = response.has_focus();
+    if focused_now != focused {
+        ui.data_mut(|data| data.insert_temp(focus_id, focused_now));
+        ui.ctx().request_repaint();
+    }
+    if focused_now {
+        let underline = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.bottom() - 2.0),
+            rect.right_bottom(),
+        );
+        ui.painter().rect_filled(
+            underline,
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: radius.sw,
+                se: radius.se,
+            },
+            palette.accent,
+        );
+    }
+    response
+}
+
+/// Flat, borderless button for controls inside the modal body.
+pub fn modal_flat_button(ui: &mut Ui, icon: Icon, label: &str, size: Vec2, kind: BtnKind) -> bool {
+    modal_flat_button_enabled(ui, icon, label, size, kind, true)
+}
+
+pub fn modal_flat_button_enabled(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    size: Vec2,
+    kind: BtnKind,
+    enabled: bool,
+) -> bool {
+    modal_flat_button_radius(ui, icon, label, size, kind, CornerRadius::ZERO, enabled)
+}
+
+/// Flat button with caller-chosen corner rounding, for controls that cap one
+/// end of a joined row.
+pub fn modal_flat_button_radius(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    size: Vec2,
+    kind: BtnKind,
+    radius: CornerRadius,
+    enabled: bool,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    modal_button_impl(ui, rect, response, icon, label, kind, radius, enabled)
+}
+
+/// Edge-to-edge action bar: equal-width flat buttons, no gaps, top corners
+/// square and only the outer bottom corners rounded to 7 px.
+pub fn modal_actions(ui: &mut Ui, actions: &[ModalAction<'_>]) -> Option<usize> {
+    modal_actions_sized(ui, actions, theme::modal::FOOTER_HEIGHT)
+}
+
+/// Action bar with an explicit height, for sheets whose footer is taller than
+/// the shared modal chrome.
+pub fn modal_actions_sized(ui: &mut Ui, actions: &[ModalAction<'_>], height: f32) -> Option<usize> {
+    if actions.is_empty() {
+        return None;
+    }
+    flush_modal_header(ui);
+    let width = ui.min_rect().width().max(ui.available_width());
+    let (bar, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let each = bar.width() / actions.len() as f32;
+    let mut clicked = None;
+    for (index, action) in actions.iter().enumerate() {
+        let rect = Rect::from_min_max(
+            pos2(bar.left() + index as f32 * each, bar.top()),
+            pos2(bar.left() + (index + 1) as f32 * each, bar.bottom()),
+        );
+        let radius = CornerRadius {
+            nw: 0,
+            ne: 0,
+            sw: if index == 0 { theme::modal::RADIUS } else { 0 },
+            se: if index == actions.len() - 1 {
+                theme::modal::RADIUS
+            } else {
+                0
+            },
+        };
+        let response = ui.interact(
+            rect,
+            ui.make_persistent_id(("modal_action", index, action.label)),
+            Sense::click(),
+        );
+        response
+            .widget_info(|| WidgetInfo::labeled(WidgetType::Button, action.enabled, action.label));
+        if modal_button_impl(
+            ui,
+            rect,
+            response,
+            action.icon,
+            action.label,
+            action.kind,
+            radius,
+            action.enabled,
+        ) {
+            clicked = Some(index);
+        }
+    }
+    clicked
+}
+
+#[allow(clippy::too_many_arguments)]
+fn modal_button_impl(
+    ui: &mut Ui,
+    rect: Rect,
+    response: Response,
+    icon: Icon,
+    label: &str,
+    kind: BtnKind,
+    radius: CornerRadius,
+    enabled: bool,
+) -> bool {
+    let palette = Palette::get(ui);
+    let hover = if enabled {
+        ui.ctx()
+            .animate_bool_responsive(response.id.with("hover"), response.hovered())
+    } else {
+        0.0
+    };
+    let (base, hover_fill, color) = match kind {
+        BtnKind::Primary => (
+            palette.control_accent,
+            icons::lerp_color(palette.control_accent, Color32::WHITE, 0.08),
+            Color32::WHITE,
+        ),
+        BtnKind::Accent => (
+            palette.control_accent,
+            icons::lerp_color(palette.control_accent, Color32::WHITE, 0.12),
+            Color32::WHITE,
+        ),
+        BtnKind::Danger => (
+            icons::lerp_color(theme::modal::control(palette), palette.danger, 0.08),
+            icons::lerp_color(theme::modal::control_hover(palette), palette.danger, 0.12),
+            palette.danger,
+        ),
+        BtnKind::DangerSolid => (
+            DANGER_SOLID,
+            icons::lerp_color(DANGER_SOLID, Color32::WHITE, 0.10),
+            Color32::WHITE,
+        ),
+        BtnKind::Ghost => (
+            Color32::TRANSPARENT,
+            Color32::from_white_alpha(10),
+            palette.muted,
+        ),
+        _ => (
+            theme::modal::control(palette),
+            theme::modal::control_hover(palette),
+            palette.text,
+        ),
+    };
+    let fill = if enabled {
+        icons::lerp_color(base, hover_fill, hover)
+    } else {
+        icons::lerp_color(base, palette.well, 0.55)
+    };
+    ui.painter().rect_filled(rect, radius, fill);
+    ui.painter().add(theme::glass_gloss(rect, radius, palette));
+    let color = if enabled {
+        color
+    } else {
+        icons::lerp_color(color, palette.muted, 0.8)
+    };
+    paint_centered_button(ui, rect, icon, label, color, 1.5, 13.0);
+    let clicked = enabled && response.clicked();
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    clicked
+}
+
+fn paint_centered_button(
+    ui: &Ui,
+    rect: Rect,
+    icon: Icon,
+    label: &str,
+    color: Color32,
+    icon_width: f32,
+    font_size: f32,
+) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), FontId::proportional(font_size), color);
+    let icon_size = 15.0;
+    let gap = if label.is_empty() { 0.0 } else { 6.0 };
+    let total = icon_size + gap + galley.size().x;
+    let left = rect.center().x - total * 0.5;
+    let icon_rect = Rect::from_center_size(
+        pos2(left + icon_size * 0.5, rect.center().y),
+        Vec2::splat(icon_size),
+    );
+    icons::paint(ui.painter(), icon, icon_rect, color, icon_width);
+    ui.painter().galley(
+        pos2(
+            left + icon_size + gap,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        color,
+    );
+}
+
 pub fn bar_text_button(ui: &mut Ui, label: &str, height: f32) -> Response {
     let palette = Palette::get(ui);
     let font = FontId::proportional(12.0);
@@ -865,7 +2024,7 @@ pub fn bar_text_button(ui: &mut Ui, label: &str, height: f32) -> Response {
         font,
         palette.text,
     );
-    finish(ui, response, rect, 6)
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 const BAR_ACTION_PAD: f32 = 14.0;
@@ -1177,8 +2336,326 @@ fn paint_update_arrow(painter: &egui::Painter, center: egui::Pos2, radius: f32, 
 }
 
 pub fn icon_square(ui: &mut Ui, icon: Icon, label: &str, size: f32) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    icon_tile(ui, icon, label, size, size)
+}
+
+/// Icon-only tile with independent width and height, e.g. the folder shortcut
+/// that sits between two export buttons and reads wider than it is tall.
+pub fn icon_tile(ui: &mut Ui, icon: Icon, label: &str, width: f32, height: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     square_at(ui, rect, response, icon, label)
+}
+
+/// The same tile wearing the dark glass of a secondary action, so an icon-only
+/// button can sit in a row of labelled ones without breaking the set.
+pub fn glass_icon_tile(ui: &mut Ui, icon: Icon, label: &str, width: f32, height: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let palette = Palette::get(ui);
+    let t = hover(ui, &response);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let rect = if response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
+    } else {
+        rect
+    };
+    glass_action_paint(
+        ui,
+        rect,
+        BtnKind::GlassActionQuiet,
+        palette,
+        t,
+        response.enabled(),
+    );
+    let color = icons::lerp_color(action_color(icon, palette), palette.text, t * 0.2);
+    // The glass tiles carry a 3 px left inset so their glyphs sit on the same
+    // line as the icons of the two labelled buttons next to them.
+    let icon_rect = Rect::from_center_size(rect.center() - vec2(1.5, 0.0), Vec2::splat(18.0));
+    icons::paint_animated(ui.painter(), icon, icon_rect, color, 1.6, t);
+    let response = finish_shaped(ui, response, rect, radius);
+    if label.is_empty() {
+        response
+    } else {
+        response.on_hover_text(label)
+    }
+}
+
+/// The label colour of a glass action, shared by the labelled button, the
+/// square and the favourite so a red delete and a white export stay in step.
+fn glass_action_color(kind: BtnKind, palette: Palette) -> Color32 {
+    match kind {
+        BtnKind::GlassActionPrimary => Color32::WHITE,
+        BtnKind::GlassActionDanger => danger_glass_text(palette),
+        _ => {
+            if palette.dark {
+                Color32::from_white_alpha(215)
+            } else {
+                palette.text
+            }
+        }
+    }
+}
+
+/// A labelled glass action at its natural width: the editor's export glass
+/// with a fixed padding on both sides, so a long label such as
+/// "Edit in CutGut" can never run into the right edge of its button.
+pub fn glass_action_button(ui: &mut Ui, icon: Icon, label: &str, kind: BtnKind) -> Response {
+    let palette = Palette::get(ui);
+    let font = FontId::proportional(13.0);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), palette.text)
+        .size()
+        .x;
+    const PAD: f32 = 15.0;
+    const ICON: f32 = 16.0;
+    const GAP: f32 = 7.0;
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(text_width + PAD * 2.0 + ICON + GAP, TOOLBAR_HEIGHT),
+        Sense::click(),
+    );
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let t = hover(ui, &response);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let rect = if response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
+    } else {
+        rect
+    };
+    glass_action_paint(ui, rect, kind, palette, t, response.enabled());
+    let color = glass_action_color(kind, palette);
+    let painter = ui.painter();
+    let icon_rect = Rect::from_center_size(
+        pos2(rect.left() + PAD + ICON * 0.5, rect.center().y),
+        Vec2::splat(ICON),
+    );
+    icons::paint_animated(painter, icon, icon_rect, color, 1.6, t);
+    painter.text(
+        pos2(rect.left() + PAD + ICON + GAP, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        color,
+    );
+    finish_shaped(ui, response, rect, radius)
+}
+
+/// Square glass button for a single glyph, the compact sibling of
+/// `glass_action_button`.
+/// Square glass button whose label waits for the pointer to rest on it: the
+/// action bar reads as icons, but every glyph still names itself.
+pub fn glass_action_square_hinted(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    kind: BtnKind,
+    size: f32,
+) -> Response {
+    glass_action_square_inner(ui, icon, label, kind, size, true)
+}
+
+fn glass_action_square_inner(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    kind: BtnKind,
+    size: f32,
+    hinted: bool,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let palette = Palette::get(ui);
+    let t = hover(ui, &response);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    let rect = if response.is_pointer_button_down_on() {
+        rect.shrink(1.0)
+    } else {
+        rect
+    };
+    glass_action_paint(ui, rect, kind, palette, t, response.enabled());
+    icons::paint_animated(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        glass_action_color(kind, palette),
+        1.6,
+        t,
+    );
+    let response = finish_shaped(ui, response, rect, radius);
+    if hinted {
+        delayed_hint(ui, &response, label);
+        response
+    } else {
+        response.on_hover_text(label)
+    }
+}
+
+/// A glass tab: the secondary action wash with only the top edge lit and the
+/// corners of the caller's choosing, so it reads as pulled out of the surface
+/// it rests on.
+pub fn glass_tab(ui: &Ui, rect: Rect, radius: CornerRadius) {
+    let palette = Palette::get(ui);
+    let (top, bottom) = glass_action_wash(BtnKind::GlassActionSecondary, palette, 0.0);
+    let painter = ui.painter();
+    painter.add(theme::vertical_wash(rect, radius, top, bottom));
+    painter.add(top_rim(
+        rect,
+        radius.nw as f32,
+        glass_action_rim(BtnKind::GlassActionSecondary, palette, 0.0),
+    ));
+}
+
+/// A glass tab that is itself a button: the wash and the top rim take the
+/// caller's corners, so a row of them can rest on the picture edge as
+/// separate panes instead of sharing one strip.
+pub fn glass_tab_button(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    kind: BtnKind,
+    size: Vec2,
+    radius: CornerRadius,
+) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
+    let palette = Palette::get(ui);
+    let t = hover(ui, &response);
+    glass_action_paint_shaped(ui, rect, kind, palette, t, true, radius);
+    icons::paint_animated(
+        ui.painter(),
+        icon,
+        Rect::from_center_size(rect.center(), Vec2::splat(16.0)),
+        glass_action_color(kind, palette),
+        1.6,
+        t,
+    );
+    finish_shaped(ui, response, rect, radius).on_hover_text(label)
+}
+
+/// The favourite heart in a tab of its own, cornered like its neighbours.
+pub fn glass_tab_favorite(
+    ui: &mut Ui,
+    active: bool,
+    lang: Lang,
+    size: Vec2,
+    radius: CornerRadius,
+) -> Response {
+    let palette = Palette::get(ui);
+    let label = t(
+        lang,
+        if active {
+            "remove_favorite"
+        } else {
+            "add_favorite"
+        },
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), active, label)
+    });
+    let t = hover(ui, &response);
+    glass_action_paint_shaped(
+        ui,
+        rect,
+        BtnKind::GlassActionSecondary,
+        palette,
+        t,
+        true,
+        radius,
+    );
+    let progress = ui.ctx().animate_bool(response.id.with("heart"), active);
+    let pop = (std::f32::consts::PI * progress).sin() * 2.5;
+    icons::heart(
+        ui.painter(),
+        Rect::from_center_size(rect.center(), Vec2::splat(17.0 + pop + t)),
+        icons::lerp_color(
+            if palette.dark {
+                Color32::from_white_alpha(215)
+            } else {
+                palette.muted
+            },
+            palette.accent,
+            progress,
+        ),
+        progress,
+    );
+    finish_shaped(ui, response, rect, radius).on_hover_text(label)
+}
+
+/// Seconds of continuous hover before a hint appears.
+const HINT_DELAY: f64 = 0.3;
+/// Fade-in once that delay has passed.
+const HINT_FADE: f64 = 0.12;
+
+/// A small bubble with a tail pointing down at `response`, shown only after
+/// the pointer rests on it for a moment: icon-only controls get their label
+/// this way without a permanent caption. Nothing is painted while the pointer
+/// is away, so an idle window stays idle.
+pub fn delayed_hint(ui: &Ui, response: &Response, text: &str) {
+    let since_id = response.id.with("hint_since");
+    if !response.hovered() || !response.enabled() {
+        ui.data_mut(|data| data.remove::<f64>(since_id));
+        return;
+    }
+    let now = ui.input(|input| input.time);
+    let since = ui.data_mut(|data| *data.get_temp_mut_or_insert_with(since_id, || now));
+    let elapsed = now - since;
+    if elapsed < HINT_DELAY + HINT_FADE {
+        // Keep frames coming while the delay runs, or the bubble would wait
+        // for the next unrelated repaint.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(16));
+    }
+    let fade = (((elapsed - HINT_DELAY) / HINT_FADE).clamp(0.0, 1.0) as f32).powi(2);
+    if fade <= 0.0 {
+        return;
+    }
+    let palette = Palette::get(ui);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), FontId::proportional(11.5), palette.text);
+    let size = galley.size() + vec2(18.0, 9.0);
+    const TAIL: f32 = 5.0;
+    const GAP: f32 = 6.0;
+    let screen = ui.ctx().content_rect();
+    let mut center = pos2(
+        response.rect.center().x,
+        response.rect.top() - GAP - TAIL - size.y * 0.5,
+    );
+    center.x = center.x.clamp(
+        screen.left() + size.x * 0.5 + 4.0,
+        (screen.right() - size.x * 0.5 - 4.0).max(screen.left() + size.x * 0.5 + 4.0),
+    );
+    center.y = center.y.max(screen.top() + size.y * 0.5 + TAIL + 4.0);
+    let bubble = Rect::from_center_size(center, size);
+    let layer = egui::LayerId::new(egui::Order::Tooltip, response.id.with("hint"));
+    let painter = ui.ctx().layer_painter(layer);
+    let face = if palette.dark {
+        Color32::from_rgba_unmultiplied(22, 24, 30, 242)
+    } else {
+        Color32::from_rgba_unmultiplied(250, 250, 252, 246)
+    };
+    let fill = face.gamma_multiply(fade);
+    painter.rect_filled(bubble, 6, fill);
+    let tail_x = response
+        .rect
+        .center()
+        .x
+        .clamp(bubble.left() + 8.0, bubble.right() - 8.0);
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(tail_x - TAIL, bubble.bottom() - 0.5),
+            pos2(tail_x + TAIL, bubble.bottom() - 0.5),
+            pos2(tail_x, bubble.bottom() + TAIL),
+        ],
+        fill,
+        Stroke::NONE,
+    ));
+    painter.galley(
+        bubble.center() - galley.size() * 0.5,
+        galley,
+        palette.text.gamma_multiply(fade),
+    );
 }
 
 fn toolbar_surface(palette: Palette, accent: Color32, tint: f32, hover: f32) -> (Color32, Color32) {
@@ -1189,125 +2666,6 @@ fn toolbar_surface(palette: Palette, accent: Color32, tint: f32, hover: f32) -> 
         icons::lerp_color(base, accent, tint + hover * 0.12),
         icons::lerp_color(palette.line, accent, tint + hover * 0.22),
     )
-}
-
-/// Text on the beveled accent button: dark, like the "60, 60, 60" of the
-/// original silver button, but carrying the accent's hue.
-fn silver_text(accent: Color32) -> Color32 {
-    icons::lerp_color(accent, Color32::BLACK, 0.62)
-}
-
-/// Edge line of the beveled accent button (the original uses #5c5c5c).
-fn silver_border(accent: Color32) -> Color32 {
-    icons::lerp_color(accent, Color32::BLACK, 0.45)
-}
-
-/// How far a corner circle of `radius` cuts into a row `d` pixels from the
-/// horizontal edge of the button.
-fn corner_inset(radius: f32, d: f32) -> f32 {
-    let d = d.clamp(0.0, radius);
-    radius
-        - (radius * radius - (radius - d) * (radius - d))
-            .sqrt()
-            .max(0.0)
-}
-
-/// The beveled "silver button" from Uiverse.io by ashif_6672
-/// (https://uiverse.io/ashif_6672/rare-bat-7, MIT License, Copyright (c)
-/// elijahgummer (Elijah W Gummer), ashif_6672 (Ashif)), with its silver
-/// gradient re-tinted to the theme's accent colour. The gradient runs
-/// edge-dark -> quarter-light -> centre-bright -> quarter-light -> edge-dark.
-///
-/// One shape only: the base fill, the gradient strips and the outline all
-/// use `rect` and the same `radius` (`expansion = 0.0`). Hover (and press)
-/// never changes the button's size — it only lightens the gradient stops
-/// and the edge line, so no translucent halo sticks out around the button.
-fn paint_silver_accent(
-    ui: &Ui,
-    rect: Rect,
-    radius: u8,
-    accent: Color32,
-    hover: f32,
-    pressed: bool,
-) {
-    let painter = ui.painter();
-
-    // Hover tint only: a held button keeps half of the hover lightening
-    // instead of the old shadow collapsing around a smaller rect.
-    let lit = if pressed { hover * 0.5 } else { hover };
-
-    // Gradient stops, mapped from the silver ramp onto the accent.
-    let edge = icons::lerp_color(accent, Color32::BLACK, 0.42);
-    let quarter = icons::lerp_color(accent, Color32::WHITE, 0.22 + 0.08 * lit);
-    let middle = icons::lerp_color(accent, Color32::WHITE, 0.70 + 0.10 * lit);
-
-    // The one background shape, in exactly the button's rect and radius.
-    painter.rect_filled(rect, radius, edge);
-    let shade = |s: f32| -> Color32 {
-        // 0 at the top edge, 1 in the middle; mirrored for the bottom half.
-        let s = (1.0 - (s - 0.5).abs() * 2.0).clamp(0.0, 1.0);
-        if s < 0.5 {
-            icons::lerp_color(edge, quarter, s * 2.0)
-        } else {
-            icons::lerp_color(quarter, middle, (s - 0.5) * 2.0)
-        }
-    };
-
-    // The gradient is laid down as thin horizontal strips; where a rounded
-    // corner cuts into a strip, the strip is inset to follow the contour, so
-    // the fill stays inside the rounded rect without a clip mask.
-    let r = f32::from(radius).min(rect.height() * 0.5);
-    let step = (rect.height() / 18.0).clamp(2.0, 4.0);
-    let mut y = rect.top();
-    while y < rect.bottom() - 0.5 {
-        let top = y;
-        let bottom = (y + step).min(rect.bottom());
-        y = bottom;
-        let mut inset: f32 = 0.0;
-        if top < rect.top() + r {
-            inset = inset.max(corner_inset(r, top - rect.top()));
-        }
-        if bottom > rect.bottom() - r {
-            inset = inset.max(corner_inset(r, rect.bottom() - bottom));
-        }
-        let s = ((top + bottom) * 0.5 - rect.top()) / rect.height();
-        painter.rect_filled(
-            Rect::from_min_max(
-                pos2(rect.left() + inset, top),
-                pos2(rect.right() - inset, bottom),
-            ),
-            0,
-            shade(s),
-        );
-    }
-
-    // Bezel: an outer edge line, a dark inner shading just above the bottom
-    // edge and a bright hairline at the very bottom (the two inset shadows of
-    // the source element).
-    let border = icons::lerp_color(silver_border(accent), accent, 0.35 * lit);
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0_f32, border),
-        StrokeKind::Inside,
-    );
-    let inset = r * 0.6 + 1.0;
-    painter.rect_filled(
-        Rect::from_min_max(
-            pos2(rect.left() + inset, rect.bottom() - 4.0),
-            pos2(rect.right() - inset, rect.bottom() - 1.5),
-        ),
-        0,
-        Color32::from_black_alpha(42),
-    );
-    painter.rect_filled(
-        Rect::from_min_max(
-            pos2(rect.left() + inset, rect.bottom() - 1.5),
-            pos2(rect.right() - inset, rect.bottom() - 0.5),
-        ),
-        0,
-        Color32::from_white_alpha(215),
-    );
 }
 
 /// Fill of a control on the glass settings page: a translucent wash with no
@@ -1375,37 +2733,66 @@ fn settings_controls(ui: &Ui) -> bool {
         .any(|layer| layer.tags().contains(SETTINGS_CONTROLS_TAG))
 }
 
-pub(crate) fn opaque_menu<R>(
+pub(crate) fn glass_menu<R>(
     popup: egui::Popup<'_>,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    glass_menu_padded(popup, 5, |ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        contents(ui)
+    })
+}
+
+pub(crate) fn glass_menu_padded<R>(
+    popup: egui::Popup<'_>,
+    margin: i8,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    glass_popup(popup, margin, None, contents)
+}
+
+pub(crate) fn glass_menu_padded_with_fill<R>(
+    popup: egui::Popup<'_>,
+    margin: i8,
+    fill: Color32,
+    contents: impl FnOnce(&mut Ui) -> R,
+) -> Option<egui::InnerResponse<R>> {
+    glass_popup(popup, margin, Some(fill), contents)
+}
+
+fn glass_popup<R>(
+    popup: egui::Popup<'_>,
+    margin: i8,
+    fill: Option<Color32>,
     contents: impl FnOnce(&mut Ui) -> R,
 ) -> Option<egui::InnerResponse<R>> {
     popup.frame(egui::Frame::NONE).show(|ui| {
         // The popup Area normally fades in. Paint the whole panel at full
-        // opacity so text from the settings panel never bleeds through.
+        // opacity so the glass fill is the only translucent layer.
         ui.set_opacity(1.0);
         let palette = Palette::get(ui);
-        let fill = if palette.dark {
-            Color32::from_rgb(22, 22, 26)
-        } else {
-            Color32::from_rgb(251, 251, 253)
-        };
-        egui::Frame::new()
-            .fill(fill)
-            .stroke(Stroke::NONE)
-            .corner_radius(2)
-            .inner_margin(4)
-            .shadow(egui::epaint::Shadow {
-                offset: [0, 4],
-                blur: 12,
-                spread: 0,
-                color: Color32::from_black_alpha(if palette.dark { 85 } else { 37 }),
-            })
+        let fill = fill.unwrap_or_else(|| theme::glass_menu(palette));
+        let painter = ui.painter().clone();
+        // Reserve a slot below every menu widget; the glass is filled in once
+        // the inner frame has measured its final rectangle.
+        let glass = painter.add(egui::Shape::Noop);
+        let framed = egui::Frame::NONE
+            .inner_margin(egui::Margin::same(margin))
             .show(ui, |ui| {
                 ui.visuals_mut().window_fill = fill;
-                ui.spacing_mut().item_spacing.y = 1.0;
                 contents(ui)
-            })
-            .inner
+            });
+        let shadow = egui::epaint::Shadow {
+            offset: [0, 5],
+            blur: 14,
+            spread: 0,
+            color: Color32::from_black_alpha(if palette.dark { 90 } else { 40 }),
+        };
+        painter.set(
+            glass,
+            theme::glass_menu_shape(framed.response.rect, 7, palette, fill, shadow),
+        );
+        framed.inner
     })
 }
 
@@ -1449,7 +2836,7 @@ pub(crate) fn settings_combo(
             ],
             Stroke::new(1.4_f32, palette.muted),
         ));
-        opaque_menu(popup, |ui| {
+        glass_menu(popup, |ui| {
             ui.set_min_width(width - 10.0);
             egui::ScrollArea::vertical()
                 .max_height(340.0)
@@ -1510,25 +2897,11 @@ pub fn combo(
             ],
             Stroke::new(1.4_f32, palette.muted),
         ));
-        popup
-            .frame(
-                egui::Frame::popup(ui.style())
-                    .inner_margin(4)
-                    .corner_radius(radius)
-                    .fill(opaque(palette.panel))
-                    .stroke(Stroke::NONE)
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 6],
-                        blur: 16,
-                        spread: 0,
-                        color: Color32::from_black_alpha(if palette.dark { 100 } else { 45 }),
-                    }),
-            )
-            .show(|ui| {
-                ui.set_width((width - 8.0).max(1.0));
-                animate_menu(ui);
-                menu(ui);
-            });
+        glass_menu_padded(popup, 4, |ui| {
+            ui.set_width((width - 8.0).max(1.0));
+            animate_menu(ui);
+            menu(ui);
+        });
         finish(ui, response, rect, radius)
     })
     .inner
@@ -1658,6 +3031,130 @@ pub fn tab(
 /// Optional icon painter callback for tab-like widgets.
 type PaintFn<'a> = &'a dyn Fn(&egui::Painter, Rect);
 
+/// A compact tag pill: no counter, no icon, just the label on the same
+/// rounded chip background as the gallery filter tabs. Used by the tag
+/// filter row and the tag editor.
+pub fn tag_pill(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    let palette = Palette::get(ui);
+    let color = if selected {
+        palette.accent
+    } else {
+        palette.text
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), color);
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(17.0 + galley.size().x, 24.0), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
+    let hover = hover(ui, &response);
+    let selected_amount =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("selected"), selected, 0.15);
+    let bg = icons::lerp_color(
+        icons::lerp_color(palette.canvas, palette.raised, hover),
+        palette.accent_tint,
+        selected_amount,
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, theme::modal::RADIUS, bg);
+    painter.galley(rect.center() - galley.size() * 0.5, galley, color);
+    finish(ui, response, rect, theme::modal::RADIUS)
+}
+
+/// A tag pill with one optional remove zone on its right. The label area
+/// toggles the tag; the `×` zone removes it and turns red under the pointer,
+/// so the two actions never read as two separate buttons.
+pub fn tag_pill_editable(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    removable: bool,
+) -> (Response, bool) {
+    let palette = Palette::get(ui);
+    let color = if selected {
+        palette.accent
+    } else {
+        palette.text
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(12.0), color);
+    let remove_width = if removable { 22.0 } else { 0.0 };
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(18.0 + galley.size().x + remove_width, 24.0),
+        Sense::click(),
+    );
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            WidgetType::SelectableLabel,
+            response.enabled(),
+            selected,
+            label,
+        )
+    });
+    let remove_rect = Rect::from_min_max(pos2(rect.right() - remove_width, rect.top()), rect.max);
+    let remove_response = removable.then(|| {
+        ui.interact(remove_rect, response.id.with("remove"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+    });
+    let pill_hover = hover(ui, &response);
+    let selected_amount =
+        ui.ctx()
+            .animate_bool_with_time(response.id.with("selected"), selected, 0.15);
+    let bg = icons::lerp_color(
+        icons::lerp_color(palette.canvas, palette.raised, pill_hover),
+        palette.accent_tint,
+        selected_amount,
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, theme::modal::RADIUS, bg);
+    painter.galley(
+        pos2(rect.left() + 9.0, rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    let mut removed = false;
+    if let Some(remove_response) = &remove_response {
+        removed = remove_response.clicked();
+        let remove_hover = hover(ui, remove_response);
+        let paint = if removed { 1.0 } else { remove_hover };
+        if paint > 0.0 {
+            painter.rect_filled(
+                remove_rect,
+                CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: theme::modal::RADIUS,
+                    se: theme::modal::RADIUS,
+                },
+                Color32::from_rgba_unmultiplied(
+                    palette.danger.r(),
+                    palette.danger.g(),
+                    palette.danger.b(),
+                    (58.0 * paint) as u8,
+                ),
+            );
+        }
+        let ink = icons::lerp_color(palette.muted, palette.danger, paint);
+        icons::paint(
+            painter,
+            Icon::Close,
+            Rect::from_center_size(remove_rect.center(), Vec2::splat(10.0)),
+            ink,
+            1.5,
+        );
+    }
+    (finish(ui, response, rect, theme::modal::RADIUS), removed)
+}
+
 pub fn filter_tab(
     ui: &mut Ui,
     label: &str,
@@ -1783,7 +3280,11 @@ fn filter_tab_impl(
         painter.rect_filled(
             rect,
             6,
-            icons::lerp_color(palette.canvas, palette.raised, 0.5),
+            icons::lerp_color(
+                icons::lerp_color(palette.canvas, Color32::BLACK, 0.18),
+                palette.raised,
+                0.5,
+            ),
         );
     } else {
         paint_filter_tab_body(
@@ -1843,8 +3344,20 @@ fn paint_filter_tab_body(
     color: Color32,
     paint_icon: Option<PaintFn<'_>>,
 ) {
+    // Chips sit a step below the canvas so the row reads as a control strip,
+    // and hover lifts them with a fuller fill instead of a barely-there wash.
+    let base = icons::lerp_color(
+        palette.canvas,
+        Color32::BLACK,
+        if palette.dark { 0.24 } else { 0.035 },
+    );
+    // Game chips are glass at rest: 75% transparent, then an opaque hover so
+    // the pointer always has a clear answer.
+    let [r, g, b, _] = base.to_srgba_unmultiplied();
+    let base = Color32::from_rgba_unmultiplied(r, g, b, 64);
+    let lit = icons::lerp_color(palette.raised, palette.text, 0.08);
     let bg = icons::lerp_color(
-        icons::lerp_color(palette.canvas, palette.raised, hover),
+        icons::lerp_color(base, lit, hover),
         palette.accent_tint,
         selected_amount,
     );
@@ -1899,87 +3412,6 @@ pub fn icon_toggle(ui: &mut Ui, value: &mut bool, icon: Icon, label: &str, size:
         1.55,
     );
     finish(ui, response, rect, 6).on_hover_text(label)
-}
-
-pub fn trim_point(ui: &mut Ui, icon: Icon, label: &str, time: &str, hint: &str) -> Response {
-    let palette = Palette::get(ui);
-    let color = if matches!(icon, Icon::MarkIn) {
-        palette.good
-    } else {
-        palette.danger
-    };
-    let (rect, response) = ui.allocate_exact_size(vec2(128.0, 28.0), Sense::click());
-    let hover = hover(ui, &response);
-    let painter = ui.painter();
-    let base = if palette.glass {
-        opaque(palette.well).gamma_multiply(0.88)
-    } else {
-        palette.well
-    };
-    painter.rect_filled(rect, 6, icons::lerp_color(base, color, 0.13 + 0.10 * hover));
-    painter.rect_stroke(
-        rect,
-        7,
-        button_border(
-            ui,
-            Stroke::new(
-                1.0_f32,
-                icons::lerp_color(palette.line, color, 0.25 + 0.35 * hover),
-            ),
-        ),
-        StrokeKind::Inside,
-    );
-    let is_in = matches!(icon, Icon::MarkIn);
-    let icon_x = if is_in {
-        rect.right() - 14.0
-    } else {
-        rect.left() + 14.0
-    };
-    icons::paint(
-        painter,
-        icon,
-        Rect::from_center_size(pos2(icon_x, rect.center().y), Vec2::splat(16.0)),
-        color,
-        1.55,
-    );
-    let label_x = if is_in { icon_x - 12.0 } else { icon_x + 12.0 };
-    painter.text(
-        pos2(label_x, rect.center().y),
-        if is_in {
-            Align2::RIGHT_CENTER
-        } else {
-            Align2::LEFT_CENTER
-        },
-        label,
-        FontId::proportional(10.0),
-        color,
-    );
-    painter.text(
-        pos2(
-            if is_in {
-                rect.left() + 5.0
-            } else {
-                rect.right() - 5.0
-            },
-            rect.center().y,
-        ),
-        if is_in {
-            Align2::LEFT_CENTER
-        } else {
-            Align2::RIGHT_CENTER
-        },
-        time,
-        FontId::monospace(11.5),
-        palette.text,
-    );
-    response.widget_info(|| {
-        WidgetInfo::labeled(
-            WidgetType::Button,
-            response.enabled(),
-            format!("{hint} · {time}"),
-        )
-    });
-    finish(ui, response, rect, 6).on_hover_text(hint)
 }
 
 pub fn choice(ui: &mut Ui, label: &str, selected: bool) -> Response {
@@ -2087,23 +3519,31 @@ pub fn paint_colored_check(
 pub fn segmented(
     ui: &mut Ui,
     options: &[&str],
-    selected: usize,
+    selected: Option<usize>,
+) -> (Option<usize>, egui::Response) {
+    segmented_sized(ui, options, selected, 26.0)
+}
+
+/// [`segmented`] at an explicit height, for rows that line up with a taller
+/// custom field beside them.
+pub fn segmented_sized(
+    ui: &mut Ui,
+    options: &[&str],
+    selected: Option<usize>,
+    height: f32,
 ) -> (Option<usize>, egui::Response) {
     let palette = Palette::get(ui);
     let width = ui.available_width();
-    let height = 26.0;
     if options.is_empty() {
         let (_rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
         return (None, response);
     }
     let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(
-            WidgetType::ComboBox,
-            response.enabled(),
-            options[selected.min(options.len() - 1)],
-        );
-        info.current_text_value = Some(options[selected.min(options.len() - 1)].to_owned());
+        let current = selected.unwrap_or(0).min(options.len() - 1);
+        let mut info =
+            WidgetInfo::labeled(WidgetType::ComboBox, response.enabled(), options[current]);
+        info.current_text_value = Some(options[current].to_owned());
         info
     });
     let painter = ui.painter();
@@ -2114,7 +3554,7 @@ pub fn segmented(
             pos2(rect.left() + index as f32 * seg_w, rect.top()),
             vec2(seg_w, height),
         );
-        let is_selected = index == selected;
+        let is_selected = selected == Some(index);
         if is_selected {
             painter.rect_filled(seg.expand(-2.0), 5, palette.control_accent);
         }
@@ -2147,21 +3587,47 @@ pub fn segmented(
 /// Settings row: the label sits on the left and the switch is pushed to the right
 /// edge, so every control in the dialog ends on the same vertical line.
 pub fn switch_row(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
+    switch_row_impl(ui, value, label, None)
+}
+
+/// A switch row whose label carries a pinned `(i)` explainer. The hint lives
+/// behind the icon instead of under the row, so the page stays scannable.
+pub fn switch_row_info(ui: &mut Ui, value: &mut bool, label: &str, tip: &str) -> Response {
+    switch_row_impl(ui, value, label, Some(tip))
+}
+
+/// A switch row with an explainer pinned beside the label: the hint lives
+/// behind the `(i)` icon and opens on hover instead of taking a line.
+pub fn switch_row_hint(ui: &mut Ui, value: &mut bool, label: &str, hint: &str) -> Response {
+    switch_row_impl(ui, value, label, Some(hint))
+}
+
+fn switch_row_impl(ui: &mut Ui, value: &mut bool, label: &str, tip: Option<&str>) -> Response {
+    switch_row_frame(ui, label, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            if let Some(tip) = tip {
+                info_button(ui, &Palette::get(ui), Palette::get(ui).accent, 20.0, tip);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                switch_impl(ui, value, label)
+            })
+            .inner
+        })
+        .inner
+    })
+}
+
+/// The shared chrome of a switch row: the hover wash behind it, sized to the
+/// row the content actually took.
+fn switch_row_frame(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> Response) -> Response {
     // The row lights up as one surface on hover: a quiet separator instead of
     // a rule under every line.
     let palette = Palette::get(ui);
     let bg = ui.painter().add(egui::Shape::Noop);
     let start = ui.cursor().top();
     let area = ui.available_rect_before_wrap();
-    let inner = ui
-        .horizontal(|ui| {
-            ui.label(label);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                switch_impl(ui, value, label)
-            })
-            .inner
-        })
-        .inner;
+    let inner = add(ui);
     let bottom = ui.cursor().top() - ui.spacing().item_spacing.y;
     let rect = Rect::from_min_max(
         pos2(area.left() - 6.0, start - 3.0),
@@ -2184,6 +3650,122 @@ pub fn switch_row(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
         );
     }
     inner
+}
+
+/// Circled `i` with a pinned explainer: clicking the icon opens the hint,
+/// clicking it again (or anywhere outside) closes it. Unlike a hover tooltip it
+/// survives the pointer leaving the icon, so a long paragraph can be read.
+pub fn info_button(
+    ui: &mut Ui,
+    palette: &Palette,
+    hover: Color32,
+    height: f32,
+    text: &str,
+) -> Response {
+    let pin_key = egui::Id::new("pinned_info_tooltip");
+    let (rect, response) = ui.allocate_exact_size(vec2(22.0, height), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Info"));
+
+    let pinned = ui
+        .ctx()
+        .data(|data| data.get_temp::<Option<egui::Id>>(pin_key))
+        .flatten();
+    if response.clicked() {
+        let next = if pinned == Some(response.id) {
+            None
+        } else {
+            Some(response.id)
+        };
+        ui.ctx().data_mut(|data| data.insert_temp(pin_key, next));
+    }
+    let is_pinned = ui
+        .ctx()
+        .data(|data| data.get_temp::<Option<egui::Id>>(pin_key))
+        .flatten()
+        == Some(response.id);
+    let ink = if response.hovered() || is_pinned {
+        hover
+    } else {
+        palette.muted
+    };
+    ui.painter()
+        .circle_stroke(rect.center(), 6.25, egui::Stroke::new(1.2_f32, ink));
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        "i",
+        egui::FontId::proportional(11.0),
+        ink,
+    );
+
+    if is_pinned {
+        let tip_rect = pinned_info_tooltip(ui, &response, palette, text);
+        let clicked = ui.input(|input| input.pointer.any_click());
+        let outside = clicked
+            && ui
+                .input(|input| input.pointer.interact_pos())
+                .is_some_and(|pos| !response.rect.contains(pos) && !tip_rect.contains(pos));
+        if outside || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            ui.ctx()
+                .data_mut(|data| data.remove_temp::<Option<egui::Id>>(pin_key));
+        }
+    }
+    response
+}
+
+fn pinned_info_tooltip(ui: &Ui, response: &Response, palette: &Palette, text: &str) -> Rect {
+    const MAX_WIDTH: f32 = 292.0;
+    const PAD_X: f32 = 12.0;
+    const PAD_TOP: f32 = 10.0;
+    const PAD_BOTTOM: f32 = 9.0;
+    const ARROW_H: f32 = 5.0;
+    let galley = ui.painter().layout(
+        text.to_owned(),
+        egui::FontId::proportional(12.0),
+        palette.text,
+        MAX_WIDTH - PAD_X * 2.0,
+    );
+    let text_size = galley.size();
+    let width = (text_size.x + PAD_X * 2.0).clamp(140.0, MAX_WIDTH);
+    let mut tooltip = egui::Tooltip::for_widget(response);
+    tooltip.popup = tooltip
+        .popup
+        .align(egui::RectAlign::TOP)
+        .align_alternatives(&[])
+        .gap(8.0)
+        .width(width)
+        .frame(egui::Frame::NONE);
+    tooltip
+        .show(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(width, PAD_TOP + text_size.y + PAD_BOTTOM + ARROW_H),
+                Sense::hover(),
+            );
+            let bubble = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - ARROW_H));
+            ui.painter()
+                .add(theme::glass_menu_surface(bubble, 7, *palette));
+            ui.painter().galley(
+                pos2(rect.left() + PAD_X, rect.top() + PAD_TOP),
+                galley,
+                palette.text,
+            );
+            let cx = rect.center().x;
+            let base = bubble.bottom() - 1.0;
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(cx - 4.0, base),
+                    pos2(cx + 4.0, base),
+                    pos2(cx, rect.bottom()),
+                ],
+                theme::glass_menu(*palette),
+                egui::Stroke::NONE,
+            ));
+            rect
+        })
+        .map(|shown| shown.inner)
+        .unwrap_or(Rect::NOTHING)
 }
 
 fn switch_impl(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
@@ -2219,88 +3801,124 @@ fn switch_impl(ui: &mut Ui, value: &mut bool, label: &str) -> Response {
 pub fn theme_switch(ui: &mut Ui, dark: bool, lang: Lang) -> Option<egui::Pos2> {
     let palette = Palette::get(ui);
     let in_settings = settings_controls(ui);
-    // In the settings dialog the segmented control is glass without a border.
-    let control = if in_settings {
-        egui::Frame::new()
-            .fill(settings_glass(palette, 0.0))
-            .corner_radius(6)
-            .inner_margin(2)
-    } else {
-        egui::Frame::new()
-            .fill(palette.well)
-            .corner_radius(6)
-            .inner_margin(2)
-            .stroke(Stroke::new(1.0_f32, palette.line))
-    };
-    let (width, height, option_height) = if in_settings {
-        (108.0, SETTINGS_CONTROL_HEIGHT, 22.0)
-    } else {
-        (110.0, TOOLBAR_HEIGHT, 25.0)
-    };
-    ui.allocate_ui_with_layout(
-        vec2(width, height),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            control
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    let mut change = None;
-                    for (is_dark, key) in [(true, "theme_dark_label"), (false, "theme_light_label")]
-                    {
-                        let selected = is_dark == dark;
-                        let label = t(lang, key);
-                        let (rect, response) =
-                            ui.allocate_exact_size(vec2(50.0, option_height), Sense::click());
-                        response.widget_info(|| {
-                            WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, label)
-                        });
-                        let painter = ui.painter();
-                        if selected || response.hovered() {
-                            painter.rect_filled(
-                                rect,
-                                4,
-                                if selected && in_settings {
-                                    palette.accent.gamma_multiply(if palette.dark {
-                                        0.45
-                                    } else {
-                                        0.18
-                                    })
-                                } else if selected {
-                                    palette.control_accent
-                                } else if in_settings {
-                                    settings_glass(palette, 1.0)
-                                } else {
-                                    palette.raised
-                                },
-                            );
-                        }
-                        let text = if selected && in_settings {
-                            if palette.dark {
-                                icons::lerp_color(palette.accent, Color32::WHITE, 0.50)
-                            } else {
-                                palette.accent
-                            }
-                        } else if selected {
-                            Color32::WHITE
-                        } else {
-                            palette.muted
-                        };
-                        painter.text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            label,
-                            FontId::proportional(12.0),
-                            text,
-                        );
-                        if finish(ui, response, rect, 4).clicked() && !selected {
-                            change = Some(rect.center());
-                        }
-                    }
-                    change
-                })
-                .inner
+    let font = FontId::proportional(12.0);
+    let options = [
+        (true, "theme_dark_label", Icon::Moon),
+        (false, "theme_light_label", Icon::Sun),
+    ];
+    let labels: Vec<String> = options
+        .iter()
+        .map(|(_, key, _)| t(lang, key).to_owned())
+        .collect();
+    let label_width = labels
+        .iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.clone(), font.clone(), palette.text)
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    const ICON: f32 = 12.0;
+    const GAP: f32 = 5.0;
+    // Every option is as wide as the longest label in the current language
+    // plus its icon and padding, so the Polish "Ciemny" is never clipped.
+    let pad = if in_settings { 8.0 } else { 10.0 };
+    let option = vec2(
+        label_width + ICON + GAP + pad * 2.0,
+        if in_settings {
+            24.0
+        } else {
+            TOOLBAR_HEIGHT - 4.0
         },
-    )
+    );
+    let margin = 2.0;
+    let spacing = 2.0;
+    let size = vec2(
+        option.x * 2.0 + spacing + margin * 2.0,
+        option.y + margin * 2.0,
+    );
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        let frame = if in_settings {
+            egui::Frame::new()
+                .fill(settings_glass(palette, 0.0))
+                .corner_radius(7)
+                .inner_margin(margin)
+        } else {
+            egui::Frame::new()
+                .fill(palette.well)
+                .corner_radius(7)
+                .inner_margin(margin)
+                .stroke(Stroke::new(1.0_f32, palette.line))
+        };
+        frame
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = spacing;
+                let (row, _) = ui
+                    .allocate_exact_size(vec2(option.x * 2.0 + spacing, option.y), Sense::hover());
+                let slot = |index: usize| {
+                    Rect::from_min_size(
+                        pos2(row.left() + index as f32 * (option.x + spacing), row.top()),
+                        option,
+                    )
+                };
+                // The active background slides to the chosen side instead of
+                // jumping, so the switch reads as one moving piece of glass.
+                let slide = ui.ctx().animate_value_with_time(
+                    ui.id().with("theme_slide"),
+                    if dark { 0.0 } else { 1.0 },
+                    0.18,
+                );
+                let (first, second) = (slot(0), slot(1));
+                let pill = Rect::from_min_max(
+                    pos2(egui::lerp(first.left()..=second.left(), slide), first.top()),
+                    pos2(
+                        egui::lerp(first.right()..=second.right(), slide),
+                        first.bottom(),
+                    ),
+                );
+                ui.painter().rect_filled(pill, 5, palette.control_accent);
+                let mut change = None;
+                for (index, (is_dark, _, icon)) in options.iter().copied().enumerate() {
+                    let label = &labels[index];
+                    let rect = slot(index);
+                    let response =
+                        ui.interact(rect, ui.id().with(("theme_option", index)), Sense::click());
+                    let selected = is_dark == dark;
+                    response.widget_info(|| {
+                        WidgetInfo::selected(
+                            WidgetType::SelectableLabel,
+                            true,
+                            selected,
+                            label.as_str(),
+                        )
+                    });
+                    let lit = hover(ui, &response);
+                    let color = if selected {
+                        Color32::WHITE
+                    } else {
+                        icons::lerp_color(palette.muted, palette.text, lit)
+                    };
+                    let icon_rect = Rect::from_center_size(
+                        pos2(rect.left() + pad + ICON * 0.5, rect.center().y),
+                        Vec2::splat(ICON),
+                    );
+                    icons::paint(ui.painter(), icon, icon_rect, color, 1.5);
+                    ui.painter().text(
+                        pos2(icon_rect.right() + GAP, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        font.clone(),
+                        color,
+                    );
+                    if response.clicked() && !selected {
+                        change = Some(rect.center());
+                    }
+                }
+                change
+            })
+            .inner
+    })
     .inner
 }
 
@@ -2435,8 +4053,14 @@ pub fn search(
 
 pub fn upload_zone(ui: &mut Ui, label: &str, hint: &str, max_width: f32, height: f32) -> Response {
     let palette = Palette::get(ui);
-    let (rect, response) = ui.allocate_exact_size(
+    let (rect, _response) = ui.allocate_exact_size(
         vec2(ui.available_width().min(max_width), height),
+        Sense::hover(),
+    );
+    let button_rect = Rect::from_center_size(rect.center() + vec2(0.0, 5.0), vec2(180.0, 42.0));
+    let response = ui.interact(
+        button_rect,
+        ui.id().with("upload_zone_button"),
         Sense::click(),
     );
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, response.enabled(), label));
@@ -2534,8 +4158,11 @@ pub fn elide_middle(text: &str, max_chars: usize) -> String {
 /// Paints the one shared thin-slider look: a 4 px track in `groove`,
 /// the filled part up to `fraction` in `fill_color`, and a round white
 /// knob (12 px, growing to 14 px at `knob_t` 1) with a subtle shadow.
-/// Used by `track_slider` (and through it the volume controls) and by
-/// the seek bars, so every slider in the app reads the same.
+/// While `marker` is set (the slider is being dragged) the knob becomes
+/// a slim 2 px line with a soft ring in that colour, so the exact
+/// position stays readable under the pointer. Used by `track_slider`
+/// (and through it the volume controls) and by the seek bars, so every
+/// slider in the app reads the same.
 pub fn thin_track(
     painter: &egui::Painter,
     track: Rect,
@@ -2543,6 +4170,7 @@ pub fn thin_track(
     fill_color: Color32,
     groove: Color32,
     knob_t: f32,
+    marker: Option<Color32>,
 ) {
     let fraction = fraction.clamp(0.0, 1.0);
     painter.rect_filled(track, 2, groove);
@@ -2554,14 +4182,97 @@ pub fn thin_track(
             fill_color,
         );
     }
-    let radius = 6.0 + knob_t;
     let center = pos2(knob_x, track.center().y);
+    if let Some(color) = marker {
+        drag_marker(painter, center, color);
+        return;
+    }
+    let radius = 6.0 + knob_t;
     painter.circle_filled(
         center + vec2(0.0, 1.5),
         radius,
         Color32::from_black_alpha(70),
     );
     painter.circle_filled(center, radius, Color32::WHITE);
+}
+
+/// The precise drag handle: a 2 px line across the track with a soft
+/// semi-transparent ring around it. A fraction of the knob's footprint,
+/// it never covers the position it marks.
+fn drag_marker(painter: &egui::Painter, center: Pos2, color: Color32) {
+    painter.circle_stroke(
+        center,
+        5.0,
+        Stroke::new(1.0_f32, color.gamma_multiply(0.35)),
+    );
+    painter.rect_filled(Rect::from_center_size(center, vec2(2.0, 14.0)), 1, color);
+}
+
+/// How much slower a value moves while Shift is held during a drag.
+const FINE_DRAG: f32 = 0.25;
+
+/// Maps a held drag on a slider track to a value: the pointer position
+/// while it moves freely, or a fourth of that speed while Shift is held.
+/// The fine mapping is anchored where Shift went down, so the value never
+/// jumps when the modifier is pressed or released mid-drag.
+pub fn dragged_value(ui: &Ui, response: &Response, track: Rect, min: f32, max: f32) -> Option<f32> {
+    let pos = response.interact_pointer_pos()?;
+    let span = track.width().max(1.0);
+    let absolute = min + ((pos.x - track.left()) / span).clamp(0.0, 1.0) * (max - min);
+    let shift = ui.input(|input| input.modifiers.shift);
+    let id = response.id.with("fine_drag");
+    if !shift || response.drag_started() {
+        ui.data_mut(|data| data.remove::<(f32, f32)>(id));
+    }
+    if !shift {
+        return Some(absolute);
+    }
+    let (anchor_x, anchor_value) =
+        ui.data_mut(|data| *data.get_temp_mut_or_insert_with(id, || (pos.x, absolute)));
+    let fine = anchor_value + (pos.x - anchor_x) / span * (max - min) * FINE_DRAG;
+    Some(fine.clamp(min.min(max), min.max(max)))
+}
+
+/// The value bubble floating above a slider handle while it is dragged:
+/// a small pill in the same face colour as the delayed hints, with a
+/// tail pointing down at the handle. Nothing is painted when not dragging.
+pub fn drag_value_bubble(ui: &Ui, slider: Rect, fraction: f32, text: &str) {
+    let palette = Palette::get(ui);
+    // A tooltip layer is not clipped by the slider's own ui: the bubble
+    // has to reach above the transport bar, even inside a capsule.
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::new("drag_value_bubble"),
+    ));
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::monospace(11.0), palette.text);
+    let size = galley.size() + vec2(14.0, 7.0);
+    const TAIL: f32 = 4.0;
+    const GAP: f32 = 4.0;
+    let fraction = fraction.clamp(0.0, 1.0);
+    let handle_x = egui::lerp(slider.left()..=slider.right(), fraction);
+    let mut center = pos2(handle_x, slider.top() - GAP - TAIL - size.y * 0.5);
+    center.x = center.x.clamp(
+        slider.left() + size.x * 0.5,
+        (slider.right() - size.x * 0.5).max(slider.left() + size.x * 0.5),
+    );
+    let bubble = Rect::from_center_size(center, size);
+    let face = if palette.dark {
+        Color32::from_rgba_unmultiplied(22, 24, 30, 242)
+    } else {
+        Color32::from_rgba_unmultiplied(250, 250, 252, 246)
+    };
+    painter.rect_filled(bubble, 6, face);
+    let tail_x = handle_x.clamp(bubble.left() + 8.0, bubble.right() - 8.0);
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(tail_x - TAIL, bubble.bottom() - 0.5),
+            pos2(tail_x + TAIL, bubble.bottom() - 0.5),
+            pos2(tail_x, bubble.bottom() + TAIL),
+        ],
+        face,
+        Stroke::NONE,
+    ));
+    painter.galley(bubble.center() - galley.size() * 0.5, galley, palette.text);
 }
 
 /// The shared thin slider as a widget (see `thin_track`): click or
@@ -2595,9 +4306,8 @@ pub fn track_slider(
     let palette = Palette::get(ui);
     let (rect, mut response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
     if response.enabled() && response.is_pointer_button_down_on() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let fraction = ((pos.x - rect.left()) / width.max(1.0)).clamp(0.0, 1.0);
-            *value = min + fraction * (max - min);
+        if let Some(dragged) = dragged_value(ui, &response, rect, min, max) {
+            *value = dragged;
             response.mark_changed();
         }
     }
@@ -2608,6 +4318,7 @@ pub fn track_slider(
         response.id.with("track_knob"),
         response.hovered() || response.dragged(),
     );
+    let dragging = response.dragged().then_some(palette.text);
     let painter = ui.painter();
     if muted {
         let (track_color, filled, knob_color) = if palette.dark {
@@ -2632,14 +4343,20 @@ pub fn track_slider(
                 filled,
             );
         }
-        painter.circle_filled(pos2(knob_x, center_y), 6.0 + hover, knob_color);
+        if dragging.is_some() {
+            drag_marker(painter, pos2(knob_x, center_y), knob_color);
+        } else {
+            painter.circle_filled(pos2(knob_x, center_y), 6.0 + hover, knob_color);
+        }
     } else {
         let groove = if palette.dark {
             Color32::from_gray(96)
         } else {
             Color32::from_gray(175)
         };
-        thin_track(painter, track, fraction, fill_color, groove, hover);
+        thin_track(
+            painter, track, fraction, fill_color, groove, hover, dragging,
+        );
     }
     if response.has_focus() {
         painter.rect_stroke(
@@ -2687,71 +4404,6 @@ impl Volume {
             0.0
         };
     }
-
-    pub fn show(&mut self, ui: &mut Ui, lang: Lang, width: f32) -> Option<f32> {
-        let palette = Palette::get(ui);
-        let before = self.percent;
-        egui::Frame::new()
-            .corner_radius(6)
-            .inner_margin(egui::Margin::symmetric(4, 0))
-            .fill(opaque(palette.panel).gamma_multiply(0.86))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    let muted = self.percent == 0.0;
-                    let label = t(lang, if muted { "unmute" } else { "mute" });
-                    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 28.0), Sense::click());
-                    if response.clicked() {
-                        self.toggle_mute();
-                    }
-                    response.widget_info(|| {
-                        WidgetInfo::selected(WidgetType::Checkbox, response.enabled(), muted, label)
-                    });
-                    let progress = ui
-                        .ctx()
-                        .animate_bool(response.id.with("mute"), self.percent == 0.0);
-                    let hovered = hover(ui, &response);
-                    ui.painter()
-                        .rect_filled(rect, 6, palette.raised.gamma_multiply(hovered));
-                    let speaker = Rect::from_center_size(rect.center(), Vec2::splat(19.0));
-                    icons::speaker(
-                        ui.painter(),
-                        speaker,
-                        palette.text,
-                        1.5,
-                        progress,
-                        icons::speaker_waves(self.percent),
-                    );
-                    finish(ui, response, rect, 6).on_hover_text(label);
-
-                    let label = t(lang, "volume");
-                    let slider = thin_slider(
-                        ui,
-                        &mut self.percent,
-                        0.0,
-                        100.0,
-                        width,
-                        palette.control_accent,
-                    );
-                    slider.widget_info(|| {
-                        WidgetInfo::slider(slider.enabled(), f64::from(self.percent), label)
-                    });
-                    slider.on_hover_text(label);
-                    ui.add_sized(
-                        [32.0, 22.0],
-                        egui::Label::new(
-                            theme::mono(format!("{:>3.0}%", self.percent))
-                                .size(11.0)
-                                .color(palette.muted),
-                        ),
-                    );
-                })
-            });
-        if self.percent > 0.0 {
-            self.last_audible = self.percent;
-        }
-        (before != self.percent).then_some(self.percent)
-    }
 }
 
 fn hover(ui: &Ui, response: &Response) -> f32 {
@@ -2760,11 +4412,15 @@ fn hover(ui: &Ui, response: &Response) -> f32 {
 }
 
 fn finish(ui: &Ui, response: Response, rect: Rect, radius: u8) -> Response {
+    finish_shaped(ui, response, rect, CornerRadius::same(radius))
+}
+
+fn finish_shaped(ui: &Ui, response: Response, rect: Rect, radius: CornerRadius) -> Response {
     if response.has_focus() {
         let palette = Palette::get(ui);
         ui.painter().rect_stroke(
             rect,
-            CornerRadius::same(radius),
+            radius,
             Stroke::new(1.5_f32, palette.accent),
             StrokeKind::Outside,
         );
@@ -2881,7 +4537,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_menu_is_opaque_and_applies_its_selection() {
+    fn settings_menu_is_glass_and_applies_its_selection() {
         let ctx = egui::Context::default();
         theme::configure(&ctx, true, true, theme::Accent::Blue);
         let mut selected = false;
@@ -2919,9 +4575,12 @@ mod tests {
         let _ = frame(click(pos2(35.0, 20.0), true));
         let _ = frame(click(pos2(35.0, 20.0), false));
         let rendered = frame(vec![]);
+        let glass = theme::glass_menu(theme::Palette::for_context(&ctx, true));
         assert!(rendered.shapes.iter().any(|shape| match &shape.shape {
-            Shape::Rect(rect) => rect.fill == Color32::from_rgb(22, 22, 26),
-            Shape::Vec(shapes) => shapes.iter().any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == Color32::from_rgb(22, 22, 26))),
+            Shape::Rect(rect) => rect.fill == glass,
+            Shape::Vec(shapes) => shapes
+                .iter()
+                .any(|shape| matches!(shape, Shape::Rect(rect) if rect.fill == glass)),
             _ => false,
         }));
         let option = rendered
@@ -2954,5 +4613,110 @@ mod tests {
             });
         }
         assert!(positions.windows(2).all(|pair| pair[0] == pair[1]));
+    }
+
+    #[test]
+    fn glass_actions_are_lit_from_the_top_and_carry_no_full_border() {
+        let palette = Palette::for_context(&egui::Context::default(), true);
+        // Primary: the accent is lighter at the top than at the bottom, and
+        // hovering only lifts the face further.
+        let (top, bottom) = glass_action_wash(BtnKind::GlassActionPrimary, palette, 0.0);
+        assert!(top.r() > bottom.r(), "{top:?} vs {bottom:?}");
+        assert!(top.g() > bottom.g(), "{top:?} vs {bottom:?}");
+        assert!(top.b() > bottom.b(), "{top:?} vs {bottom:?}");
+        let (lit_top, _) = glass_action_wash(BtnKind::GlassActionPrimary, palette, 1.0);
+        assert!(lit_top.b() > top.b(), "hover should lift the accent");
+        // Secondary: dark glass, lighter on top, and translucent so the sheet
+        // underneath still shows through.
+        let (top, bottom) = glass_action_wash(BtnKind::GlassActionSecondary, palette, 0.0);
+        assert!(top.r() > bottom.r(), "{top:?} vs {bottom:?}");
+        assert!(top.b() > bottom.b(), "{top:?} vs {bottom:?}");
+        assert!(bottom.a() < 255);
+        let (lit_top, _) = glass_action_wash(BtnKind::GlassActionSecondary, palette, 1.0);
+        assert!(lit_top.b() > top.b(), "hover should lift the glass");
+        // The rim is a top-edge light only: every point of it sits on the top
+        // half of the button, so nothing traces the sides or the bottom.
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(160.0, 34.0));
+        let rim = top_rim(
+            rect,
+            0.0,
+            glass_action_rim(BtnKind::GlassActionSecondary, palette, 0.0),
+        );
+        let points = match rim {
+            Shape::Path(path) => path.points,
+            other => panic!("rim should be a path, got {other:?}"),
+        };
+        assert!(points.len() > 2);
+        assert!(points.iter().all(|point| point.y <= rect.center().y));
+        assert!(points
+            .iter()
+            .any(|point| (point.y - rect.top()).abs() <= 1.0));
+        // The danger face keeps the same top-edge rim but tints it red, and
+        // its label is red too, so a delete never reads as a neutral action.
+        let danger = glass_action_rim(BtnKind::GlassActionDanger, palette, 0.0);
+        assert!(danger.r() > danger.b(), "{danger:?}");
+        let danger_text = glass_action_color(BtnKind::GlassActionDanger, palette);
+        assert!(danger_text.r() > danger_text.b(), "{danger_text:?}");
+        // The quiet face is the most transparent of the glass actions, so a
+        // tile between two labelled buttons stays in the background.
+        let (quiet, _) = glass_action_wash(BtnKind::GlassActionQuiet, palette, 0.0);
+        assert!(quiet.a() < 60, "{quiet:?}");
+    }
+
+    #[test]
+    fn shift_slows_a_drag_from_where_it_was_pressed() {
+        use egui::{Event, Modifiers, PointerButton, RawInput};
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let frame = |time: &mut f64, x: f32, shift: bool, pressed: Option<bool>| {
+            *time += 0.1;
+            let modifiers = Modifiers {
+                shift,
+                ..Modifiers::NONE
+            };
+            let mut events = vec![Event::PointerMoved(pos2(x, 12.0))];
+            if let Some(pressed) = pressed {
+                events.push(Event::PointerButton {
+                    pos: pos2(x, 12.0),
+                    pressed,
+                    button: PointerButton::Primary,
+                    modifiers,
+                });
+            }
+            let mut value = None;
+            let _ = ctx.run(
+                RawInput {
+                    time: Some(*time),
+                    modifiers,
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        let (rect, response) =
+                            ui.allocate_exact_size(vec2(200.0, 24.0), Sense::click_and_drag());
+                        if response.is_pointer_button_down_on() {
+                            value = dragged_value(ui, &response, rect, 0.0, 100.0);
+                        }
+                    });
+                },
+            );
+            value
+        };
+        // The widget has to exist for one frame before it can be pressed.
+        let _ = frame(&mut time, 0.0, false, None);
+        let _ = frame(&mut time, 100.0, false, Some(true));
+        let at_120 = frame(&mut time, 120.0, false, None).expect("dragged");
+        // Shift is pressed mid-drag: the value does not jump...
+        let at_140 = frame(&mut time, 140.0, true, None).expect("dragged");
+        assert_eq!(at_140, at_120 + 10.0);
+        // ...and the next 40 px only cover a quarter of the track: 5
+        // instead of the 20 the free drag would cover.
+        let fine = frame(&mut time, 180.0, true, None).expect("dragged");
+        assert_eq!(fine, at_140 + 5.0);
+        // Releasing Shift resumes the absolute mapping.
+        let free = frame(&mut time, 180.0, false, None).expect("dragged");
+        assert_eq!(free, at_120 + 30.0);
+        let _ = frame(&mut time, 180.0, false, Some(false));
     }
 }

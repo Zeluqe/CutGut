@@ -478,9 +478,9 @@ impl KeyboardEditor {
                 // the whole editor away. Esc / X / Back leave it.
                 let sheet_width = (screen.width() * 0.9).clamp(700.0, 1180.0);
                 let content_height = CONTENT_HEIGHT.min(screen.height() - 48.0).max(430.0);
-                let inner = egui::Frame::new()
+                egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(20, 18))
-                    .corner_radius(16)
+                    .corner_radius(theme::modal::RADIUS)
                     .fill(sheet_fill(palette))
                     .show(ui, |ui| {
                         ui.set_width(sheet_width);
@@ -511,7 +511,6 @@ impl KeyboardEditor {
                             },
                         );
                     });
-                theme::paint_glass_rim(ui.painter(), inner.response.rect, 16, palette);
             });
         if close {
             self.open = false;
@@ -907,7 +906,7 @@ impl KeyboardEditor {
     ) {
         let card = egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(12, 10))
-            .corner_radius(10)
+            .corner_radius(theme::modal::RADIUS)
             .fill(card_fill(palette));
         card.show(ui, |ui| {
             ui.set_width(262.0);
@@ -1090,7 +1089,7 @@ impl KeyboardEditor {
     ) {
         let card = egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(12, 10))
-            .corner_radius(10)
+            .corner_radius(theme::modal::RADIUS)
             .fill(card_fill(palette));
         card.show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1490,7 +1489,7 @@ impl KeyboardEditor {
     ) {
         let card = egui::Frame::new()
             .inner_margin(egui::Margin::symmetric(12, 10))
-            .corner_radius(10)
+            .corner_radius(theme::modal::RADIUS)
             .fill(card_fill(palette));
         card.show(ui, |ui| {
             ui.set_width(ui.available_width());

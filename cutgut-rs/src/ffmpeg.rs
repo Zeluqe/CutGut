@@ -437,8 +437,8 @@ pub struct ProgressUpdate {
 // Encoder detection
 // ---------------------------------------------------------------------------
 
-fn support_cache() -> &'static Mutex<HashMap<String, bool>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new();
+fn support_cache() -> &'static Mutex<HashMap<String, Result<(), String>>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Result<(), String>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -447,10 +447,15 @@ fn nvenc_cache() -> &'static Mutex<HashMap<String, Vec<String>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Verifies an encoder by actually encoding a single 256x256 frame.
-pub fn test_encoder_support(encoder_name: &str) -> bool {
+/// Verifies an encoder by actually encoding a single 256x256 frame, in the
+/// same 8-bit 4:2:0 format every export asks for: NVENC refuses anything
+/// else ("YUV444P not supported", "No capable devices found"), so probing
+/// without `-pix_fmt` can veto a GPU that encodes fine.
+///
+/// A failure carries the encoder's own last words rather than a bare "no".
+pub fn probe_encoder(encoder_name: &str) -> Result<(), String> {
     if let Some(value) = support_cache().lock().unwrap().get(encoder_name) {
-        return *value;
+        return value.clone();
     }
 
     let args: Vec<String> = [
@@ -460,6 +465,8 @@ pub fn test_encoder_support(encoder_name: &str) -> bool {
         "lavfi",
         "-i",
         "color=c=black:s=256x256:d=0.04",
+        "-pix_fmt",
+        "yuv420p",
         "-c:v",
         encoder_name,
         "-f",
@@ -470,21 +477,73 @@ pub fn test_encoder_support(encoder_name: &str) -> bool {
     .map(|s| s.to_string())
     .collect();
 
-    let supported = match run_process_timeout_capped(
+    let result = match run_process_timeout_capped(
         &ffmpeg_path(),
         &args,
         SUPPORT_PROBE_TIMEOUT,
         SUPPORT_OUTPUT_CAP_BYTES,
     ) {
-        Ok(out) => out.status.success(),
-        Err(_) => false,
+        Ok(out) if out.status.success() => Ok(()),
+        Ok(out) => Err(probe_failure_reason(&String::from_utf8_lossy(&out.stderr))),
+        Err(error) => Err(error),
     };
 
     support_cache()
         .lock()
         .unwrap()
-        .insert(encoder_name.to_string(), supported);
-    supported
+        .insert(encoder_name.to_string(), result.clone());
+    result
+}
+
+pub fn test_encoder_support(encoder_name: &str) -> bool {
+    probe_encoder(encoder_name).is_ok()
+}
+
+/// One line of FFmpeg's own stderr for a failed probe: the encoder's
+/// complaint ("failed", "not supported", …) beats the generic trailer.
+fn probe_failure_reason(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let line = lines
+        .iter()
+        .rev()
+        .find(|line| {
+            let lower = line.to_ascii_lowercase();
+            lower.contains("failed")
+                || lower.contains("not supported")
+                || lower.contains("no capable")
+        })
+        .or_else(|| {
+            lines
+                .iter()
+                .rev()
+                .find(|line| line.to_ascii_lowercase().contains("error"))
+        })
+        .or_else(|| lines.last())
+        .copied()
+        .unwrap_or("ffmpeg gave no reason");
+    // Strip FFmpeg's "[av1_nvenc @ 0x…] " prefix.
+    let line = match line.find("] ") {
+        Some(index) if line.starts_with('[') => &line[index + 2..],
+        _ => line,
+    };
+    let short: String = line.chars().take(160).collect();
+    if short.len() < line.len() {
+        format!("{short}…")
+    } else {
+        short
+    }
+}
+
+/// Why a hardware encoder was passed over, in one line.
+fn encoder_unavailable(encoder: &str) -> String {
+    match probe_encoder(encoder) {
+        Err(reason) => format!("{encoder}: {reason}"),
+        Ok(()) => format!("{encoder} unavailable"),
+    }
 }
 
 pub fn check_nvenc_support() -> bool {
@@ -589,6 +648,8 @@ pub fn get_nvenc_quality_options(encoder_name: &str, speed: &str) -> Vec<String>
             "lavfi",
             "-i",
             "color=c=black:s=256x256:d=0.04",
+            "-pix_fmt",
+            "yuv420p",
             "-c:v",
             encoder_name,
         ]
@@ -642,8 +703,10 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                     false,
                     prefer_hardware,
                     prefer_hardware.then(|| {
-                        "GPU does not support hardware AV1 encoding — using CPU (libsvtav1)."
-                            .to_string()
+                        format!(
+                            "GPU does not support hardware AV1 encoding ({}) — using CPU (libsvtav1).",
+                            encoder_unavailable("av1_nvenc")
+                        )
                     }),
                 );
             }
@@ -678,8 +741,10 @@ pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) ->
                     false,
                     prefer_hardware,
                     prefer_hardware.then(|| {
-                        "GPU does not support hardware HEVC encoding — using CPU (libx265)."
-                            .to_string()
+                        format!(
+                            "GPU does not support hardware HEVC encoding ({}) — using CPU (libx265).",
+                            encoder_unavailable("hevc_nvenc")
+                        )
                     }),
                 );
             }
@@ -1699,6 +1764,9 @@ pub fn encode_video_with_game_mode(
         }
         mux_args.extend(["-metadata".into(), format!("cutgut_game={game}")]);
     }
+    // Standard container tag marking an edited export (0.4.1+). Harmless
+    // for containers that ignore unknown metadata keys.
+    mux_args.extend(["-metadata".into(), "comment=cutgut:edited".to_string()]);
     mux_args.push(temp_output.to_string_lossy().into_owned());
     let stats_base = std::env::temp_dir().join(format!("cg_stats_{tag}"));
 
@@ -2227,6 +2295,7 @@ pub fn encode_audio_mode(
                 args.extend(["-vbr".into(), "on".into()]);
             }
             args.extend(container_mux_args(&temp_output.to_string_lossy()));
+            args.extend(["-metadata".into(), "comment=cutgut:edited".to_string()]);
             args.push(temp_output.to_string_lossy().to_string());
 
             run_ffmpeg_progress(
@@ -2440,6 +2509,16 @@ pub fn cleanup_source_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_failure_reason_prefers_the_encoder_complaint() {
+        let stderr = "[av1_nvenc @ 0x1] YUV444P not supported\n\
+                      [vost#0:0/av1_nvenc @ 0x2] Error while opening encoder - maybe incorrect parameters.\n";
+        assert_eq!(probe_failure_reason(stderr), "YUV444P not supported");
+        // With nothing specific, the trailer or the last line still speaks.
+        assert_eq!(probe_failure_reason("something broke\n"), "something broke");
+        assert_eq!(probe_failure_reason("  "), "ffmpeg gave no reason");
+    }
 
     #[test]
     fn stderr_tail_never_splits_a_multibyte_character() {

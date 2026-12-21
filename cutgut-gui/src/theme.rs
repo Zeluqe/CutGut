@@ -371,8 +371,15 @@ fn configure_visuals(style: &mut egui::Style, palette: Palette, control_radius: 
     visuals.hyperlink_color = palette.accent;
     visuals.warn_fg_color = palette.accent;
     visuals.error_fg_color = palette.danger;
-    visuals.selection.bg_fill = palette.accent_tint;
-    visuals.selection.stroke = Stroke::new(1.0_f32, palette.accent);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
+        palette.control_accent.r(),
+        palette.control_accent.g(),
+        palette.control_accent.b(),
+        140,
+    );
+    // Selected text keeps a readable colour; width 0 removes the 1 px focus
+    // outline TextEdit would otherwise draw from this stroke.
+    visuals.selection.stroke = Stroke::new(0.0_f32, palette.text);
     visuals.window_corner_radius = CornerRadius::same(8);
     visuals.menu_corner_radius = CornerRadius::same(8);
     visuals.window_stroke = Stroke::NONE;
@@ -430,6 +437,288 @@ pub fn opaque_window_fill(style: &egui::Style) -> Color32 {
 
 pub fn dialog(style: &egui::Style) -> Frame {
     Frame::window(style).inner_margin(5).corner_radius(8)
+}
+
+/// The one sheet used by every modal: body, header, recessed fields and flat
+/// controls. Dark values are the product palette; light values are derived
+/// from the active theme so the light appearance keeps its contrast.
+pub mod modal {
+    use super::Palette;
+    use eframe::egui::Color32;
+
+    pub const RADIUS: u8 = 7;
+    pub const HEADER_HEIGHT: f32 = 40.0;
+    pub const FOOTER_HEIGHT: f32 = 40.0;
+    pub const PAD: i8 = 14;
+
+    fn rgb(r: u8, g: u8, b: u8) -> Color32 {
+        Color32::from_rgb(r, g, b)
+    }
+
+    fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    }
+
+    pub fn body(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgba(30, 30, 36, 216)
+        } else {
+            rgba(251, 251, 252, 236)
+        }
+    }
+
+    pub fn header(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgba(44, 44, 52, 222)
+        } else {
+            rgba(233, 235, 239, 240)
+        }
+    }
+
+    pub fn field(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(16, 16, 20)
+        } else {
+            rgb(245, 246, 248)
+        }
+    }
+
+    pub fn field_hover(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(22, 22, 28)
+        } else {
+            rgb(238, 240, 244)
+        }
+    }
+
+    pub fn control(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(52, 52, 62)
+        } else {
+            rgb(225, 227, 232)
+        }
+    }
+
+    pub fn control_hover(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(68, 68, 80)
+        } else {
+            rgb(213, 216, 222)
+        }
+    }
+
+    pub fn section(palette: Palette) -> Color32 {
+        if palette.dark {
+            rgb(190, 194, 204)
+        } else {
+            palette.muted
+        }
+    }
+}
+
+/// Shared glass for menus and popups: dark enough that their labels stay
+/// crisp over a bright wallpaper, yet translucent enough to read as a pane.
+pub fn glass_menu(palette: Palette) -> Color32 {
+    if palette.dark {
+        // Deeper than the old wash: menus sit over a busy gallery, so the
+        // pane needs enough body to keep light labels crisp without turning
+        // into an opaque slab.
+        Color32::from_rgba_unmultiplied(12, 12, 16, 232)
+    } else {
+        Color32::from_rgba_unmultiplied(248, 248, 251, 238)
+    }
+}
+
+/// The painted glass surface: translucent fill, a light falloff from the top,
+/// an accent sheen, a darker foot and a one-pixel rim that follows only the top
+/// corners. There is deliberately no full outline.
+pub fn glass_menu_surface(rect: Rect, radius: u8, palette: Palette) -> egui::Shape {
+    glass_menu_surface_with_fill(rect, radius, palette, glass_menu(palette))
+}
+
+/// Same layers as [`glass_menu_surface`], over a caller-supplied base fill.
+/// Used by sheets that need a deeper tint than an ordinary menu.
+pub fn glass_menu_surface_with_fill(
+    rect: Rect,
+    radius: u8,
+    palette: Palette,
+    fill: Color32,
+) -> egui::Shape {
+    let mut shapes = Vec::with_capacity(6);
+    shapes.push(egui::Shape::rect_filled(
+        rect,
+        CornerRadius::same(radius),
+        fill,
+    ));
+    let light = Color32::from_white_alpha(if palette.dark { 16 } else { 40 });
+    let light_reach = (rect.height() * 0.62).clamp(22.0, 120.0).min(rect.height());
+    shapes.push(rounded_vertical_gradient(
+        Rect::from_min_size(rect.min, vec2(rect.width(), light_reach)),
+        CornerRadius::same(radius),
+        light,
+        Color32::TRANSPARENT,
+        true,
+        false,
+    ));
+    shapes.push(glass_sheen(rect, radius, palette));
+    let shade = Color32::from_black_alpha(if palette.dark { 22 } else { 11 });
+    let shade_reach = (rect.height() * 0.48).clamp(16.0, 92.0).min(rect.height());
+    shapes.push(rounded_vertical_gradient(
+        Rect::from_min_max(
+            pos2(rect.left(), rect.bottom() - shade_reach),
+            rect.right_bottom(),
+        ),
+        CornerRadius::same(radius),
+        Color32::TRANSPARENT,
+        shade,
+        false,
+        true,
+    ));
+    shapes.push(glass_top_rim(rect, f32::from(radius), palette));
+    egui::Shape::Vec(shapes)
+}
+
+/// Complete glass including its shadow, over a caller-supplied base fill.
+pub fn glass_menu_shape(
+    rect: Rect,
+    radius: u8,
+    palette: Palette,
+    fill: Color32,
+    shadow: egui::epaint::Shadow,
+) -> egui::Shape {
+    let surface = glass_menu_surface_with_fill(rect, radius, palette, fill);
+    if shadow == egui::epaint::Shadow::NONE {
+        return surface;
+    }
+    let mut layers = match surface {
+        egui::Shape::Vec(layers) => layers,
+        other => vec![other],
+    };
+    layers.insert(
+        0,
+        egui::Shape::Rect(shadow.as_shape(rect, CornerRadius::same(radius))),
+    );
+    egui::Shape::Vec(layers)
+}
+
+fn color_lerp(from: Color32, to: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| {
+        (a as f32 + (b as f32 - a as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgba_premultiplied(
+        mix(from.r(), to.r()),
+        mix(from.g(), to.g()),
+        mix(from.b(), to.b()),
+        mix(from.a(), to.a()),
+    )
+}
+
+/// A vertical wash that follows the rounded corners it touches.
+///
+/// A plain rectangle mesh is what made the microphone dropdown show square
+/// light in its rounded corners: the gradient ignored the pane's outline.
+/// Rows are inset by the corner circle's own x at that height, so the wash
+/// ends exactly on the rounded edge without clipping the widget behind it.
+fn rounded_vertical_gradient(
+    rect: Rect,
+    radius: CornerRadius,
+    top: Color32,
+    bottom: Color32,
+    round_top: bool,
+    round_bottom: bool,
+) -> egui::Shape {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return egui::Shape::Noop;
+    }
+    let clamp = |value: u8| {
+        (f32::from(value))
+            .min(rect.width() * 0.5)
+            .min(rect.height() * 0.5)
+    };
+    let (nw, ne, sw, se) = (
+        if round_top { clamp(radius.nw) } else { 0.0 },
+        if round_top { clamp(radius.ne) } else { 0.0 },
+        if round_bottom { clamp(radius.sw) } else { 0.0 },
+        if round_bottom { clamp(radius.se) } else { 0.0 },
+    );
+    let inset = |corner: f32, distance: f32| {
+        if corner <= 0.0 || distance >= corner {
+            0.0
+        } else {
+            corner
+                - (corner * corner - (corner - distance).powi(2))
+                    .max(0.0)
+                    .sqrt()
+        }
+    };
+    let steps = (rect.height().ceil() as usize).clamp(2, 128);
+    let mut mesh = egui::Mesh::default();
+    for step in 0..=steps {
+        let t = step as f32 / steps as f32;
+        let y = rect.top() + rect.height() * t;
+        let from_top = y - rect.top();
+        let from_bottom = rect.bottom() - y;
+        let left = rect.left() + inset(nw, from_top).max(inset(sw, from_bottom));
+        let right = rect.right() - inset(ne, from_top).max(inset(se, from_bottom));
+        let color = color_lerp(top, bottom, t);
+        mesh.colored_vertex(pos2(left.max(rect.left()), y), color);
+        mesh.colored_vertex(pos2(right.min(rect.right()), y), color);
+    }
+    for step in 0..steps {
+        let base = (step * 2) as u32;
+        mesh.add_triangle(base, base + 1, base + 3);
+        mesh.add_triangle(base, base + 3, base + 2);
+    }
+    egui::Shape::mesh(mesh)
+}
+
+/// The same vertical wash the menus use, exposed for the glass action
+/// buttons: a button and a popup should fade at the same rate.
+pub(crate) fn vertical_wash(
+    rect: Rect,
+    radius: CornerRadius,
+    top: Color32,
+    bottom: Color32,
+) -> egui::Shape {
+    rounded_vertical_gradient(
+        rect,
+        radius,
+        top,
+        bottom,
+        radius.nw > 0 || radius.ne > 0,
+        radius.sw > 0 || radius.se > 0,
+    )
+}
+
+/// A one-pixel highlight along the top edge and the upper half of both corners.
+fn glass_top_rim(rect: Rect, radius: f32, palette: Palette) -> egui::Shape {
+    let rect = rect.shrink(0.5);
+    let radius = (radius - 0.5)
+        .max(0.0)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    let steps = 6;
+    let mut points = Vec::with_capacity(steps * 2 + 2);
+    let left = pos2(rect.left() + radius, rect.top() + radius);
+    for step in 0..=steps {
+        let angle = std::f32::consts::PI + std::f32::consts::FRAC_PI_2 * step as f32 / steps as f32;
+        points.push(left + vec2(angle.cos(), angle.sin()) * radius);
+    }
+    let right = pos2(rect.right() - radius, rect.top() + radius);
+    for step in 0..=steps {
+        let angle =
+            std::f32::consts::PI * 1.5 + std::f32::consts::FRAC_PI_2 * step as f32 / steps as f32;
+        points.push(right + vec2(angle.cos(), angle.sin()) * radius);
+    }
+    let highlight = if palette.dark {
+        Color32::from_white_alpha(52)
+    } else {
+        Color32::from_white_alpha(190)
+    };
+    egui::Shape::line(points, Stroke::new(1.0_f32, highlight))
 }
 
 /// Settings glass: the dialog is a translucent sheet over the blurred gallery,
@@ -503,57 +792,34 @@ pub fn glass_edge(palette: Palette, alpha: u8) -> Color32 {
     }
 }
 
-/// Paints the rim of a glass surface: a faint outline, a bright reflection on
-/// the top edge and an almost invisible bottom edge.
-pub fn paint_glass_rim(painter: &egui::Painter, rect: Rect, radius: u8, palette: Palette) {
-    let inset = f32::from(radius) * 0.5;
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(
-            1.0_f32,
-            glass_edge(palette, if palette.dark { 34 } else { 26 }),
-        ),
-        egui::StrokeKind::Inside,
-    );
-    let top = Rect::from_min_max(
-        pos2(rect.left() + inset, rect.top() + 0.5),
-        pos2(rect.right() - inset, rect.top() + 1.5),
-    );
-    painter.rect_filled(
-        top,
-        0,
-        glass_edge(palette, if palette.dark { 58 } else { 40 }),
-    );
-    let bottom = Rect::from_min_max(
-        pos2(rect.left() + inset, rect.bottom() - 1.5),
-        pos2(rect.right() - inset, rect.bottom() - 0.5),
-    );
-    painter.rect_filled(
-        bottom,
-        0,
-        glass_edge(palette, if palette.dark { 8 } else { 6 }),
-    );
-}
-
 /// A single faint wash of the accent across the top edge of the sheet.
 ///
 /// Glass catches light from above; it does not grow coloured blobs in its
 /// middle. One linear falloff is enough to make the pane read as a material.
-pub fn glass_sheen(rect: Rect, palette: Palette) -> egui::Shape {
+pub fn glass_sheen(rect: Rect, radius: u8, palette: Palette) -> egui::Shape {
     let tint = palette
         .accent
         .gamma_multiply(if palette.dark { 0.045 } else { 0.015 });
     let reach = (rect.height() * 0.30).clamp(96.0, 210.0);
     let strip = Rect::from_min_size(rect.min, vec2(rect.width(), reach));
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(strip.left_top(), tint);
-    mesh.colored_vertex(strip.right_top(), tint);
-    mesh.colored_vertex(strip.right_bottom(), Color32::TRANSPARENT);
-    mesh.colored_vertex(strip.left_bottom(), Color32::TRANSPARENT);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    egui::Shape::mesh(mesh)
+    rounded_vertical_gradient(
+        strip,
+        CornerRadius::same(radius),
+        tint,
+        Color32::TRANSPARENT,
+        true,
+        false,
+    )
+}
+
+/// Top light for a small glass control (modal buttons, chips): a white wash
+/// that follows the control's own corner radii and fades out before the middle.
+/// It is intentionally weaker than the menu's light so labels keep contrast.
+pub fn glass_gloss(rect: Rect, radius: CornerRadius, palette: Palette) -> egui::Shape {
+    let light = Color32::from_white_alpha(if palette.dark { 15 } else { 42 });
+    let reach = (rect.height() * 0.55).clamp(6.0, rect.height());
+    let strip = Rect::from_min_size(rect.min, vec2(rect.width(), reach));
+    rounded_vertical_gradient(strip, radius, light, Color32::TRANSPARENT, true, false)
 }
 
 /// Grain for the sheet: a 128 px monochrome tile, repeated without stretching.
@@ -917,6 +1183,19 @@ pub struct Background {
         std::sync::mpsc::Receiver<Result<PathBuf, String>>,
     )>,
     custom_error: Option<String>,
+    /// Full-resolution pixels of the still background, kept so a blur change
+    /// re-blurs them instead of re-decoding the preset.
+    source: Option<(&'static str, egui::ColorImage)>,
+    /// Blurred copy of `source`, with the preset and radius it was made for.
+    blur_texture: Option<(&'static str, u8, egui::TextureHandle)>,
+    /// Blur running on a worker: radius and the channel its pixels arrive on.
+    blur_job: Option<(u8, std::sync::mpsc::Receiver<egui::ColorImage>)>,
+    /// Radius the slider last asked for and when it did, so the worker starts
+    /// only after the drag settles.
+    blur_wanted: u8,
+    blur_since: Option<std::time::Instant>,
+    /// Radius the running animated loop was blurred with.
+    motion_blur: u8,
 }
 
 pub struct RecentBackground {
@@ -1058,6 +1337,11 @@ impl Background {
         self.motion_file = None;
         self.built_in_loop = false;
         self.recent_previews = None;
+        self.source = None;
+        self.blur_texture = None;
+        self.blur_job = None;
+        self.blur_wanted = u8::MAX;
+        self.blur_since = None;
     }
 
     fn stop_motion(&mut self) {
@@ -1066,11 +1350,22 @@ impl Background {
         self.motion_started = false;
     }
 
-    pub fn paint(&mut self, ctx: &egui::Context, selected: &str, dark: bool) {
+    pub fn paint(
+        &mut self,
+        ctx: &egui::Context,
+        selected: &str,
+        dark: bool,
+        opacity: u8,
+        blur: u8,
+    ) {
         self.poll_custom_job(ctx);
         let preset = background_preset(selected);
+        // The slider fades the whole layer, image and veil together, so a low
+        // value reads as a faint background instead of a dark one.
+        let fade = (opacity.min(100) as f32 / 100.0).clamp(0.0, 1.0);
         let opacity =
-            ctx.animate_bool_with_time(egui::Id::new("background_preset"), preset.is_some(), 0.24);
+            ctx.animate_bool_with_time(egui::Id::new("background_preset"), preset.is_some(), 0.24)
+                * fade;
         if opacity <= 0.0 {
             self.texture = None;
             self.stop_motion();
@@ -1081,6 +1376,11 @@ impl Background {
         if let Some(preset) = preset {
             if self.texture.as_ref().is_none_or(|(id, _)| *id != preset.id) {
                 self.stop_motion();
+                // A blur belongs to the image it was made from.
+                self.blur_texture = None;
+                self.blur_job = None;
+                self.blur_wanted = u8::MAX;
+                self.blur_since = None;
                 self.built_in_loop = false;
                 let active = preset.active_recent();
                 self.motion_file = active.as_ref().and_then(|entry| {
@@ -1107,19 +1407,27 @@ impl Background {
                         self.built_in_loop = true;
                     }
                 }
-                let pixels = match custom.or_else(|| {
+                let loaded = custom.or_else(|| {
                     preset.jpeg_bytes().and_then(|bytes| {
                         image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()
                     })
-                }) {
+                });
+                let pixels = match loaded {
                     Some(image) => {
                         let image = image.into_rgba8();
-                        egui::ColorImage::from_rgba_unmultiplied(
+                        let pixels = egui::ColorImage::from_rgba_unmultiplied(
                             [image.width() as usize, image.height() as usize],
                             image.as_raw(),
-                        )
+                        );
+                        self.source = Some((preset.id, pixels.clone()));
+                        pixels
                     }
-                    None => egui::ColorImage::filled([1, 1], Palette::new(dark).canvas),
+                    None => {
+                        // No still frame (an animated-only preset): the blur
+                        // follows the motion frames instead.
+                        self.source = None;
+                        egui::ColorImage::filled([1, 1], Palette::new(dark).canvas)
+                    }
                 };
                 self.texture = Some((
                     preset.id,
@@ -1137,6 +1445,12 @@ impl Background {
         // at full speed. Stopping the loop lets the app go idle instead.
         let inactive =
             ctx.input(|input| input.viewport().minimized.unwrap_or(false) || !input.focused);
+        // A blurred frame is a different size than a sharp one: restart the
+        // loop so every texture in it is rebuilt at the new size.
+        if self.motion.is_some() && self.motion_blur != blur {
+            self.stop_motion();
+        }
+        self.motion_blur = blur;
         if inactive {
             self.stop_motion();
         } else if let Some((path, _)) = &self.motion_file {
@@ -1149,6 +1463,15 @@ impl Background {
                 }
             });
             if let Some(frame) = motion.poll(ctx) {
+                // A still frame is blurred once on a worker; the animated loop
+                // has to redo it per frame, so it blurs a half-size copy: the
+                // blur is what hides the lost detail, and the cost drops with
+                // the square of the downscale.
+                let frame = if blur > 0 {
+                    blur_image(&frame, blur as usize, 2)
+                } else {
+                    frame
+                };
                 if let Some((_, texture)) = &mut self.texture {
                     if interpolate && self.motion_started {
                         if let Some(next) = &mut self.next_motion_texture {
@@ -1171,7 +1494,11 @@ impl Background {
                 mix = motion.interpolate(ctx);
             }
         }
-        let Some((_, texture)) = &self.texture else {
+        let motion_running = self.motion.is_some();
+        if !motion_running {
+            self.sync_blur(ctx, preset.map(|preset| preset.id), blur);
+        }
+        let Some((preset_id, texture)) = &self.texture else {
             return;
         };
         let area = ctx.content_rect();
@@ -1180,8 +1507,18 @@ impl Background {
             let canvas = Palette::new(dark).canvas;
             painter.rect_filled(area, 0, canvas);
             let tint = Color32::from_white_alpha((255.0 * opacity).round() as u8);
+            // Once the blurred copy is ready it stands in for the still image,
+            // stretched to the window like the original.
+            let image = match &self.blur_texture {
+                Some((blur_id, _, blurred))
+                    if blur > 0 && !motion_running && blur_id == preset_id =>
+                {
+                    blurred.id()
+                }
+                _ => texture.id(),
+            };
             painter.image(
-                texture.id(),
+                image,
                 area,
                 Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
                 tint,
@@ -1207,6 +1544,171 @@ impl Background {
             );
         }
     }
+
+    /// Keeps the blurred copy of the still background in step with the slider:
+    /// the worker starts only once the value has rested for a moment, and its
+    /// result is cached, so the image is never blurred again while the radius
+    /// stays the same.
+    fn sync_blur(&mut self, ctx: &egui::Context, id: Option<&'static str>, blur: u8) {
+        if let Some((radius, rx)) = self.blur_job.take() {
+            match rx.try_recv() {
+                Ok(pixels) => {
+                    let texture =
+                        ctx.load_texture("Background blur", pixels, egui::TextureOptions::LINEAR);
+                    let id = self.texture.as_ref().map_or("", |(id, _)| *id);
+                    self.blur_texture = Some((id, radius, texture));
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    self.blur_job = Some((radius, rx));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(20));
+                    return;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+        let Some(id) = id else {
+            return;
+        };
+        let blur = blur.min(32);
+        if blur == 0 {
+            self.blur_texture = None;
+            self.blur_since = None;
+            return;
+        }
+        if self
+            .blur_texture
+            .as_ref()
+            .is_some_and(|(blur_id, radius, _)| *blur_id == id && *radius == blur)
+        {
+            return;
+        }
+        if self
+            .source
+            .as_ref()
+            .is_none_or(|(source_id, _)| *source_id != id)
+        {
+            return;
+        }
+        // Restart the wait whenever the value moves: a drag blurs nothing
+        // until it stops.
+        if self.blur_wanted != blur {
+            self.blur_wanted = blur;
+            self.blur_since = Some(std::time::Instant::now());
+        }
+        const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(150);
+        let Some(since) = self.blur_since else {
+            return;
+        };
+        if since.elapsed() < DEBOUNCE {
+            ctx.request_repaint_after(std::time::Duration::from_millis(20));
+            return;
+        }
+        self.blur_since = None;
+        let Some((_, source)) = &self.source else {
+            return;
+        };
+        let source = source.clone();
+        let ctx = ctx.clone();
+        // Blur at a smaller size: the lost detail is what the blur is for, and
+        // the cost drops with the square of the downscale.
+        let scale = (blur as usize / 4).clamp(1, 8);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(blur_image(&source, blur as usize, scale));
+            ctx.request_repaint();
+        });
+        self.blur_job = Some((blur, rx));
+    }
+}
+
+/// Separable sliding-window box blur over one axis, edges clamped so the
+/// border keeps the colour of the image instead of fading to black.
+fn box_blur(
+    source: &[Color32],
+    width: usize,
+    height: usize,
+    radius: usize,
+    horizontal: bool,
+) -> Vec<Color32> {
+    let mut out = vec![Color32::TRANSPARENT; source.len()];
+    let (lines, len) = if horizontal {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let at = |line: usize, i: usize| {
+        if horizontal {
+            line * width + i
+        } else {
+            i * width + line
+        }
+    };
+    let count = (radius * 2 + 1) as u32;
+    let last = len.saturating_sub(1);
+    for line in 0..lines {
+        let mut sum = [0u32; 4];
+        for offset in 0..=radius {
+            let pixel = source[at(line, offset.min(last))].to_array();
+            // Positions left of the edge all clamp to the first pixel.
+            let weight = if offset == 0 { radius + 1 } else { 1 };
+            for channel in 0..4 {
+                sum[channel] += pixel[channel] as u32 * weight as u32;
+            }
+        }
+        for i in 0..len {
+            out[at(line, i)] = Color32::from_rgba_premultiplied(
+                (sum[0] / count) as u8,
+                (sum[1] / count) as u8,
+                (sum[2] / count) as u8,
+                (sum[3] / count) as u8,
+            );
+            let leaving = source[at(line, i.saturating_sub(radius))].to_array();
+            let entering = source[at(line, (i + radius + 1).min(last))].to_array();
+            for channel in 0..4 {
+                sum[channel] += entering[channel] as u32;
+                sum[channel] -= leaving[channel] as u32;
+            }
+        }
+    }
+    out
+}
+
+/// Box-blurs an RGBA image, averaging `scale` x `scale` blocks first (the blur
+/// hides the lost detail) and returning the smaller image. Two box passes per
+/// axis approximate a Gaussian, so the result has no boxy edges.
+fn blur_image(image: &egui::ColorImage, radius: usize, scale: usize) -> egui::ColorImage {
+    let scale = scale.max(1);
+    let width = (image.width() / scale).max(1);
+    let height = (image.height() / scale).max(1);
+    let mut pixels = Vec::with_capacity(width * height);
+    let blocks = (scale * scale) as u32;
+    for y in 0..height {
+        for x in 0..width {
+            let mut sum = [0u32; 4];
+            for block_y in 0..scale {
+                for block_x in 0..scale {
+                    let source_x = (x * scale + block_x).min(image.width() - 1);
+                    let source_y = (y * scale + block_y).min(image.height() - 1);
+                    let pixel = image.pixels[source_y * image.width() + source_x].to_array();
+                    for channel in 0..4 {
+                        sum[channel] += pixel[channel] as u32;
+                    }
+                }
+            }
+            pixels.push(Color32::from_rgba_premultiplied(
+                (sum[0] / blocks) as u8,
+                (sum[1] / blocks) as u8,
+                (sum[2] / blocks) as u8,
+                (sum[3] / blocks) as u8,
+            ));
+        }
+    }
+    let radius = (radius / scale).max(1);
+    for _ in 0..2 {
+        pixels = box_blur(&pixels, width, height, radius, true);
+        pixels = box_blur(&pixels, width, height, radius, false);
+    }
+    egui::ColorImage::new([width, height], pixels)
 }
 
 pub fn rounded_image(
@@ -1240,6 +1742,72 @@ pub fn cover_uv(image: egui::Vec2, area: egui::Vec2) -> Rect {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn menu_glass_has_depth_without_a_full_outline() {
+        let palette = Palette::new(true);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(220.0, 96.0));
+        let egui::Shape::Vec(layers) = glass_menu_surface(rect, 7, palette) else {
+            panic!("the glass surface should be a layer list");
+        };
+        let base = layers
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Rect(rect) => Some(rect),
+                _ => None,
+            })
+            .expect("glass has a base fill");
+        assert_eq!(base.fill, glass_menu(palette));
+        assert_eq!(base.stroke, Stroke::NONE);
+        assert!(
+            layers
+                .iter()
+                .filter(|shape| matches!(shape, egui::Shape::Mesh(_)))
+                .count()
+                >= 3
+        );
+        let rim = layers
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Path(path) => Some(path),
+                _ => None,
+            })
+            .expect("glass has a top rim");
+        assert_eq!(rim.stroke.width, 1.0);
+        assert!(!rim.closed);
+        assert!(rim.points.iter().all(|point| point.y <= rect.center().y));
+        assert!(layers.iter().all(|shape| !matches!(
+            shape,
+            egui::Shape::Rect(rect) if rect.stroke != Stroke::NONE
+        )));
+    }
+
+    #[test]
+    fn rounded_gradient_rows_stay_inside_the_corners() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 60.0));
+        let shape = rounded_vertical_gradient(
+            rect,
+            CornerRadius::same(7),
+            Color32::WHITE,
+            Color32::BLACK,
+            true,
+            true,
+        );
+        let egui::Shape::Mesh(mesh) = shape else {
+            panic!("the gradient should be a mesh");
+        };
+        // The first and last rows are pulled in by the corner radius, while a
+        // row in the middle spans the full width.
+        let top = &mesh.vertices[..2];
+        assert!((top[0].pos.x - 7.0).abs() < 0.01);
+        assert!((top[1].pos.x - 93.0).abs() < 0.01);
+        let bottom = &mesh.vertices[mesh.vertices.len() - 2..];
+        assert!((bottom[0].pos.x - 7.0).abs() < 0.01);
+        assert!((bottom[1].pos.x - 93.0).abs() < 0.01);
+        let middle = (mesh.vertices.len() / 4) * 2;
+        assert!((mesh.vertices[middle].pos.x - 0.0).abs() < 0.01);
+        assert!((mesh.vertices[middle + 1].pos.x - 100.0).abs() < 0.01);
+    }
 
     #[test]
     fn custom_background_renders_the_photo_cover_cropped() {

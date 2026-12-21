@@ -382,6 +382,8 @@ impl Player {
 
         // Multi-track clips (one audio stream per app) preview with the
         // selected tracks summed together; `tracks` None means all of them.
+        // A single track keeps the plain stream unless it was muted or
+        // levelled, which arrives as an explicit list.
         let effective_tracks: Option<TrackMix> = if info.audio_streams.len() > 1 {
             Some(match tracks {
                 Some(list) => list,
@@ -392,7 +394,7 @@ impl Player {
                     .collect(),
             })
         } else {
-            None
+            tracks
         };
         let want_audio = info.has_audio()
             && effective_tracks
