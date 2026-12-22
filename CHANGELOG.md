@@ -11,7 +11,7 @@ below is grouped by what actually changed: **New features**, **Fixes**, **GUI**,
 **Internal**. A release that only fixes bugs still gets a patch bump; a new feature or a
 visible GUI change bumps the minor version.
 
-## 0.4.4 — Unreleased
+## 0.4.4 — 2026-12-22
 
 ### Fixes
 

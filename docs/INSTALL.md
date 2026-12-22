@@ -3,7 +3,9 @@
 Available for Windows 10/11, with a native Linux port for Wayland / KDE Plasma.
 
 - **[Setup](https://github.com/Zeluqe/CutGut/releases/latest)** (`CutGut-Setup-<version>.exe`) – standard installation for Windows.
-- **[Portable](https://github.com/Zeluqe/CutGut/releases/latest)** (`CutGut.exe`) – run without installing.
+- **[Portable](https://github.com/Zeluqe/CutGut/releases/latest)** (`CutGut-portable.zip`) – unpack the whole package, then run
+  `CutGut.exe` without installing. The package contains `portable.txt`,
+  `assets/backgrounds` and `licenses/`.
 - **CLI** (`cutgut-cli.zip`) – command-line version for scripts and terminal use.
 
 Download them from the [latest release](https://github.com/Zeluqe/CutGut/releases/latest), or [build it from source](BUILDING.md).
@@ -12,10 +14,10 @@ On Linux, the `v0.4.4` release includes a ready `CutGut-linux-x86_64.tar.gz` pac
 
 The setup is per-user and does not need administrator rights. It installs into
 `%LOCALAPPDATA%\Programs\CutGut`, adds a Start menu shortcut, optionally a desktop shortcut, and an
-uninstaller. User data, settings and logs stay in `%APPDATA%\CutGut`. The portable executable
+uninstaller. User data, settings and logs stay in `%APPDATA%\CutGut`. The portable package
 works the same way without the shortcut or uninstaller.
 
-Run the setup, or extract the portable `CutGut.exe` and run it.
+Run the setup, or unpack `CutGut-portable.zip` and run `CutGut.exe` from the extracted folder.
 
 ## Requirements
 

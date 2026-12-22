@@ -67,7 +67,7 @@ CutGut* opens the editor immediately instead of animating back to the grid first
 
 ## Running
 
-1. Run the setup, or put the portable `CutGut.exe` anywhere you like.
+1. Run the setup, or unpack `CutGut-portable.zip` and run `CutGut.exe` from the extracted folder.
 2. Put `ffmpeg.exe` and `ffprobe.exe` in `PATH`, or accept the download offered on first launch.
    A copy next to `CutGut.exe` is detected only in portable mode, with a `portable.txt` marker
    beside the executable.
@@ -125,7 +125,8 @@ behind the 2% H.264/HEVC and 3% AV1 safety margins, is in
 - The installer and executables are not code-signed, so Windows SmartScreen may ask for confirmation
   the first time you run them. Updates are installer-based: the installer updates silently, while the
   portable version replaces its own `.exe` in place.
-- The interface and documentation are available in English and Polish; English is the default.
+- The interface is available in English and Polish (English is the default); the documentation
+  is currently available in English only.
 - The first scan of a large gallery takes a while because every thumbnail is generated. Later
   runs use the thumbnail cache in `temp\gallery_cache` next to the executable.
 - The executable itself is lean (~11 MB); the five dark background themes (still +
