@@ -496,6 +496,87 @@ fn download_max_filesize(asset_size: Option<u64>) -> u64 {
         .min(MAX_UPDATE_BYTES)
 }
 
+fn parse_sha256(text: &str) -> Option<String> {
+    text.lines().map(str::trim).find_map(|line| {
+        let candidate = line.split_whitespace().next()?;
+        (candidate.len() == 64 && candidate.chars().all(|ch| ch.is_ascii_hexdigit()))
+            .then(|| candidate.to_ascii_lowercase())
+    })
+}
+
+fn sha256_hex(path: &Path) -> Result<String, String> {
+    #[cfg(windows)]
+    let output = cutgut::ffmpeg::system32_command("certutil.exe")
+        .arg("-hashfile")
+        .arg(path)
+        .arg("SHA256")
+        .output()
+        .map_err(|error| error.to_string())?;
+    #[cfg(not(windows))]
+    let output = cutgut::ffmpeg::command("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !output.status.success() {
+        return Err("Could not hash the downloaded update.".to_owned());
+    }
+    parse_sha256(&String::from_utf8_lossy(&output.stdout))
+        .ok_or_else(|| "Could not read the downloaded update hash.".to_owned())
+}
+
+/// Verify an asset against its release sidecar. A failed check removes the
+/// asset so an incomplete or tampered download cannot be installed.
+fn verify_sha256(asset: &Path, checksum: &Path) -> Result<(), String> {
+    let result: Result<(), String> = (|| {
+        let text = std::fs::read_to_string(checksum)
+            .map_err(|_| "Could not read the release SHA-256 checksum.".to_owned())?;
+        let expected = parse_sha256(&text)
+            .ok_or_else(|| "The release SHA-256 checksum is invalid.".to_owned())?;
+        let actual = sha256_hex(asset)?;
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(format!(
+                "The downloaded update failed its SHA-256 check (expected {expected}, got {actual})."
+            ))
+        }
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(asset);
+    }
+    result
+}
+
+fn download_checksum(url: &str, path: &Path) -> Result<(), String> {
+    let status = cutgut::ffmpeg::curl_command()
+        .args([
+            "-L",
+            "--fail",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https",
+            "--proto-redir",
+            "=https",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "30",
+            "--max-filesize",
+            "4096",
+            "--output",
+        ])
+        .arg(path)
+        .arg(url)
+        .status()
+        .map_err(|error| format!("Could not download the release checksum: {error}"))?;
+    if !status.success() || !path.is_file() {
+        let _ = std::fs::remove_file(path);
+        return Err("Could not download the release SHA-256 checksum.".to_owned());
+    }
+    Ok(())
+}
+
 fn download_asset(
     release: &Release,
     bytes: &Arc<AtomicU64>,
@@ -564,6 +645,24 @@ fn download_asset(
     if !status.success() || !partial.is_file() {
         let _ = std::fs::remove_file(&partial);
         return Err("Check the connection and try again.".to_owned());
+    }
+    // Fetch the sidecar from the same release and verify before renaming the
+    // asset. A missing checksum or a mismatch leaves no runnable download.
+    let checksum_dir = match tempfile::tempdir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            let _ = std::fs::remove_file(&partial);
+            return Err(format!("Could not create a checksum workspace: {error}"));
+        }
+    };
+    let checksum_path = checksum_dir.path().join("update.sha256");
+    if let Err(error) = download_checksum(&format!("{url}.sha256"), &checksum_path) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(error);
+    }
+    if let Err(error) = verify_sha256(&partial, &checksum_path) {
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
     }
     std::fs::rename(&partial, &path).map_err(|error| {
         let _ = std::fs::remove_file(&partial);
@@ -1163,6 +1262,40 @@ mod tests {
             .expect("installer post-install entry");
         assert!(run.contains("postinstall"), "{run}");
         assert!(!run.contains("skipifsilent"), "{run}");
+    }
+
+    #[test]
+    fn sha256_parser_accepts_release_sidecars_and_certutil_output() {
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(
+            parse_sha256(&format!("{hash}  CutGut.exe\n")).as_deref(),
+            Some(hash)
+        );
+        let certutil = format!("SHA256 hash of update:\r\n{}\r\n", hash.to_uppercase());
+        assert_eq!(parse_sha256(&certutil).as_deref(), Some(hash));
+        assert_eq!(parse_sha256("not a checksum"), None);
+    }
+
+    #[test]
+    fn sha256_verification_checks_hash_and_removes_bad_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let asset = dir.path().join("asset.exe");
+        let checksum = dir.path().join("asset.sha256");
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        std::fs::write(&asset, b"abc").unwrap();
+        std::fs::write(&checksum, format!("{hash}  asset.exe\n")).unwrap();
+        verify_sha256(&asset, &checksum).unwrap();
+        assert!(asset.is_file());
+
+        std::fs::write(&checksum, format!("{}  asset.exe\n", "0".repeat(64))).unwrap();
+        assert!(verify_sha256(&asset, &checksum).is_err());
+        assert!(!asset.exists());
+
+        std::fs::write(&asset, b"abc").unwrap();
+        let missing = dir.path().join("missing.sha256");
+        assert!(verify_sha256(&asset, &missing).is_err());
+        assert!(!asset.exists());
+        assert!(sha256_hex(&dir.path().join("missing.exe")).is_err());
     }
 
     #[test]

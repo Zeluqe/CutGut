@@ -162,6 +162,22 @@ jobs:
       - name: Installer
         run: pwsh -NoProfile -ExecutionPolicy Bypass -File installer/build.ps1 -SkipBuild
 
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $paths = @(
+            'CutGut.exe',
+            'CutGut-portable.zip',
+            'cutgut-cli.zip',
+            (Get-Item 'dist\CutGut-Setup-*.exe').FullName,
+            'linux-package\CutGut-linux-x86_64.tar.gz'
+          )
+          foreach ($path in $paths) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $path).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $path
+            Set-Content -Path "$path.sha256" -Value "$hash  $name" -Encoding ascii -NoNewline
+          }
+
       - name: Release notes
         shell: bash
         run: |
@@ -200,9 +216,14 @@ jobs:
         with:
           files: |
             CutGut.exe
+            CutGut.exe.sha256
             CutGut-portable.zip
+            CutGut-portable.zip.sha256
             cutgut-cli.zip
+            cutgut-cli.zip.sha256
             dist/CutGut-Setup-*.exe
+            dist/CutGut-Setup-*.exe.sha256
             linux-package/CutGut-linux-x86_64.tar.gz
+            linux-package/CutGut-linux-x86_64.tar.gz.sha256
           body_path: RELEASE_NOTES.md
           generate_release_notes: false

@@ -1115,7 +1115,7 @@ fn audio_mix_filter(selected: &[u32], gains: Option<&[f32]>, dur_s: f64) -> Stri
             .map(|(index, _)| format!("[ag{index}]"))
             .collect();
         format!(
-            "{};{labels}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0{pad_trim}[aout]",
+            "{};{labels}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.99:level=0{pad_trim}[aout]",
             audio_gain_chain(selected, gains),
             selected.len()
         )
@@ -1125,7 +1125,7 @@ fn audio_mix_filter(selected: &[u32], gains: Option<&[f32]>, dur_s: f64) -> Stri
             .map(|ordinal| format!("[0:a:{ordinal}]"))
             .collect();
         format!(
-            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0{pad_trim}[aout]",
+            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.99:level=0{pad_trim}[aout]",
             selected.len()
         )
     }
@@ -1432,6 +1432,8 @@ pub fn build_encoder_video_args(
                 s("1"),
                 s("-passlogfile"),
                 s(stats_file),
+                s("-pix_fmt"),
+                s("yuv420p"),
             ];
         }
         if pass_num == 2 {
@@ -2924,10 +2926,89 @@ mod tests {
     }
 
     #[test]
+    fn x265_two_pass_real_encode_uses_temp_dir_stats() {
+        if !ffmpeg_ready() || !test_encoder_support("libx265") {
+            eprintln!("libx265 missing, skipping HEVC two-pass test");
+            return;
+        }
+        let dir = scratch("hevc-two-pass");
+        let stats = dir.join("x265.stats");
+        let stats_text = stats.to_string_lossy().to_string();
+        if cfg!(windows) {
+            assert!(
+                stats_text.contains(':'),
+                "expected a drive-letter temp path: {stats_text}"
+            );
+        }
+        let input = "testsrc2=size=64x64:rate=12:duration=0.5";
+        let mut pass1 = vec![
+            "-y".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            input.into(),
+        ];
+        pass1.extend(build_encoder_video_args(
+            "libx265",
+            300,
+            "hq",
+            1,
+            &stats_text,
+        ));
+        pass1.extend(["-an".into(), "-f".into(), "null".into(), "-".into()]);
+        let output = run_process(&ffmpeg_path(), &pass1).expect("HEVC pass 1");
+        assert!(
+            output.status.success(),
+            "HEVC pass 1: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let output_path = dir.join("hevc.mp4");
+        let mut pass2 = vec![
+            "-y".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-f".into(),
+            "lavfi".into(),
+            "-i".into(),
+            input.into(),
+        ];
+        pass2.extend(build_encoder_video_args(
+            "libx265",
+            300,
+            "hq",
+            2,
+            &stats_text,
+        ));
+        pass2.extend([
+            "-an".into(),
+            "-f".into(),
+            "mp4".into(),
+            output_path.to_string_lossy().into_owned(),
+        ]);
+        let output = run_process(&ffmpeg_path(), &pass2).expect("HEVC pass 2");
+        assert!(
+            output.status.success(),
+            "HEVC pass 2: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output_path.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn svtav1_two_pass_args() {
         let p1 = build_encoder_video_args("libsvtav1", 900, "hq", 1, "base").join(" ");
+        let p2 = build_encoder_video_args("libsvtav1", 900, "hq", 2, "base").join(" ");
         assert!(p1.contains("-preset 5"));
         assert!(p1.contains("-pass 1"));
+        assert!(p1.contains("-pix_fmt yuv420p"), "{p1}");
+        assert!(p2.contains("-pass 2"));
+        assert!(p2.contains("-pix_fmt yuv420p"), "{p2}");
     }
 
     #[test]
@@ -3039,7 +3120,55 @@ mod tests {
                 filter.contains("amix=inputs=2:duration=longest:dropout_transition=0:normalize=0"),
                 "{filter}"
             );
+            assert!(filter.contains("alimiter=limit=0.99:level=0"), "{filter}");
         }
+    }
+
+    #[test]
+    fn mix_limiter_keeps_two_loud_tracks_below_full_scale() {
+        if !ffmpeg_ready() || !supports_filter("alimiter") {
+            eprintln!("ffmpeg/alimiter missing, skipping limiter test");
+            return;
+        }
+        let args = [
+            "-hide_banner",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.25",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=550:sample_rate=48000:duration=0.25",
+            "-filter_complex",
+            "[0:a]volume=8[a0];[1:a]volume=8[a1];[a0][a1]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.99:level=0,volumedetect",
+            "-f",
+            "null",
+            "-",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>();
+        let output = run_process(&ffmpeg_path(), &args).expect("run limiter fixture");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let max_volume = stderr
+            .lines()
+            .find_map(|line| {
+                line.split("max_volume:")
+                    .nth(1)
+                    .and_then(|value| value.split_whitespace().next())
+                    .and_then(|value| value.parse::<f64>().ok())
+            })
+            .expect("volumedetect max_volume");
+        assert!(
+            max_volume < 0.0,
+            "limiter allowed clipping: {max_volume} dB\n{stderr}"
+        );
     }
 
     #[test]
