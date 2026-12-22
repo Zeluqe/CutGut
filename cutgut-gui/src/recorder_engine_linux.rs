@@ -683,6 +683,7 @@ struct Shared {
     log_path: PathBuf,
     stop: AtomicBool,
     force_restart: AtomicBool,
+    saving: AtomicBool,
     session: Mutex<Option<SessionInfo>>,
     /// Why capture is not running right now (games-only gate, idle pause),
     /// so a clip pressed in that window says what happened.
@@ -1362,6 +1363,7 @@ pub fn run(config_path: &Path) -> i32 {
         log_path: ring_dir.join("gsr.log"),
         stop: AtomicBool::new(false),
         force_restart: AtomicBool::new(false),
+        saving: AtomicBool::new(false),
         session: Mutex::new(None),
         paused: Mutex::new(None),
         game: Mutex::new(None),
@@ -1465,8 +1467,25 @@ pub fn run(config_path: &Path) -> i32 {
     for action in inbox {
         match action {
             Action::Clip => {
+                if shared
+                    .saving
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    warn("a clip is already being saved; try again in a moment");
+                    continue;
+                }
                 let shared = shared.clone();
-                std::thread::spawn(move || clip(&shared));
+                std::thread::spawn(move || {
+                    struct SavingGuard(Arc<Shared>);
+                    impl Drop for SavingGuard {
+                        fn drop(&mut self) {
+                            self.0.saving.store(false, Ordering::Release);
+                        }
+                    }
+                    let _guard = SavingGuard(shared.clone());
+                    clip(&shared);
+                });
             }
             Action::Status => {
                 let session = shared.session.lock().unwrap_or_else(|e| e.into_inner());
