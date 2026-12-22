@@ -1493,12 +1493,29 @@ impl Gallery {
                                     // target toggling the track; the
                                     // slider zone stays separate, so
                                     // dragging a volume never toggles.
-                                    let label_galley = ui.painter().layout_no_wrap(
+                                    // Cap the label so even a long track name
+                                    // never collides with the volume slider.
+                                    let reserved_right = pct_width + 7.0 + 104.0 + 10.0;
+                                    let max_label_w = (row_rect.width()
+                                        - (18.0 + 7.0 + 20.0 + 7.0)
+                                        - reserved_right)
+                                        .max(40.0);
+                                    let mut job = egui::text::LayoutJob::single_section(
                                         label.clone(),
-                                        FontId::proportional(13.0),
-                                        palette.text,
+                                        egui::TextFormat::simple(
+                                            FontId::proportional(13.0),
+                                            palette.text,
+                                        ),
                                     );
-                                    let zone_w = 18.0 + 7.0 + 20.0 + 7.0 + label_galley.size().x;
+                                    job.wrap = egui::text::TextWrapping {
+                                        max_width: max_label_w,
+                                        max_rows: 1,
+                                        break_anywhere: true,
+                                        overflow_character: Some('…'),
+                                    };
+                                    let label_galley = ui.painter().layout_job(job);
+                                    let zone_w = (18.0 + 7.0 + 20.0 + 7.0 + label_galley.size().x)
+                                        .min(row_rect.width() - reserved_right);
                                     let (zone_rect, zone_response) = ui.allocate_exact_size(
                                         egui::vec2(zone_w, 28.0),
                                         Sense::click(),
@@ -1507,8 +1524,14 @@ impl Gallery {
                                         checked = !checked;
                                         toggled = true;
                                     }
-                                    if zone_response.hovered() {
+                                    let zone_hovered = zone_response.hovered();
+                                    if zone_hovered {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    let label_truncated =
+                                        label_galley.elided || label_galley.size().x >= max_label_w;
+                                    if label_truncated {
+                                        zone_response.on_hover_text(&label);
                                     }
                                     // Only the icon and the name fade for
                                     // a muted track; the slider keeps
@@ -1526,7 +1549,7 @@ impl Gallery {
                                         box_rect,
                                         checked,
                                         dominant,
-                                        zone_response.hovered(),
+                                        zone_hovered,
                                         &palette,
                                     );
                                     let icon_rect = Rect::from_center_size(

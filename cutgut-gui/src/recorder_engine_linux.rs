@@ -10,11 +10,13 @@
 //!
 //! This module owns that process, maps the recorder settings onto its options
 //! and speaks the same line-delimited JSON protocol as the Windows engine, so
-//! `recorder_service` and the settings UI stay exactly as they are. A saved
-//! replay is remuxed into CutGut's clip naming with the `cutgut_game`
-//! container tag and a `.cutgut.json` sidecar, which is what the gallery and
-//! the exporter read. MKV keeps the stream-copy path; MP4 copies video and
-//! uses AAC audio for player compatibility.
+//! `recorder_service` and the settings UI stay exactly as they are. For MKV,
+//! `gpu-screen-recorder` saves the replay straight into a hidden staging folder
+//! inside `clips_dir` (same filesystem, zero extra copy) and CutGut moves it
+//! into place atomically with a `.cutgut.json` sidecar holding the game label
+//! and per-track audio titles (no second `ffmpeg -c copy` remux). MP4 keeps the
+//! remux path so video stays stream-copied while audio is transcoded to AAC
+//! with `+faststart` for player compatibility.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::FileTypeExt;
@@ -131,13 +133,14 @@ fn fail(message: impl Into<String>) {
 // Capture process
 // ---------------------------------------------------------------------------
 
+const GSR_CMD_TIMEOUT: Duration = Duration::from_secs(10);
+const IPC_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const IPC_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const IPC_SAVE_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn gsr_text(args: &[&str]) -> Option<String> {
-    let output = Command::new(GSR)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    let output = cutgut::ffmpeg::run_process_timeout(GSR, &owned, GSR_CMD_TIMEOUT).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -610,7 +613,7 @@ fn socket_ready(socket: &Path) -> bool {
 
 /// Asks GSR to stop without saving, then makes sure it is really gone.
 fn stop_child(child: &mut Child, socket: &Path) {
-    let _ = ipc_request(socket, json!({ "name": "stop" }));
+    let _ = ipc_request(socket, json!({ "name": "stop" }), IPC_STOP_TIMEOUT);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match child.try_wait() {
@@ -627,12 +630,14 @@ fn stop_child(child: &mut Child, socket: &Path) {
 
 static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
-fn ipc_request(socket: &Path, mut request: Value) -> Result<Value, String> {
+fn ipc_request(socket: &Path, mut request: Value, read_timeout: Duration) -> Result<Value, String> {
     let id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
     if let Some(object) = request.as_object_mut() {
         object.insert("id".to_owned(), json!(id));
     }
     let mut stream = UnixStream::connect(socket).map_err(|e| format!("recorder socket: {e}"))?;
+    let _ = stream.set_write_timeout(Some(IPC_WRITE_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(read_timeout));
     stream
         .write_all(format!("{request}\n").as_bytes())
         .map_err(|e| format!("recorder socket: {e}"))?;
@@ -677,6 +682,8 @@ struct Shared {
     token_file: PathBuf,
     log_path: PathBuf,
     stop: AtomicBool,
+    force_restart: AtomicBool,
+    saving: AtomicBool,
     session: Mutex<Option<SessionInfo>>,
     /// Why capture is not running right now (games-only gate, idle pause),
     /// so a clip pressed in that window says what happened.
@@ -843,6 +850,10 @@ fn supervise(shared: Arc<Shared>, actions: Sender<Action>) {
                     std::thread::sleep(Duration::from_millis(250));
                     if matches!(child.try_wait(), Ok(Some(_))) {
                         died = true;
+                        break;
+                    }
+                    if shared.force_restart.swap(false, Ordering::Relaxed) {
+                        engine_log("capture restarted: IPC request failed or timed out");
                         break;
                     }
                     if shared.config.only_in_games && !shared.game_in_front() {
@@ -1078,9 +1089,11 @@ fn clip(shared: &Shared) {
             "name": "save-replay",
             "data": { "seconds": shared.config.effective_clip_seconds() },
         }),
+        IPC_SAVE_TIMEOUT,
     ) {
         Ok(reply) => reply,
         Err(error) => {
+            shared.force_restart.store(true, Ordering::Relaxed);
             fail(error);
             return;
         }
@@ -1154,64 +1167,89 @@ fn finalize_clip(
     ));
     let unique_final_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.{extension}"));
     let audio_streams = probe.as_ref().map(|p| p.audio_streams).unwrap_or(0);
-    let mut args = vec![
-        "-hide_banner".to_owned(),
-        "-loglevel".to_owned(),
-        "warning".to_owned(),
-        "-y".to_owned(),
-        "-i".to_owned(),
-        saved.to_string_lossy().into_owned(),
-        "-map".to_owned(),
-        "0".to_owned(),
-        "-metadata".to_owned(),
-        format!("cutgut_game={label}"),
-    ];
-    if container == RecordingContainer::Mp4 {
-        // MP4 players expect H.264/AV1 video and AAC audio. Keep the video
-        // stream copy, but make the audio codec explicit instead of copying
-        // a source codec that an older player may not understand.
-        args.extend([
+    let final_path = if container == RecordingContainer::Mp4 {
+        // MP4 players expect H.264/AV1 video and AAC audio with faststart.
+        // Keep the video stream copy, and transcode audio to AAC.
+        let mut args = vec![
+            "-hide_banner".to_owned(),
+            "-loglevel".to_owned(),
+            "warning".to_owned(),
+            "-y".to_owned(),
+            "-i".to_owned(),
+            saved.to_string_lossy().into_owned(),
+            "-map".to_owned(),
+            "0".to_owned(),
+            "-metadata".to_owned(),
+            format!("cutgut_game={label}"),
             "-c:v".to_owned(),
             "copy".to_owned(),
             "-c:a".to_owned(),
             "aac".to_owned(),
+        ];
+        for (index, track) in info.tracks.iter().enumerate().take(audio_streams) {
+            args.push(format!("-metadata:s:a:{index}"));
+            args.push(format!("title={}", track.label));
+        }
+        args.extend([
+            "-f".to_owned(),
+            container.ffmpeg_format().to_owned(),
+            "-movflags".to_owned(),
+            "+faststart".to_owned(),
+            part_path.to_string_lossy().into_owned(),
         ]);
-    } else {
-        args.extend(["-c".to_owned(), "copy".to_owned()]);
-    }
-    // GSR names each track after the raw source list ("All applications
-    // except: ..."), which is noise in the editor's track picker; the clip
-    // gets CutGut's own titles, in the order the tracks were requested.
-    for (index, track) in info.tracks.iter().enumerate().take(audio_streams) {
-        args.push(format!("-metadata:s:a:{index}"));
-        args.push(format!("title={}", track.label));
-    }
-    args.extend(["-f".to_owned(), container.ffmpeg_format().to_owned()]);
-    if container == RecordingContainer::Mp4 {
-        args.extend(["-movflags".to_owned(), "+faststart".to_owned()]);
-    }
-    args.push(part_path.to_string_lossy().into_owned());
-    let output = cutgut::ffmpeg::command(&config.ffmpeg_path)
-        .args(&args)
-        .output()
-        .map_err(|e| format!("clip assembly: {e}"))?;
-    if !output.status.success() || !part_path.is_file() {
-        let _ = std::fs::remove_file(&part_path);
-        let last = String::from_utf8_lossy(&output.stderr)
-            .lines()
-            .last()
-            .unwrap_or_default()
-            .to_owned();
-        return Err(format!("clip assembly failed: {last}"));
-    }
-    let final_path = match move_without_overwrite(&part_path, &final_base, &unique_final_path) {
-        Ok(path) => path,
-        Err(error) => {
+        let output = cutgut::ffmpeg::command(&config.ffmpeg_path)
+            .args(&args)
+            .output()
+            .map_err(|e| format!("clip assembly: {e}"))?;
+        if !output.status.success() || !part_path.is_file() {
             let _ = std::fs::remove_file(&part_path);
-            return Err(format!("finalize clip: {error}"));
+            let last = String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .to_owned();
+            return Err(format!("clip assembly failed: {last}"));
+        }
+        let path = match move_without_overwrite(&part_path, &final_base, &unique_final_path) {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = std::fs::remove_file(&part_path);
+                return Err(format!("finalize clip: {error}"));
+            }
+        };
+        let _ = std::fs::remove_file(saved);
+        path
+    } else {
+        // MKV: move the GSR output straight into place on the same filesystem
+        // (no second `ffmpeg -c copy` remux). Game label and audio track
+        // titles live in the `.cutgut.json` sidecar written below.
+        match move_without_overwrite(saved, &final_base, &unique_final_path) {
+            Ok(path) => path,
+            Err(error) => {
+                // Cross-device fallback (only if staging could not live inside
+                // `clips_dir`): copy to a temp file in `dir`, move atomically,
+                // and only remove `saved` once the destination is safe.
+                if error.raw_os_error() == Some(18) {
+                    std::fs::copy(saved, &part_path).map_err(|e| {
+                        let _ = std::fs::remove_file(&part_path);
+                        format!("copy clip: {e}")
+                    })?;
+                    let path =
+                        match move_without_overwrite(&part_path, &final_base, &unique_final_path) {
+                            Ok(path) => path,
+                            Err(e) => {
+                                let _ = std::fs::remove_file(&part_path);
+                                return Err(format!("finalize clip: {e}"));
+                            }
+                        };
+                    let _ = std::fs::remove_file(saved);
+                    path
+                } else {
+                    return Err(format!("finalize clip: {error}"));
+                }
+            }
         }
     };
-    let _ = std::fs::remove_file(saved);
     let ended = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1299,12 +1337,22 @@ pub fn run(config_path: &Path) -> i32 {
         fail(format!("ring dir: {error}"));
         return 0;
     }
-    let staging = ring_dir.join("gsr");
+    // Stage GSR saves inside `clips_dir` (dot-folder ignored by the gallery
+    // scanner) so finalizing is an instant same-filesystem rename with zero
+    // extra disk writes, even when `ring_dir` is on a different drive (e.g.
+    // NVMe `/home` vs HDD clips folder).
+    let preferred_staging = Path::new(&config.clips_dir).join(".cutgut-staging");
+    let staging = if std::fs::create_dir_all(&preferred_staging).is_ok() {
+        preferred_staging
+    } else {
+        let fallback = ring_dir.join("gsr");
+        if let Err(error) = std::fs::create_dir_all(&fallback) {
+            fail(format!("ring dir: {error}"));
+            return 0;
+        }
+        fallback
+    };
     clear_dir(&staging);
-    if let Err(error) = std::fs::create_dir_all(&staging) {
-        fail(format!("ring dir: {error}"));
-        return 0;
-    }
 
     let (actions, inbox) = mpsc::channel::<Action>();
     let shared = Arc::new(Shared {
@@ -1314,6 +1362,8 @@ pub fn run(config_path: &Path) -> i32 {
         token_file: ring_dir.join("gsr-portal-token"),
         log_path: ring_dir.join("gsr.log"),
         stop: AtomicBool::new(false),
+        force_restart: AtomicBool::new(false),
+        saving: AtomicBool::new(false),
         session: Mutex::new(None),
         paused: Mutex::new(None),
         game: Mutex::new(None),
@@ -1417,8 +1467,25 @@ pub fn run(config_path: &Path) -> i32 {
     for action in inbox {
         match action {
             Action::Clip => {
+                if shared
+                    .saving
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    warn("a clip is already being saved; try again in a moment");
+                    continue;
+                }
                 let shared = shared.clone();
-                std::thread::spawn(move || clip(&shared));
+                std::thread::spawn(move || {
+                    struct SavingGuard(Arc<Shared>);
+                    impl Drop for SavingGuard {
+                        fn drop(&mut self) {
+                            self.0.saving.store(false, Ordering::Release);
+                        }
+                    }
+                    let _guard = SavingGuard(shared.clone());
+                    clip(&shared);
+                });
             }
             Action::Status => {
                 let session = shared.session.lock().unwrap_or_else(|e| e.into_inner());

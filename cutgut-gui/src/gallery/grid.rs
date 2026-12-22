@@ -1790,7 +1790,13 @@ impl Gallery {
                     })
                     .ok_or_else(|| "Could not read audio duration".to_owned())
             } else {
-                media::probe_video(&source.to_string_lossy())
+                #[allow(unused_mut)]
+                let mut info = media::probe_video(&source.to_string_lossy());
+                #[cfg(not(windows))]
+                if let Ok(ref mut info) = info {
+                    scan::apply_sidecar_tracks(&source, info);
+                }
+                info
             };
             let _ = tx.send(result);
             ctx.request_repaint();

@@ -37,6 +37,8 @@ mod modals;
 mod organize;
 mod preview;
 mod scan;
+#[cfg(not(windows))]
+pub(crate) use scan::{apply_sidecar_tracks as recorded_tracks, recorded_game};
 mod usage;
 
 #[cfg(test)]

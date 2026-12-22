@@ -687,7 +687,12 @@ impl CutGutApp {
         let (tx, rx) = mpsc::channel();
         self.pending_video = Some(rx);
         std::thread::spawn(move || {
-            let info = media::probe_video(&path);
+            #[allow(unused_mut)]
+            let mut info = media::probe_video(&path);
+            #[cfg(not(windows))]
+            if let Ok(ref mut info) = info {
+                crate::gallery::recorded_tracks(Path::new(&path), info);
+            }
             let _ = tx.send((path, info));
             ctx.request_repaint();
         });
