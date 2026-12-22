@@ -54,14 +54,16 @@ AV1 gets a slightly larger margin because SVT-AV1 and NVENC AV1 VBR can overshoo
 more often. The rest is divided between audio and video:
 
 ```text
-audio_bytes    = audio_bitrate × duration_seconds / 8
+audio_bytes    = audio_bitrate × duration_seconds / 8 × output_audio_streams
 overhead_bytes = 30,000 + 350 × duration_seconds
 net_video_bytes = planning_bytes - audio_bytes - overhead_bytes
 video_kbps     = max(floor(net_video_bytes × 8 / duration_seconds / 1000), 30)
 ```
 
-Audio is planned at 96 kbps for HEVC/AV1 and 128 kbps for H.264, or 0 if the source has no
-audio track. If the source has 5.1 audio it is downmixed to stereo at that bitrate.
+Audio is planned at 96 kbps for HEVC/AV1 and 128 kbps for H.264 per output stream, or 0 if the
+source has no audio track. `output_audio_streams` is one for a mix, one per selected track for
+separate tracks, and zero for a silent export. If the source has 5.1 audio it is downmixed to
+stereo at that bitrate.
 
 If the calculated video bitrate would be below 30 kbps, the plan stops with a clear error
 instead of producing a broken file. The usual reason is a very long clip and a very small

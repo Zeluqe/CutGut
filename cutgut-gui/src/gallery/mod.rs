@@ -61,6 +61,16 @@ enum Filter {
     Group(String),
 }
 
+/// A completed quick merge. `replace_original` is captured when the merge
+/// starts, so changing the popover checkbox while FFmpeg runs cannot change
+/// what happens to the source file.
+#[derive(Clone, Debug)]
+struct AudioMergeOutcome {
+    original: PathBuf,
+    output: PathBuf,
+    replace_original: bool,
+}
+
 /// Whether a clip passes the text/tag/favorite part of the gallery filters.
 ///
 /// Every comparison is case-insensitive: the search box matches the file
@@ -379,7 +389,7 @@ const TEXTURE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
 /// While duration results are still arriving, rewrite the whole cache at
 /// most this often instead of serializing it again for every frame batch.
-const DURATION_CACHE_MIN_INTERVAL: Duration = Duration::from_secs(2);
+const DURATION_CACHE_MIN_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Quiet period after the last duration change before a settled cache is
 /// worth rewriting.
@@ -397,6 +407,33 @@ const FULLSCREEN_BAR_HEIGHT: f32 = 54.0;
 /// Probed durations keyed by path, with the (mtime, size) they were probed at.
 type DurationCache = BTreeMap<PathBuf, (u64, u64, f64)>;
 type ClipInfoCache = BTreeMap<PathBuf, (u64, u64, media::ClipInfo)>;
+
+/// Writes a JSON cache only when its serialized content changed. The temporary
+/// file is in the destination directory, so publication is an atomic rename.
+fn write_json_cache_if_changed<T: serde::Serialize>(
+    path: &Path,
+    value: &T,
+) -> std::io::Result<bool> {
+    use std::io::Write as _;
+
+    let bytes = serde_json::to_vec(value)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    if std::fs::read(path).is_ok_and(|old| old.as_slice() == bytes.as_slice()) {
+        return Ok(false);
+    }
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    temporary.as_file_mut().write_all(&bytes)?;
+    temporary.as_file_mut().flush()?;
+    temporary
+        .persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error)?;
+    Ok(true)
+}
 
 /// How long the thumbnail takes to grow out of its card.
 const ZOOM_TIME: f32 = 0.26;
@@ -569,8 +606,11 @@ pub struct Gallery {
     /// inside it never close the popover (or the modal).
     tracks_popover_rect: Option<Rect>,
     /// Result of a quick audio merge running on its own thread.
-    audio_merge_rx: Option<Receiver<Result<PathBuf, String>>>,
+    audio_merge_rx: Option<Receiver<Result<AudioMergeOutcome, String>>>,
     audio_merging: bool,
+    /// Opt-in replacement of the source after a successful merge. Always
+    /// starts off; `start_audio_merge` captures and resets it for each run.
+    replace_original_after_merge: bool,
     /// Result of a Discord-fit (10 MB) export running on its own thread;
     /// the finished file is copied to the clipboard when it lands.
     discord_rx: Option<Receiver<Result<PathBuf, String>>>,
@@ -714,63 +754,273 @@ fn is_app_stream(stream: &AudioStreamInfo) -> bool {
     !is_system_mix_stream(stream) && !is_microphone_stream(stream)
 }
 
-/// Moves a clip (plus its `.cutgut.json` sidecar) into `dest_dir`, handling
-/// name collisions (`name (2).mp4`) and falling back to copy + delete when
-/// the source and destination live on different volumes. Returns the new
-/// path on success.
-fn move_clip_with_sidecar(src: &Path, dest_dir: &Path) -> Option<PathBuf> {
-    let file_name = src.file_name()?.to_string_lossy().into_owned();
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut result = std::fs::rename(from, to);
+    for _ in 1..RENAME_RETRIES {
+        if result.is_ok() {
+            return result;
+        }
+        std::thread::sleep(RENAME_RETRY_DELAY);
+        result = std::fs::rename(from, to);
+    }
+    result
+}
+
+/// Copies through a temporary file in the destination directory and publishes
+/// it with an atomic rename. The caller selects an unused destination, so a
+/// failed copy never leaves a partial video or sidecar at its final path.
+fn copy_file_atomic(src: &Path, dst: &Path) -> Result<(), String> {
+    use std::io::Write as _;
+
+    if dst.exists() {
+        return Err(format!("destination already exists: {}", dst.display()));
+    }
+    let parent = dst
+        .parent()
+        .ok_or_else(|| format!("destination has no parent: {}", dst.display()))?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("could not create temporary file: {error}"))?;
+    let mut input = std::fs::File::open(src)
+        .map_err(|error| format!("could not open {}: {error}", src.display()))?;
+    std::io::copy(&mut input, temporary.as_file_mut())
+        .map_err(|error| format!("could not copy {}: {error}", src.display()))?;
+    temporary
+        .as_file_mut()
+        .flush()
+        .map_err(|error| format!("could not flush {}: {error}", src.display()))?;
+    temporary
+        .persist(dst)
+        .map(|_| ())
+        .map_err(|error| format!("could not publish {}: {}", dst.display(), error.error))?;
+    Ok(())
+}
+
+fn remove_if_exists(path: &Path) {
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn try_move_clip_with_sidecar(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| format!("source has no file name: {}", src.display()))?
+        .to_string_lossy()
+        .into_owned();
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| file_name.clone());
+    let extension = src
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
     let mut target = dest_dir.join(&file_name);
-    if target != src && target.exists() {
-        let stem = src
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_else(|| file_name.clone());
-        let extension = src
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy()))
-            .unwrap_or_default();
-        let mut counter = 2;
-        while target.exists() {
-            target = dest_dir.join(format!("{stem} ({counter}){extension}"));
-            counter += 1;
-        }
+    let mut counter = 2;
+    // An orphaned destination sidecar is just as much a collision as an
+    // existing video: never overwrite it while choosing the target name.
+    while target != src && (target.exists() || clip_sidecar_path(&target).exists()) {
+        target = dest_dir.join(format!("{stem} ({counter}){extension}"));
+        counter += 1;
     }
-    if src == target {
-        return Some(target);
+    if target == src {
+        return Ok(target);
     }
+
     let src_sidecar = clip_sidecar_path(src);
+    if src_sidecar.exists() && !src_sidecar.is_file() {
+        return Err(format!("sidecar is not a file: {}", src_sidecar.display()));
+    }
+    let has_sidecar = src_sidecar.is_file();
     let dst_sidecar = clip_sidecar_path(&target);
-    // Fast path: same volume rename. Windows briefly refuses while another
-    // process still holds the file open, so retry for a bounded time before
-    // falling back to copy + delete.
-    let mut renamed = false;
-    for _ in 0..10 {
-        if std::fs::rename(src, &target).is_ok() {
-            renamed = true;
-            break;
+
+    // Fast path: same-volume renames are atomic individually. If the second
+    // rename fails, put the video back before reporting the failure. Also
+    // recognize the rare case where rename reported an error after moving the
+    // file, so we do not start a duplicate copy from a missing source.
+    let renamed = rename_with_retry(src, &target).is_ok();
+    if renamed || (!src.exists() && target.exists()) {
+        if has_sidecar {
+            if let Err(error) = rename_with_retry(&src_sidecar, &dst_sidecar) {
+                let video_restored = rename_with_retry(&target, src).is_ok();
+                let sidecar_restored = !dst_sidecar.exists()
+                    || (src_sidecar.exists()
+                        || rename_with_retry(&dst_sidecar, &src_sidecar).is_ok());
+                return Err(format!(
+                    "sidecar rename failed: {error}; video restored: {video_restored}; sidecar restored: {sidecar_restored}"
+                ));
+            }
         }
-        std::thread::sleep(std::time::Duration::from_millis(25));
+        return Ok(target);
     }
-    if renamed {
-        if src_sidecar.is_file() {
-            let _ = std::fs::rename(&src_sidecar, &dst_sidecar);
+
+    // Cross-volume fallback: publish both copies before removing either
+    // source. Each destination is complete before the next step starts.
+    if let Err(error) = copy_file_atomic(src, &target) {
+        remove_if_exists(&target);
+        return Err(format!("video copy failed: {error}"));
+    }
+    if has_sidecar {
+        if let Err(error) = copy_file_atomic(&src_sidecar, &dst_sidecar) {
+            remove_if_exists(&target);
+            remove_if_exists(&dst_sidecar);
+            return Err(format!("sidecar copy failed: {error}"));
         }
-        return Some(target);
     }
-    // Cross-volume fallback: copy then delete.
-    if std::fs::copy(src, &target).is_err() {
-        return None;
+
+    if let Err(error) = std::fs::remove_file(src) {
+        if src.exists() {
+            // The source is still intact, so removing the new copies restores
+            // the exact pre-move state.
+            remove_if_exists(&target);
+            if has_sidecar {
+                remove_if_exists(&dst_sidecar);
+            }
+            return Err(format!("could not remove source video: {error}"));
+        }
+        // Some filesystems can report an error after a successful remove.
+        // Continue using the actual on-disk state rather than deleting the
+        // only remaining copy.
     }
-    if std::fs::remove_file(src).is_err() {
-        let _ = std::fs::remove_file(&target);
-        return None;
+
+    if has_sidecar {
+        if let Err(error) = std::fs::remove_file(&src_sidecar) {
+            // The video is already gone. Restore both source files when
+            // possible; if restoration fails, keep the destination copies as
+            // backups instead of deleting the last good metadata.
+            let video_restored = src.exists() || copy_file_atomic(&target, src).is_ok();
+            let sidecar_restored =
+                src_sidecar.exists() || copy_file_atomic(&dst_sidecar, &src_sidecar).is_ok();
+            if video_restored && sidecar_restored {
+                remove_if_exists(&target);
+                remove_if_exists(&dst_sidecar);
+            }
+            return Err(format!(
+                "could not remove source sidecar: {error}; video restored: {video_restored}; sidecar restored: {sidecar_restored}"
+            ));
+        }
     }
-    if src_sidecar.is_file() {
-        let _ = std::fs::copy(&src_sidecar, &dst_sidecar);
-        let _ = std::fs::remove_file(&src_sidecar);
+    Ok(target)
+}
+
+/// Moves a clip and its sidecar as one logical operation. Errors are logged
+/// with the failing half and rollback status; `None` makes the existing move
+/// dialog show its generic failure notice.
+fn move_clip_with_sidecar(src: &Path, dest_dir: &Path) -> Option<PathBuf> {
+    match try_move_clip_with_sidecar(src, dest_dir) {
+        Ok(target) => Some(target),
+        Err(error) => {
+            crate::log::write(
+                "gallery",
+                format!(
+                    "could not move {} to {}: {error}",
+                    src.display(),
+                    dest_dir.display()
+                ),
+            );
+            None
+        }
     }
-    Some(target)
+}
+
+/// Check the merged sibling before it can cause the source to be recycled.
+/// The basic non-empty check is kept for ordinary merges; replacement also
+/// requires a strict FFprobe result with the expected video and one AAC audio
+/// stream. `probe_video_strict` already rejects missing video metadata and
+/// invalid duration, so a successful result proves a playable video stream.
+fn validate_merged_output(output: &Path, replace_original: bool) -> Result<(), String> {
+    let metadata =
+        std::fs::metadata(output).map_err(|_| "merged file was not created".to_string())?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err("merged file was not created".to_string());
+    }
+    if replace_original {
+        let info = media::probe_video_strict(&output.to_string_lossy())?;
+        let audio = info.audio_streams.first();
+        if info.codec.trim().is_empty()
+            || audio.is_none_or(|stream| {
+                stream.codec.trim().is_empty()
+                    || !stream.codec.eq_ignore_ascii_case("aac")
+                    || stream.channels == 0
+            })
+            || info.audio_streams.len() != 1
+        {
+            return Err(
+                "merged file must contain one video stream and one AAC audio stream".into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Write a manifest for the merged sibling, or remove a stale one when the
+/// source had no manifest. The source manifest is left alone here; the caller
+/// recycles it only after the source video has been recycled successfully.
+fn write_merged_sidecar(original: &Path, output: &Path) -> Result<(), String> {
+    let source = clip_sidecar_path(original);
+    let destination = clip_sidecar_path(output);
+    if !source.is_file() {
+        if destination.is_file() {
+            std::fs::remove_file(&destination)
+                .map_err(|error| format!("could not remove stale merged manifest: {error}"))?;
+        }
+        return Ok(());
+    }
+
+    let bytes =
+        std::fs::read(&source).map_err(|error| format!("could not read clip manifest: {error}"))?;
+    let manifest: cutgut::clipcap::ClipManifest = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("could not parse clip manifest: {error}"))?;
+    let text = serde_json::to_string_pretty(&cutgut::clipcap::merged_manifest(&manifest))
+        .map_err(|error| format!("could not serialize merged manifest: {error}"))?;
+
+    // Write beside the destination and atomically replace it, rather than
+    // leaving a partial JSON file or a missing sidecar during the update.
+    use std::io::Write as _;
+    let parent = destination
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|error| format!("could not create merged manifest temporary file: {error}"))?;
+    temporary
+        .as_file_mut()
+        .write_all(text.as_bytes())
+        .map_err(|error| format!("could not write merged manifest: {error}"))?;
+    temporary
+        .as_file_mut()
+        .flush()
+        .map_err(|error| format!("could not flush merged manifest: {error}"))?;
+    temporary
+        .persist(&destination)
+        .map(|_| ())
+        .map_err(|error| format!("could not finalize merged manifest: {}", error.error))?;
+    Ok(())
+}
+
+/// Replace the source only after `validate_merged_output` has succeeded. The
+/// original video is always sent to the desktop recycle bin, never permanently
+/// deleted. Its sidecar is metadata, so if recycling it is unavailable we fall
+/// back to removing just that sidecar to avoid leaving stale track roles.
+fn replace_original_with_merged(original: &Path, output: &Path) -> Result<(), String> {
+    write_merged_sidecar(original, output)?;
+    if !ffmpeg::recycle_path(&original.to_string_lossy()) {
+        return Err("could not move the original clip to the Recycle Bin".into());
+    }
+
+    let sidecar = clip_sidecar_path(original);
+    if sidecar.is_file() && !ffmpeg::recycle_path(&sidecar.to_string_lossy()) {
+        if let Err(error) = std::fs::remove_file(&sidecar) {
+            crate::log::write(
+                "gallery",
+                format!(
+                    "merged sidecar cleanup failed {}: {error}",
+                    sidecar.display()
+                ),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Default ticked tracks for a freshly opened clip: everything on,
@@ -918,6 +1168,7 @@ impl Gallery {
 impl Gallery {
     pub fn new(dirs: Vec<String>, ctx: egui::Context) -> Self {
         let thumb_cache_dir = media::get_temp_dir().join("gallery_cache");
+        let _ = cache::clean_thumbnail_cache(&thumb_cache_dir);
         let (thumb_requests, thumb_results) = thumbnail_workers(&thumb_cache_dir, &ctx);
         let (duration_requests, duration_results) = clip_info_workers(&ctx);
         let duration_cache_file = thumb_cache_dir.join("durations.json");
@@ -1019,6 +1270,7 @@ impl Gallery {
             tracks_popover_rect: None,
             audio_merge_rx: None,
             audio_merging: false,
+            replace_original_after_merge: false,
             discord_rx: None,
             discord_exporting: false,
             preview_press: widgets::PreviewPress::default(),
@@ -1739,8 +1991,8 @@ impl Gallery {
 
     /// Starts the quick merge on a side thread: the chosen tracks (at
     /// their preview gains) are summed into a single AAC track inside a
-    /// copy of the clip, video untouched. The original is never modified;
-    /// `poll_audio_merge` opens the merged sibling when it lands.
+    /// copy of the clip, video untouched. The original is left alone unless
+    /// the opt-in replacement option was checked when this method started.
     fn start_audio_merge(&mut self) {
         if self.audio_merging {
             return;
@@ -1753,16 +2005,27 @@ impl Gallery {
         let Some(args) = cutgut::clipcap::merge_audio_args(&clip.path, &output, &tracks) else {
             return;
         };
+        let original = clip.path.clone();
+        let replace_original = self.replace_original_after_merge;
+        // One checkbox applies to one merge only. In particular, a checked
+        // box must not become a standing instruction to delete later clips.
+        self.replace_original_after_merge = false;
         self.audio_merging = true;
         let (tx, rx) = mpsc::channel();
         self.audio_merge_rx = Some(rx);
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let result = match ffmpeg::command(&ffmpeg::ffmpeg_path()).args(&args).output() {
-                Ok(merge) if merge.status.success() => match std::fs::metadata(&output) {
-                    Ok(meta) if meta.len() > 0 => Ok(output.clone()),
-                    _ => Err("merged file was not created".to_string()),
-                },
+                Ok(merge) if merge.status.success() => {
+                    match validate_merged_output(&output, replace_original) {
+                        Ok(()) => Ok(AudioMergeOutcome {
+                            original,
+                            output,
+                            replace_original,
+                        }),
+                        Err(error) => Err(error),
+                    }
+                }
                 Ok(merge) => {
                     let stderr = String::from_utf8_lossy(&merge.stderr);
                     let tail: Vec<&str> = stderr
@@ -1788,17 +2051,49 @@ impl Gallery {
             return;
         };
         match rx.try_recv() {
-            Ok(Ok(path)) => {
+            Ok(Ok(outcome)) => {
                 self.audio_merge_rx = None;
                 self.audio_merging = false;
-                let name = path
+                let AudioMergeOutcome {
+                    original,
+                    output,
+                    replace_original,
+                } = outcome;
+                let original_clip = self.selected.clone().filter(|clip| clip.path == original);
+                let group = self
+                    .selected
+                    .as_ref()
+                    .map(|clip| clip.group.clone())
+                    .unwrap_or_default();
+
+                if replace_original {
+                    // Windows cannot recycle a file while the preview's
+                    // decoder still has it open. Release the old preview first.
+                    self.release_source(&original);
+                    if let Err(error) = replace_original_with_merged(&original, &output) {
+                        self.notice = Some(format!("{}: {error}", t(lang, "preview_merge_failed")));
+                        if let Some(clip) = original_clip {
+                            self.open_clip(&clip);
+                        }
+                        return;
+                    }
+                    // Keep favorites, tags and game overrides attached to the
+                    // replacement rather than dropping them with the old path.
+                    let mut library = self.library.clone();
+                    library.replace_path(&original, Some(&output));
+                    if !self.store_library(library.clone(), lang) {
+                        self.library = library;
+                    }
+                }
+
+                let name = output
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 self.notice = Some(format!("{}: {name}", t(lang, "preview_merged_saved")));
-                self.highlight = Some(path.clone());
+                self.highlight = Some(output.clone());
                 self.highlight_scroll = true;
-                let (size, mtime) = std::fs::metadata(&path)
+                let (size, mtime) = std::fs::metadata(&output)
                     .map(|meta| {
                         (
                             meta.len(),
@@ -1811,12 +2106,8 @@ impl Gallery {
                     })
                     .unwrap_or((0, 0));
                 let merged = Clip {
-                    path,
-                    group: self
-                        .selected
-                        .as_ref()
-                        .map(|clip| clip.group.clone())
-                        .unwrap_or_default(),
+                    path: output,
+                    group,
                     size,
                     mtime,
                 };
@@ -2234,6 +2525,16 @@ impl Gallery {
             self.duration_versions.entry(key.clone()).or_insert(version);
             self.clip_infos.insert(key, info);
         }
+        if update.finished {
+            if self.thumb_pending.is_empty() {
+                let _ = cache::clean_thumbnail_cache(&self.thumb_cache_dir);
+            }
+            if self.duration_cache_dirty {
+                // Scan completion is a persistence boundary: do not leave
+                // cache removals stranded behind the burst throttle.
+                let _ = self.persist_duration_cache();
+            }
+        }
     }
 
     fn poll_clip_infos(&mut self, ctx: &egui::Context) {
@@ -2258,11 +2559,16 @@ impl Gallery {
             if let Some(info) = info {
                 self.durations.insert(key.clone(), info.duration);
                 self.clip_infos.insert(key.clone(), info.clone());
+                let duration_entry = (clip.mtime, clip.size, info.duration);
+                let info_entry = (clip.mtime, clip.size, info);
+                let cache_changed = self.duration_cache.get(&clip.path) != Some(&duration_entry)
+                    || self.clip_info_cache.get(&clip.path) != Some(&info_entry);
                 self.duration_cache
-                    .insert(clip.path.clone(), (clip.mtime, clip.size, info.duration));
-                self.clip_info_cache
-                    .insert(clip.path.clone(), (clip.mtime, clip.size, info));
-                self.mark_duration_cache_dirty();
+                    .insert(clip.path.clone(), duration_entry);
+                self.clip_info_cache.insert(clip.path.clone(), info_entry);
+                if cache_changed {
+                    self.mark_duration_cache_dirty();
+                }
                 self.sort_dirty |= self.sort_by == SortBy::Duration;
             }
         }
@@ -2272,16 +2578,25 @@ impl Gallery {
             let waited_for_write = self
                 .duration_cache_dirty_since
                 .is_some_and(|since| now.duration_since(since) >= DURATION_CACHE_MIN_INTERVAL);
-            let settled = queue_empty
+            let changed_and_settled = queue_empty
                 && self
                     .duration_cache_changed_at
-                    .is_some_and(|changed| now.duration_since(changed) >= DURATION_CACHE_SETTLE)
+                    .is_some_and(|changed| now.duration_since(changed) >= DURATION_CACHE_SETTLE);
+            // Once scanning and all duration requests are done, flush the
+            // final state even if the previous write was less than 15 s ago.
+            // During an active burst the normal interval still applies.
+            let final_flush =
+                changed_and_settled && self.scan.is_none() && self.duration_pending.is_empty();
+            let throttled_settle = changed_and_settled
                 && self.duration_cache_persisted_at.is_none_or(|persisted| {
                     now.duration_since(persisted) >= DURATION_CACHE_MIN_INTERVAL
                 });
-            if waited_for_write || settled {
-                self.persist_duration_cache();
-                ctx.request_repaint();
+            if waited_for_write || final_flush || throttled_settle {
+                if self.persist_duration_cache() {
+                    ctx.request_repaint();
+                } else {
+                    ctx.request_repaint_after(DURATION_CACHE_MIN_INTERVAL);
+                }
             } else {
                 ctx.request_repaint_after(DURATION_CACHE_SETTLE);
             }
@@ -2295,36 +2610,47 @@ impl Gallery {
         self.duration_cache_changed_at = Some(now);
     }
 
-    fn persist_duration_cache(&mut self) {
-        self.duration_cache_dirty = false;
-        self.duration_cache_dirty_since = None;
-        self.duration_cache_changed_at = None;
-        self.duration_cache_persisted_at = Some(Instant::now());
-        use std::io::Write as _;
-        if std::fs::create_dir_all(&self.thumb_cache_dir).is_err() {
-            return;
+    /// Persists both cache documents, skipping bytes that are already on disk.
+    /// Returns `false` on I/O failure and keeps the dirty state for a later
+    /// retry instead of forgetting changes that never reached disk.
+    fn persist_duration_cache(&mut self) -> bool {
+        if !self.duration_cache_dirty {
+            return true;
         }
-        if let Ok(mut file) = tempfile::NamedTempFile::new_in(&self.thumb_cache_dir) {
-            if serde_json::to_writer(&mut file, &self.duration_cache).is_ok()
-                && file.flush().is_ok()
-            {
-                let _ = file.persist(&self.duration_cache_file);
+        let result = (|| -> std::io::Result<()> {
+            std::fs::create_dir_all(&self.thumb_cache_dir)?;
+            write_json_cache_if_changed(&self.duration_cache_file, &self.duration_cache)?;
+            write_json_cache_if_changed(&self.clip_info_cache_file, &self.clip_info_cache)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                self.duration_cache_dirty = false;
+                self.duration_cache_dirty_since = None;
+                self.duration_cache_changed_at = None;
+                self.duration_cache_persisted_at = Some(Instant::now());
+                true
             }
-        }
-        if let Ok(mut file) = tempfile::NamedTempFile::new_in(&self.thumb_cache_dir) {
-            if serde_json::to_writer(&mut file, &self.clip_info_cache).is_ok()
-                && file.flush().is_ok()
-            {
-                let _ = file.persist(&self.clip_info_cache_file);
+            Err(error) => {
+                crate::log::write(
+                    "gallery",
+                    format!("could not persist gallery caches: {error}"),
+                );
+                let now = Instant::now();
+                self.duration_cache_dirty_since = Some(now);
+                self.duration_cache_changed_at = Some(now);
+                false
             }
         }
     }
 
     fn poll_thumbnails(&mut self, ctx: &egui::Context) {
+        let mut received = false;
         for _ in 0..24 {
             let Ok(ThumbMsg { clip, image }) = self.thumb_results.try_recv() else {
-                return;
+                break;
             };
+            received = true;
             self.thumb_pending
                 .remove(&(clip.path.clone(), clip.mtime, clip.size));
             if !self.all_clips().any(|current| {
@@ -2342,6 +2668,11 @@ impl Gallery {
                 let texture = ctx.load_texture(&path, image, egui::TextureOptions::LINEAR);
                 self.insert_texture(path, texture, bytes);
             }
+        }
+        if received && self.thumb_pending.is_empty() {
+            // Workers publish a thumbnail before sending its result, so an
+            // empty pending set means cleanup cannot race an active write.
+            let _ = cache::clean_thumbnail_cache(&self.thumb_cache_dir);
         }
         ctx.request_repaint();
     }
@@ -3500,7 +3831,7 @@ impl Gallery {
             ClipCommand::EditTags => self.open_tag_edit(clip),
             ClipCommand::MoveTo => self.open_move_to(clip),
             ClipCommand::ShowInFolder => {
-                open_folder(&clip.path.to_string_lossy());
+                reveal_path(&clip.path.to_string_lossy());
             }
             ClipCommand::CopyPath => {
                 self.ctx.copy_text(clip.path.to_string_lossy().into_owned());

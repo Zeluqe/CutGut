@@ -1493,27 +1493,27 @@ impl Background {
             let canvas = Palette::new(dark).canvas;
             painter.rect_filled(area, 0, canvas);
             let tint = Color32::from_white_alpha((255.0 * opacity).round() as u8);
-            // Once the blurred copy is ready it stands in for the still image,
-            // stretched to the window like the original.
+            // Once the blurred copy is ready it stands in for the still image.
+            // Both layers cover-crop their own texture instead of stretching it.
             let image = match &self.blur_texture {
                 Some((blur_id, _, blurred))
                     if blur > 0 && !motion_running && blur_id == preset_id =>
                 {
-                    blurred.id()
+                    blurred
                 }
-                _ => texture.id(),
+                _ => texture,
             };
             painter.image(
-                image,
+                image.id(),
                 area,
-                Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                cover_uv(image.size_vec2(), area.size()),
                 tint,
             );
             if let Some(next) = &self.next_motion_texture {
                 painter.image(
                     next.id(),
                     area,
-                    Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                    cover_uv(next.size_vec2(), area.size()),
                     Color32::from_white_alpha((255.0 * opacity * mix).round() as u8),
                 );
             }
@@ -1793,6 +1793,17 @@ mod tests {
         let middle = (mesh.vertices.len() / 4) * 2;
         assert!((mesh.vertices[middle].pos.x - 0.0).abs() < 0.01);
         assert!((mesh.vertices[middle + 1].pos.x - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn cover_uv_preserves_texture_aspect_ratio() {
+        let landscape = cover_uv(vec2(1920.0, 1080.0), vec2(1000.0, 1000.0));
+        assert!((landscape.width() - 0.5625).abs() < 0.0001);
+        assert!((landscape.height() - 1.0).abs() < 0.0001);
+
+        let portrait = cover_uv(vec2(1080.0, 1920.0), vec2(1000.0, 1000.0));
+        assert!((portrait.width() - 1.0).abs() < 0.0001);
+        assert!((portrait.height() - 0.5625).abs() < 0.0001);
     }
 
     #[test]

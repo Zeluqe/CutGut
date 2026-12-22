@@ -135,8 +135,9 @@ boundary). Clips are filed under the game/app that was in the foreground
 - **Editor track choice:** multi-track clips probe every audio stream with
   its title. In the export panel each track gets a checkbox (game, Discord,
   microphone, …); the export maps only the checked tracks — stream-copied on
-  the remux path, re-encoded with the bitrate budget split evenly across
-  tracks otherwise. The recorded file itself is never modified. The gallery
+  the remux path, re-encoded with the full per-track bitrate otherwise; the
+  plan reserves bytes for every selected track so the hard size limit still
+  holds. The recorded file itself is never modified. The gallery
   preview panel works the same way (sum of the checked tracks) and its
   "Merge tracks" button bakes that mix into one track. The `System output`
   safety track contains *every* app summed, so it is ticked by default only

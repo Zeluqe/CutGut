@@ -503,10 +503,7 @@ pub(super) fn spawn_capture_ffmpeg(
     session_stop: usize,
 ) -> Option<std::process::Child> {
     let log_path = crate::settings::config_dir().join("recorder-ffmpeg.log");
-    let ffmpeg_stderr = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path);
+    let log_ready = crate::log::prepare_log(&log_path).is_ok();
     let mut command = cutgut::ffmpeg::command(ffmpeg_path);
     command
         .args(args)
@@ -514,12 +511,17 @@ pub(super) fn spawn_capture_ffmpeg(
         // The encoded stream is read from the pipe by the capture reader
         // thread and buffered in RAM — recording writes nothing to disk.
         .stdout(std::process::Stdio::piped());
-    if let Ok(file) = ffmpeg_stderr {
-        command.stderr(std::process::Stdio::from(file));
+    if log_ready {
+        command.stderr(std::process::Stdio::piped());
     }
     engine_log("spawning capture ffmpeg");
     let child = match command.spawn() {
-        Ok(child) => {
+        Ok(mut child) => {
+            if log_ready {
+                if let Some(stderr) = child.stderr.take() {
+                    crate::log::pipe_stderr_to_log(stderr, log_path);
+                }
+            }
             assign_capture_to_job(shared, &child);
             child
         }

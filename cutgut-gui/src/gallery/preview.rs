@@ -1294,9 +1294,10 @@ impl Gallery {
             .iter()
             .filter(|track| track.gain_percent > 0.01)
             .count();
-        // Size the merged sibling would land at: every dropped track
-        // leaves entirely, the kept ones collapse into one 128 kb/s
-        // track (the runs are 160 kb/s each today).
+        let can_merge = streams.len() > 1 && audible > 0;
+        // Size the merged sibling would land at: dropped tracks leave
+        // entirely and the kept ones collapse into one 128 kb/s stereo
+        // track. Newly recorded tracks use 64 kb/s mono or 128 kb/s stereo.
         let estimate = (|| {
             if audible == 0 || streams.len() < 2 {
                 return None;
@@ -1305,12 +1306,20 @@ impl Gallery {
             if current == 0 || self.duration <= 0.0 {
                 return None;
             }
-            let saving_mbps =
-                (streams.len() - audible) as f64 * 0.160 + audible as f64 * 0.160 - 0.128;
-            let saving = (saving_mbps.max(0.0) * 1_000_000.0 * self.duration / 8.0) as u64;
+            let current_audio_mbps = streams
+                .iter()
+                .map(|stream| if stream.channels == 1 { 0.064 } else { 0.128 })
+                .sum::<f64>();
+            let saving_mbps = (current_audio_mbps - 0.128).max(0.0);
+            let saving = (saving_mbps * 1_000_000.0 * self.duration / 8.0) as u64;
             let merged = current.saturating_sub(saving);
-            Some(
+            let template = if self.replace_original_after_merge {
+                t(lang, "preview_merge_estimate_replace")
+            } else {
                 t(lang, "preview_merge_estimate")
+            };
+            Some(
+                template
                     .replace("{new}", &format_bytes(merged))
                     .replace("{old}", &format_bytes(current)),
             )
@@ -1332,6 +1341,11 @@ impl Gallery {
                 20.0 + 30.0 + 6.0 + streams.len() as f32 * 26.0 + (streams.len() - 1) as f32 * 6.0;
             if estimate.is_some() {
                 h += 22.0;
+            }
+            if can_merge {
+                // Checkbox plus the replacement warning, which may wrap to
+                // a second line at the popover's fixed width.
+                h += 58.0;
             }
             if warning {
                 h += 52.0;
@@ -1582,6 +1596,20 @@ impl Gallery {
                             ui.add_space(4.0);
                             ui.label(
                                 RichText::new(t(lang, "tracks_system_double"))
+                                    .size(11.0)
+                                    .color(palette.muted),
+                            );
+                        }
+                        if can_merge {
+                            ui.add_space(6.0);
+                            ui.add_enabled_ui(!self.audio_merging, |ui| {
+                                ui.checkbox(
+                                    &mut self.replace_original_after_merge,
+                                    t(lang, "preview_replace_original"),
+                                );
+                            });
+                            ui.label(
+                                RichText::new(t(lang, "preview_replace_original_warning"))
                                     .size(11.0)
                                     .color(palette.muted),
                             );

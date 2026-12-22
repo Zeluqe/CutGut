@@ -2,6 +2,7 @@
 
 use std::{io::Write, path::PathBuf};
 
+use cutgut::clipcap::RecordingContainer;
 use cutgut::plan::{SizeUnit, VideoCodec};
 
 use crate::i18n::Lang;
@@ -122,6 +123,9 @@ pub struct RecorderSettings {
     pub encoder: u8,
     /// 0 = H.264, 1 = AV1 (roughly half the clip size at equal quality).
     pub format: u8,
+    /// Final saved-clip container; MKV remains the default for compatibility
+    /// with existing recordings and multi-track audio.
+    pub container: RecordingContainer,
     /// 0 = auto by fps.
     pub bitrate_mbps: u32,
     /// `keybinds::Binding` text form, e.g. "ctrl+alt+f9".
@@ -174,6 +178,7 @@ impl Default for RecorderSettings {
             include_discord: true,
             encoder: 0,
             format: 1,
+            container: RecordingContainer::Mkv,
             bitrate_mbps: 0,
             hotkey: "ctrl+alt+f9".to_string(),
             clips_dir: default_clips_dir(),
@@ -292,6 +297,9 @@ impl RecorderSettings {
                 }
             }
             "recorder_format" => self.format = if value == "0" { 0 } else { 1 },
+            "recorder_container" => {
+                self.container = RecordingContainer::from_code(value);
+            }
             "recorder_bitrate" => {
                 if let Ok(bitrate) = value.parse::<u32>() {
                     // 0 = auto; anything else lives on the 2-50 Mb/s slider.
@@ -341,7 +349,7 @@ impl RecorderSettings {
 
     fn encode(&self) -> String {
         format!(
-            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\nrecorder_clip_storage_limit_gb={}\nrecorder_clip_storage_limit_action={}\nrecorder_clip_storage_limit_enabled={}\n",
+            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_container={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\nrecorder_clip_storage_limit_gb={}\nrecorder_clip_storage_limit_action={}\nrecorder_clip_storage_limit_enabled={}\n",
             self.enabled,
             self.clip_seconds,
             self.fps,
@@ -358,6 +366,7 @@ impl RecorderSettings {
             self.include_discord,
             self.encoder,
             self.format,
+            self.container.code(),
             self.bitrate_mbps,
             self.hotkey,
             self.clips_dir,
@@ -994,6 +1003,7 @@ background_blur=99
                 include_discord: false,
                 encoder: 1,
                 format: 0,
+                container: RecordingContainer::Mp4,
                 bitrate_mbps: 35,
                 hotkey: "ctrl+alt+f10".to_string(),
                 clips_dir: "D:/Clips".to_string(),
@@ -1007,6 +1017,17 @@ background_blur=99
         let restored = Settings::parse(&settings.encode());
         assert_eq!(restored.recorder, settings.recorder);
         assert_eq!(restored.recorder.encoder_name(), "nvenc");
+        assert_eq!(restored.recorder.container, RecordingContainer::Mp4);
+        assert!(settings.encode().contains("recorder_container=mp4"));
+        assert_eq!(
+            RecorderSettings::default().container,
+            RecordingContainer::Mkv
+        );
+        let mut container = RecorderSettings::default();
+        container.read("recorder_container", "not-a-container");
+        assert_eq!(container.container, RecordingContainer::Mkv);
+        container.read("recorder_container", "MP4");
+        assert_eq!(container.container, RecordingContainer::Mp4);
         // Defaults: recorder off until the user opts in; the auto-
         // monitor follow defaults on (absent key included); games-only
         // capture stays off until it is asked for.

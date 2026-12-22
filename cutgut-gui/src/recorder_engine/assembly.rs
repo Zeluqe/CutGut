@@ -12,7 +12,6 @@
 //! pipe path.
 
 use std::io::{BufWriter, Read};
-use std::time::Instant;
 
 use super::video_capture::process_name;
 use super::*;
@@ -188,12 +187,12 @@ impl PipeServer {
 
 impl Drop for PipeServer {
     fn drop(&mut self) {
-        // SAFETY: handles are valid until this once-only drop; the
-        // disconnect wakes any reader with EOF, the closes release
-        // the kernel objects.
+        // SAFETY: handles are valid until this once-only drop. Closing the
+        // server handle without DisconnectNamedPipe preserves bytes still
+        // buffered for the client; the reader drains them and then sees EOF.
+        // DisconnectNamedPipe would discard that unread tail.
         unsafe {
             if !self.handle.is_null() && self.handle as isize != -1 {
-                DisconnectNamedPipe(self.handle);
                 let _ = CloseHandle(HANDLE(self.handle));
             }
             if !self.event.is_null() {
@@ -508,16 +507,15 @@ fn run_mux(
         }));
     }
     let wait_result = child.wait();
-    // Feeders that finished on their own (the normal success path:
-    // FFmpeg only exits after every input reached EOF) keep their
-    // result; anything still blocked afterwards is stuck on a pipe
-    // whose reader is gone — cancel it instead of hanging assembly.
-    let deadline = Instant::now() + Duration::from_millis(500);
-    while Instant::now() < deadline && handles.iter().any(|handle| !handle.is_finished()) {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    for token in &cancel_tokens {
-        token.store(true, Ordering::SeqCst);
+    let mux_succeeded = wait_result.as_ref().is_ok_and(|status| status.success());
+    // A successful FFmpeg run has reached EOF on every input. Let each feeder
+    // finish and flush naturally before joining it: cancelling a still-running
+    // audio feeder here can discard the tail of a track. Only a failed mux
+    // needs cancellation to unblock writers whose reader has gone away.
+    if !mux_succeeded {
+        for token in &cancel_tokens {
+            token.store(true, Ordering::SeqCst);
+        }
     }
     let mut writer_error: Option<String> = None;
     for handle in handles {
@@ -553,6 +551,23 @@ fn run_mux(
             error: Some(error.to_string()),
         },
     }
+}
+
+/// Publishes a recorder manifest without exposing a partially written JSON
+/// file to the gallery. `persist` replaces the destination with a rename on
+/// Windows; the temporary file lives in the same directory.
+fn write_manifest_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::Write::write_all(temporary.as_file_mut(), text.as_bytes())?;
+    std::io::Write::flush(temporary.as_file_mut())?;
+    temporary
+        .persist(path)
+        .map(|_| ())
+        .map_err(|error| error.error)
 }
 
 pub(super) fn assemble_clip(shared: Arc<Shared>) {
@@ -683,14 +698,17 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
         fail(format!("clips dir: {error}"));
         return;
     }
-    let final_path = dir.join(format!("{label}_{stamp}_{seconds}s.mkv"));
+    let extension = config.container.extension();
+    let final_path = dir.join(format!("{label}_{stamp}_{seconds}s.{extension}"));
     // Unique temp names: two presses within the same second must not race
     // on the same intermediate files.
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let part_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.mkv.part"));
+    let part_path = dir.join(format!(
+        "{label}_{stamp}_{seconds}s-{unique}.{extension}.part"
+    ));
     // Feed the mux straight from RAM over named pipes (one continuous
     // stream per input) so assembly writes no bundle/track files:
     // H.264 is one concatenated TS stream; single-session AV1/HEVC
@@ -797,9 +815,11 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
     };
     // One pipe feeder per audio role: the PCM blocks render onto the
     // picked bundles' wall-clock windows (concatenated in bundle
-    // order) straight into the pipe — no raw track files. Raw tracks
-    // are always s16le; ffmpeg turns them into AAC while the video
-    // itself is stream-copied.
+    // order) straight into the pipe — no raw track files. The renderer
+    // pads missing tail samples with silence, so every feeder writes the
+    // full clip window even when a device stopped early. Raw tracks are
+    // always s16le; ffmpeg turns them into AAC while the video itself is
+    // stream-copied.
     let mut raw_tracks: Vec<RawAudioTrack> = Vec::new();
     let mut rendered_roles: Vec<(String, String)> = Vec::new();
     for (role, track_label) in &tracks {
@@ -858,7 +878,7 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
             engine_log(&format!(
                 "clip spans resolutions {picked_dims:?}; re-encoding scaled to {width}x{height}"
             ));
-            clipcap::clip_assemble_args_scaled(
+            clipcap::clip_assemble_args_scaled_with_container(
                 &input_path,
                 &part_path,
                 &label,
@@ -870,9 +890,16 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
                     width,
                     height,
                 },
+                config.container,
             )
         }
-        None => clipcap::clip_assemble_args(&input_path, &part_path, &label, &raw_tracks),
+        None => clipcap::clip_assemble_args_with_container(
+            &input_path,
+            &part_path,
+            &label,
+            &raw_tracks,
+            config.container,
+        ),
     };
     engine_log(&format!(
         "clip window {union_start_us}..{union_end_us} us ({} audio track(s), {gaps} restart gap(s) skipped, below-normal-priority pipe-fed mux); {}",
@@ -928,7 +955,12 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
         };
         let manifest_path = final_path.with_extension("cutgut.json");
         if let Ok(text) = serde_json::to_string_pretty(&manifest) {
-            let _ = std::fs::write(&manifest_path, text);
+            if let Err(error) = write_manifest_atomic(&manifest_path, &text) {
+                engine_log(&format!(
+                    "could not write sidecar {}: {error}",
+                    manifest_path.display()
+                ));
+            }
         }
         emit(serde_json::json!({
             "event": "clip_ready",
@@ -1070,6 +1102,51 @@ mod tests {
         // Single session: no final-bundle drop, and H.264 bundles
         // need no session header to be picked.
         assert_eq!(indices, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn pipe_close_preserves_unread_buffered_data() {
+        use std::io::Write as _;
+
+        const PAYLOAD_LEN: usize = ASSEMBLE_PIPE_BUFFER_BYTES as usize;
+        let server =
+            PipeServer::create("pipe-drain-test", 0x51a7).expect("create test pipe server");
+        let path = server.path.clone();
+        let writer_server = Arc::clone(&server);
+        drop(server);
+        let (done_tx, done_rx) = mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let pipe = PipeWriter::connect(writer_server)?;
+                let mut buffered =
+                    BufWriter::with_capacity(ASSEMBLE_PIPE_BUFFER_BYTES as usize, pipe);
+                buffered
+                    .write_all(&vec![0x5a; PAYLOAD_LEN])
+                    .map_err(|error| error.to_string())?;
+                buffered.flush().map_err(|error| error.to_string())?;
+                drop(buffered);
+                Ok(())
+            })();
+            let _ = done_tx.send(result);
+        });
+
+        // Open the client but do not read until the writer has finished.
+        // The writer can fit this payload in the kernel pipe buffer;
+        // disconnecting at that point must not throw the unread bytes away.
+        let mut client = std::fs::File::open(&path).expect("open test pipe client");
+        let result = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("writer did not finish");
+        result.expect("pipe writer failed");
+        writer.join().expect("pipe writer panicked");
+
+        let mut received = Vec::new();
+        let read_result = client.read_to_end(&mut received);
+        assert!(
+            read_result.is_ok(),
+            "client read failed after writer close: {read_result:?}"
+        );
+        assert_eq!(received, vec![0x5a; PAYLOAD_LEN]);
     }
 
     #[test]

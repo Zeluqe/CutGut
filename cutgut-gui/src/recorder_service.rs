@@ -113,6 +113,7 @@ impl RecorderService {
             pause_on_idle: recorder.pause_on_idle,
             encoder: recorder.encoder_name().to_string(),
             video_format: recorder.format_name().to_string(),
+            container: recorder.container,
             bitrate_mbps: recorder.bitrate_mbps,
             audio_mode: recorder.audio_mode_name().to_string(),
             audio_auto_detect: recorder.audio_auto_detect,
@@ -150,11 +151,7 @@ impl RecorderService {
 
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let log_path = config_dir.join("recorder.log");
-        let log = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log_path)
-            .map_err(|e| e.to_string())?;
+        crate::log::prepare_log(&log_path).map_err(|e| e.to_string())?;
 
         let mut command = Command::new(exe);
         command
@@ -162,7 +159,7 @@ impl RecorderService {
             .arg(&config_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::from(log));
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -173,6 +170,9 @@ impl RecorderService {
             .map_err(|e| format!("recorder start: {e}"))?;
         let stdin = child.stdin.take();
         let stdout = child.stdout.take();
+        if let Some(stderr) = child.stderr.take() {
+            crate::log::pipe_stderr_to_log(stderr, log_path);
+        }
         let (tx, rx) = mpsc::channel();
         self.events = rx;
         if let Some(stdout) = stdout {

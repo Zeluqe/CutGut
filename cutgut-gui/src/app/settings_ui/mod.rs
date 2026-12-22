@@ -235,6 +235,12 @@ const SEARCH_INDEX: &[SearchEntry] = &[
         page: SettingsPage::Clips,
         section: "recorder",
         group: "recorder_clips",
+        label: "recorder_container",
+    },
+    SearchEntry {
+        page: SettingsPage::Clips,
+        section: "recorder",
+        group: "recorder_clips",
         label: "recorder_bitrate",
     },
     SearchEntry {

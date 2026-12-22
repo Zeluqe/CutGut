@@ -2711,22 +2711,21 @@ fn audio_track_label(stream: &cutgut::plan::AudioStreamInfo) -> String {
     }
 }
 
-/// How a total audio bitrate budget lands on `selected` checked tracks:
-/// the total always, plus the per-track rate when tracks stay separate
-/// (the same even split â€” floored at 32 kbps â€” that
-/// `ffmpeg::build_audio_stream_args_selected` encodes with). `None` when
-/// there is no budget or nothing is selected.
+/// How the base audio rate lands on `selected` checked tracks. Separate
+/// tracks each keep that full rate, so the displayed total is their sum;
+/// a mix has one stream and keeps the base rate. `None` when there is no
+/// budget or nothing is selected.
 pub(super) fn audio_bitrate_split(
-    total_kbps: i32,
+    base_kbps: i32,
     selected: usize,
     mode: AudioTrackMode,
 ) -> Option<(i32, Option<i32>)> {
-    if total_kbps <= 0 || selected == 0 {
+    if base_kbps <= 0 || selected == 0 {
         return None;
     }
-    let per_track = (mode == AudioTrackMode::Separate && selected > 1)
-        .then_some((total_kbps / selected as i32).max(32));
-    Some((total_kbps, per_track))
+    let per_track = (mode == AudioTrackMode::Separate && selected > 1).then_some(base_kbps);
+    let total = per_track.map_or(base_kbps, |rate| rate.saturating_mul(selected as i32));
+    Some((total, per_track))
 }
 
 /// Tracks the editor preview should actually sound: the checked ones,

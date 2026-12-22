@@ -40,9 +40,13 @@ pub(crate) const SURFACE_PADDING: f32 = 5.0;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BtnKind {
     Primary,
+    /// Primary action with ordinary label text and explicit right padding.
+    PlainPrimary,
     /// The user's accent colour, reserved for a modal's affirmative action.
     Accent,
     Secondary,
+    /// Secondary action with ordinary label text and a little extra right padding.
+    PlainSecondary,
     Ghost,
     Danger,
     /// Solid danger fill, for destructive actions that carry the same weight
@@ -1115,7 +1119,13 @@ pub fn icon_button_sized(
     // Inside the settings dialog the icon sits close to its label: 12px on
     // the left, a 16px glyph, a 5px gap and 15px on the right.
     let roomy = in_settings || height > 0.0;
-    let width = text_width + if roomy { 48.0 } else { 45.0 };
+    let extra_right = if matches!(kind, BtnKind::PlainSecondary | BtnKind::PlainPrimary) {
+        5.0
+    } else {
+        0.0
+    };
+    let base_width = if roomy { 48.0 } else { 45.0 };
+    let width = text_width + base_width + extra_right;
     let size = vec2(
         width.max(min_width),
         if height > 0.0 {
@@ -1133,12 +1143,12 @@ pub fn icon_button_sized(
     // keeps its glass wash; modals and the rest of the app use the shared
     // sheet palette.
     let (fill, text, hover_fill) = match kind {
-        BtnKind::Primary if response.enabled() => (
+        BtnKind::Primary | BtnKind::PlainPrimary if response.enabled() => (
             palette.control_accent,
             Color32::WHITE,
             icons::lerp_color(palette.control_accent, Color32::WHITE, 0.08),
         ),
-        BtnKind::Primary => (palette.raised, palette.muted, palette.raised),
+        BtnKind::Primary | BtnKind::PlainPrimary => (palette.raised, palette.muted, palette.raised),
         BtnKind::Accent => (
             palette.control_accent,
             Color32::WHITE,
@@ -1203,7 +1213,7 @@ pub fn icon_button_sized(
         } else {
             t
         };
-        if kind == BtnKind::Primary {
+        if matches!(kind, BtnKind::Primary | BtnKind::PlainPrimary) {
             icons::lerp_color(palette.control_accent, Color32::WHITE, 0.07 * lit)
         } else {
             settings_glass(palette, lit)
@@ -1235,14 +1245,14 @@ pub fn icon_button_sized(
             rect.left() + 33.0,
         )
     } else {
-        let start = rect.center().x - (text_width + 24.0) * 0.5;
+        let start = rect.center().x - (text_width + 24.0 + extra_right) * 0.5;
         (
             Rect::from_center_size(pos2(start + 8.0, rect.center().y), Vec2::splat(16.0)),
             start + 24.0,
         )
     };
     let icon_color = if kind != BtnKind::Ghost || !response.enabled() {
-        if kind == BtnKind::Secondary {
+        if matches!(kind, BtnKind::Secondary | BtnKind::PlainSecondary) {
             icons::lerp_color(action_color(icon, palette), palette.text, 0.55)
         } else {
             text
@@ -1923,7 +1933,7 @@ fn modal_button_impl(
         0.0
     };
     let (base, hover_fill, color) = match kind {
-        BtnKind::Primary => (
+        BtnKind::Primary | BtnKind::PlainPrimary => (
             palette.control_accent,
             icons::lerp_color(palette.control_accent, Color32::WHITE, 0.08),
             Color32::WHITE,

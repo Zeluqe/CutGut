@@ -190,20 +190,20 @@ fn a_starved_export_points_at_a_better_codec() {
 }
 
 #[test]
-fn separate_tracks_split_the_audio_bitrate_budget_evenly() {
-    // Mirrors the encoder: the total is split evenly, floored at 32 kbps
-    // a track, and a mix (or a single track) keeps the whole budget.
+fn separate_tracks_keep_the_full_audio_bitrate() {
+    // Mirrors the encoder: every separate track gets the full base rate,
+    // while a mix (or a single track) has one stream at that rate.
     assert_eq!(
         audio_bitrate_split(96, 3, AudioTrackMode::Separate),
-        Some((96, Some(32)))
+        Some((288, Some(96)))
     );
     assert_eq!(
         audio_bitrate_split(96, 4, AudioTrackMode::Separate),
-        Some((96, Some(32)))
+        Some((384, Some(96)))
     );
     assert_eq!(
         audio_bitrate_split(128, 2, AudioTrackMode::Separate),
-        Some((128, Some(64)))
+        Some((256, Some(128)))
     );
     assert_eq!(
         audio_bitrate_split(96, 3, AudioTrackMode::Mix),

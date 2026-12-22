@@ -79,9 +79,9 @@ pub fn t(lang: Lang, key: &str) -> &str {
         }
         "original_cleanup_prompt" => {
             if pl {
-                "Przycięty klip został zapisany. Możesz teraz przenieść oryginał do Kosza."
+                "Eksportowany klip został zapisany. Możesz teraz przenieść oryginał do Kosza."
             } else {
-                "The trimmed clip has been saved. You can now move the original to the Recycle Bin."
+                "The exported clip has been saved. You can now move the original to the Recycle Bin."
             }
         }
         "keep_original" => {
@@ -3212,6 +3212,27 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "AV1 gives roughly half the clip size at the same quality."
             }
         }
+        "recorder_container" => {
+            if pl {
+                "Kontener zapisu klipów"
+            } else {
+                "Recording container"
+            }
+        }
+        "recorder_container_mkv_hint" => {
+            if pl {
+                "MKV: odporny na crash/utratę prądu podczas zapisu; lepszy przy wielu ścieżkach audio."
+            } else {
+                "MKV: crash/power-loss tolerant while recording; better for multiple audio tracks."
+            }
+        }
+        "recorder_container_mp4_hint" => {
+            if pl {
+                "MP4: szersza kompatybilność z przeglądarkami, starszymi edytorami i bezpośrednim udostępnianiem."
+            } else {
+                "MP4: broader compatibility with browsers, older editors and direct sharing."
+            }
+        }
         "preview_audio_tracks" => {
             if pl {
                 "Dźwięk"
@@ -3287,6 +3308,27 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Po połączeniu ≈ {new} (teraz {old}) — nowy plik obok oryginału."
             } else {
                 "After merging ≈ {new} (now {old}) — saved next to the original."
+            }
+        }
+        "preview_merge_estimate_replace" => {
+            if pl {
+                "Po połączeniu ≈ {new} (teraz {old}) — oryginał zostanie zastąpiony."
+            } else {
+                "After merging ≈ {new} (now {old}) — the original will be replaced."
+            }
+        }
+        "preview_replace_original" => {
+            if pl {
+                "Zastąp oryginał (połącz ścieżki audio)"
+            } else {
+                "Replace original (merge audio tracks)"
+            }
+        }
+        "preview_replace_original_warning" => {
+            if pl {
+                "Po sprawdzeniu pliku oryginał trafi do kosza. Stracisz osobne regulowanie i wyciszanie ścieżek gry, mikrofonu i aplikacji."
+            } else {
+                "After validation, the original is moved to the Recycle Bin. You lose separate game, microphone and app track controls and muting."
             }
         }
         "preview_merged_saved" => {

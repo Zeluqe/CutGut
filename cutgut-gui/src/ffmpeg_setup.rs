@@ -359,6 +359,81 @@ fn verify_sha256(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(windows)]
+fn powershell_download_script(zip: &Path) -> String {
+    // ResponseHeadersRead is essential: Invoke-WebRequest -OutFile buffers the
+    // response and cannot enforce a ceiling while bytes are arriving. This
+    // script uses the .NET stream API available in Windows PowerShell 5.1.
+    r##"
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Net.Http
+$maxBytes = [int64]__CUTGUT_MAX_BYTES__
+$client = New-Object System.Net.Http.HttpClient
+$client.Timeout = [TimeSpan]::FromSeconds(600)
+$response = $client.GetAsync(__CUTGUT_URL__, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+try {
+    if (-not $response.IsSuccessStatusCode) {
+        throw "FFmpeg download returned HTTP $($response.StatusCode)"
+    }
+    $contentLength = $response.Content.Headers.ContentLength
+    if ($null -ne $contentLength -and $contentLength -gt $maxBytes) {
+        throw 'The downloaded FFmpeg archive exceeds the 300 MB limit.'
+    }
+    $source = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+    $fileStream = [System.IO.File]::Create(__CUTGUT_PATH__)
+    $buffer = New-Object byte[] 81920
+    $total = [int64]0
+    try {
+        while (($read = $source.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            # Check before writing: the partial file never grows past the cap.
+            if ($total + $read -gt $maxBytes) {
+                throw 'The downloaded FFmpeg archive exceeds the 300 MB limit.'
+            }
+            $fileStream.Write($buffer, 0, $read)
+            $total += $read
+        }
+    } finally {
+        $fileStream.Dispose()
+        $source.Dispose()
+    }
+} finally {
+    $response.Dispose()
+    $client.Dispose()
+}
+"##
+    .replace("__CUTGUT_URL__", &ps_quote(URL))
+    .replace("__CUTGUT_PATH__", &ps_quote(&zip.display().to_string()))
+    .replace("__CUTGUT_MAX_BYTES__", &MAX_DOWNLOAD_BYTES.to_string())
+}
+
+#[cfg(windows)]
+fn download_with_powershell(zip: &Path) -> Result<(), String> {
+    let script = powershell_download_script(zip);
+    let output = match cutgut::ffmpeg::system32_command("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+    {
+        Ok(output) => output,
+        Err(error) => {
+            let _ = std::fs::remove_file(zip);
+            return Err(format!("Could not start PowerShell download: {error}"));
+        }
+    };
+    if !output.status.success() || !zip.is_file() {
+        let _ = std::fs::remove_file(zip);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr
+            .lines()
+            .last()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .unwrap_or("PowerShell download failed");
+        return Err(format!("Could not download FFmpeg: {detail}"));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
 fn download_file(zip: &Path) -> Result<(), String> {
     let max_filesize = MAX_DOWNLOAD_BYTES.to_string();
     let curl = cutgut::ffmpeg::curl_command()
@@ -382,22 +457,11 @@ fn download_file(zip: &Path) -> Result<(), String> {
         .status();
     if !curl.is_ok_and(|status| status.success()) {
         // Windows 10 has curl.exe, but an older image or a stripped PATH may not.
-        let script = format!(
-            "$ProgressPreference='SilentlyContinue'; Invoke-WebRequest -Uri {} -OutFile {}",
-            ps_quote(URL),
-            ps_quote(&zip.display().to_string())
-        );
-        let powershell = cutgut::ffmpeg::system32_command("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .status();
-        if !powershell.is_ok_and(|status| status.success()) || !zip.is_file() {
-            return Err(
-                "Could not download FFmpeg. Check the connection and try again.".to_owned(),
-            );
-        }
+        download_with_powershell(zip)?;
     }
-    // curl enforces the ceiling via `--max-filesize`; the PowerShell fallback
-    // cannot, so check the size it actually wrote before trusting the file.
+    // curl enforces its ceiling via `--max-filesize`; the PowerShell fallback
+    // enforces the same ceiling in its read loop. Keep this final check as
+    // defense in depth for either helper.
     if let Ok(metadata) = std::fs::metadata(zip) {
         if metadata.len() > MAX_DOWNLOAD_BYTES {
             let _ = std::fs::remove_file(zip);
@@ -483,5 +547,15 @@ mod tests {
     fn the_pinned_version_matches_the_url() {
         assert!(URL.contains(&format!("/download/{FFMPEG_VERSION}/")));
         assert!(URL.contains(&format!("ffmpeg-{FFMPEG_VERSION}-essentials_build.zip")));
+    }
+
+    #[test]
+    fn powershell_fallback_streams_and_checks_every_chunk() {
+        let script = powershell_download_script(Path::new("C:\\Temp\\ffmpeg.zip"));
+        assert!(script.contains("ResponseHeadersRead"));
+        assert!(script.contains("$source.Read($buffer"));
+        assert!(script.contains("$total + $read -gt $maxBytes"));
+        assert!(!script.contains("__CUTGUT_MAX_BYTES__"));
+        assert!(!script.contains("Invoke-WebRequest"));
     }
 }

@@ -22,7 +22,9 @@ use serde_json::Value;
 use crate::theme::Palette;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_DATE: &str = "2026-11-22";
+pub const BUILD_DATE: &str = env!("CUTGUT_BUILD_DATE");
+pub const BUILD_TIMESTAMP: &str = env!("CUTGUT_BUILD_TIMESTAMP");
+pub const BUILD_COMMIT: &str = env!("CUTGUT_BUILD_COMMIT");
 
 /// Optional developer override sitting next to the executable (see
 /// `local_version`). Shipped builds carry no such file.
@@ -67,9 +69,14 @@ pub enum Status {
 
 pub fn current_label() -> String {
     match local_version() {
-        Some(version) => format!("{version} (local)"),
-        None => format!("{CURRENT} ({BUILD_DATE})"),
+        Some(version) => format_build_label(&version, true, BUILD_TIMESTAMP, BUILD_COMMIT),
+        None => format_build_label(CURRENT, false, BUILD_TIMESTAMP, BUILD_COMMIT),
     }
+}
+
+fn format_build_label(version: &str, local: bool, timestamp: &str, commit: &str) -> String {
+    let local_prefix = if local { "local • " } else { "" };
+    format!("{version} ({local_prefix}{timestamp} • {commit})")
 }
 
 /// The version from a `local-version.txt` file next to the running
@@ -972,10 +979,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn build_label_contains_timestamp_and_short_commit() {
+        assert_eq!(
+            format_build_label("0.4.2-beta2", true, "2026-12-21 23:55:00", "a1b2c3d"),
+            "0.4.2-beta2 (local • 2026-12-21 23:55:00 • a1b2c3d)"
+        );
+        assert_eq!(
+            format_build_label("0.4.2", false, "2026-12-21 23:55:00", "a1b2c3d"),
+            "0.4.2 (2026-12-21 23:55:00 • a1b2c3d)"
+        );
+    }
+
+    #[test]
     fn a_newer_version_is_an_update() {
         assert!(is_newer("0.2.1", "v0.3.0-2026-12-01"));
         assert!(is_newer("0.9.9", "v1.0.0"));
-        assert!(!is_newer("0.2.1", "v0.2.1-2026-11-22"));
+        assert!(!is_newer("0.2.1", &format!("v0.2.1-{BUILD_DATE}")));
         assert!(!is_newer("0.2.1", "v0.2.0-2026-11-22"));
     }
 
@@ -1020,7 +1039,7 @@ mod tests {
         assert!(!is_ahead("0.2.1", "v0.2.1-2026-11-22"));
         assert!(!is_ahead("0.2.0", "v0.2.1-2026-11-22"));
         // Once the same core is published with a later date, it updates again.
-        assert!(is_newer("0.2.2-local", "v0.2.2-2027-01-01"));
+        assert!(is_newer("0.2.2-local", "v0.2.2-9999-12-31"));
     }
 
     #[test]
@@ -1034,7 +1053,7 @@ mod tests {
 
     #[test]
     fn a_later_build_of_the_same_version_is_an_update() {
-        assert!(is_newer("0.2.1", "v0.2.1-2026-11-23"));
+        assert!(is_newer("0.2.1", "v0.2.1-9999-12-31"));
         assert!(!is_newer("0.2.1", "v0.2.1"));
     }
 

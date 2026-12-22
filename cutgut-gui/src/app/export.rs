@@ -179,7 +179,7 @@ impl CutGutApp {
         let ctx = self.ctx.clone();
         let lang_code = self.lang.code().to_string();
         std::thread::spawn(move || {
-            let result = plan::calculate_plan(
+            let result = plan::calculate_plan_with_audio(
                 &info,
                 start,
                 end,
@@ -191,11 +191,11 @@ impl CutGutApp {
                 &path,
                 &lang_code,
                 crop.as_ref(),
+                include_audio.as_deref(),
+                audio_mode,
             )
             .map(|mut plan| {
-                plan.include_audio = include_audio.clone();
                 plan.include_audio_gains = include_audio_gains.clone();
-                plan.audio_mode = audio_mode;
                 plan
             });
             let _ = tx.send(result);
@@ -281,8 +281,7 @@ impl CutGutApp {
         let speed = speed.to_string();
         let crop = self.crop_box();
         let audio_only = self.is_audio_export();
-        let trimmed = start > 0.001 || end < video.info.duration - 0.001;
-        let original = if !audio_only && trimmed {
+        let original = if !audio_only {
             OriginalFile::read(&path)
         } else {
             None

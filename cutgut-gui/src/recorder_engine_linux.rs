@@ -11,9 +11,10 @@
 //! This module owns that process, maps the recorder settings onto its options
 //! and speaks the same line-delimited JSON protocol as the Windows engine, so
 //! `recorder_service` and the settings UI stay exactly as they are. A saved
-//! replay is remuxed (stream copy) into CutGut's clip naming with the
-//! `cutgut_game` container tag and a `.cutgut.json` sidecar, which is what the
-//! gallery and the exporter read.
+//! replay is remuxed into CutGut's clip naming with the `cutgut_game`
+//! container tag and a `.cutgut.json` sidecar, which is what the gallery and
+//! the exporter read. MKV keeps the stream-copy path; MP4 copies video and
+//! uses AAC audio for player compatibility.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::FileTypeExt;
@@ -25,7 +26,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use cutgut::clipcap::{self, ClipManifest, ClipTrack, RecorderConfig};
+use cutgut::clipcap::{self, ClipManifest, ClipTrack, RecorderConfig, RecordingContainer};
 use serde_json::{json, Value};
 
 use crate::game_detect;
@@ -955,10 +956,14 @@ fn next_candidate(fallback: &Path, attempt: u32) -> PathBuf {
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("clip");
+    let extension = fallback
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("mkv");
     fallback
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join(format!("{stem}-{attempt}.mkv"))
+        .join(format!("{stem}-{attempt}.{extension}"))
 }
 
 fn move_without_overwrite(
@@ -1046,7 +1051,7 @@ fn probe_clip(path: &Path) -> Option<Probe> {
 }
 
 /// Asks GSR for the buffered window, then renames the file into CutGut's
-/// layout: `<clips_dir>[/<label>]/<label>_<stamp>_<n>s.mkv` plus a sidecar.
+/// layout: `<clips_dir>[/<label>]/<label>_<stamp>_<n>s.<mkv|mp4>` plus a sidecar.
 fn clip(shared: &Shared) {
     let info = {
         let session = shared.session.lock().unwrap_or_else(|e| e.into_inner());
@@ -1135,15 +1140,19 @@ fn finalize_clip(
         PathBuf::from(&config.clips_dir)
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("clips dir: {e}"))?;
-    let final_base = dir.join(format!("{label}_{stamp}_{seconds}s.mkv"));
+    let container = config.container;
+    let extension = container.extension();
+    let final_base = dir.join(format!("{label}_{stamp}_{seconds}s.{extension}"));
     // Two presses inside the same second must not race on one temp file or
     // overwrite the first clip on rename.
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let part_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.mkv.part"));
-    let unique_final_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.mkv"));
+    let part_path = dir.join(format!(
+        "{label}_{stamp}_{seconds}s-{unique}.{extension}.part"
+    ));
+    let unique_final_path = dir.join(format!("{label}_{stamp}_{seconds}s-{unique}.{extension}"));
     let audio_streams = probe.as_ref().map(|p| p.audio_streams).unwrap_or(0);
     let mut args = vec![
         "-hide_banner".to_owned(),
@@ -1154,11 +1163,22 @@ fn finalize_clip(
         saved.to_string_lossy().into_owned(),
         "-map".to_owned(),
         "0".to_owned(),
-        "-c".to_owned(),
-        "copy".to_owned(),
         "-metadata".to_owned(),
         format!("cutgut_game={label}"),
     ];
+    if container == RecordingContainer::Mp4 {
+        // MP4 players expect H.264/AV1 video and AAC audio. Keep the video
+        // stream copy, but make the audio codec explicit instead of copying
+        // a source codec that an older player may not understand.
+        args.extend([
+            "-c:v".to_owned(),
+            "copy".to_owned(),
+            "-c:a".to_owned(),
+            "aac".to_owned(),
+        ]);
+    } else {
+        args.extend(["-c".to_owned(), "copy".to_owned()]);
+    }
     // GSR names each track after the raw source list ("All applications
     // except: ..."), which is noise in the editor's track picker; the clip
     // gets CutGut's own titles, in the order the tracks were requested.
@@ -1166,11 +1186,11 @@ fn finalize_clip(
         args.push(format!("-metadata:s:a:{index}"));
         args.push(format!("title={}", track.label));
     }
-    args.extend([
-        "-f".to_owned(),
-        "matroska".to_owned(),
-        part_path.to_string_lossy().into_owned(),
-    ]);
+    args.extend(["-f".to_owned(), container.ffmpeg_format().to_owned()]);
+    if container == RecordingContainer::Mp4 {
+        args.extend(["-movflags".to_owned(), "+faststart".to_owned()]);
+    }
+    args.push(part_path.to_string_lossy().into_owned());
     let output = cutgut::ffmpeg::command(&config.ffmpeg_path)
         .args(&args)
         .output()
@@ -1464,6 +1484,14 @@ mod tests {
             object.insert(key, item);
         }
         serde_json::from_value(value).expect("config")
+    }
+
+    #[test]
+    fn recorder_container_defaults_to_mkv_and_accepts_mp4() {
+        let old = config(json!({}));
+        assert_eq!(old.container, RecordingContainer::Mkv);
+        let mp4 = config(json!({ "container": "mp4" }));
+        assert_eq!(mp4.container, RecordingContainer::Mp4);
     }
 
     fn sources(tracks: &[AudioTrack]) -> Vec<&str> {

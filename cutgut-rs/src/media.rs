@@ -1158,6 +1158,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recorder_container_extensions_are_gallery_videos() {
+        assert!(is_video_file("clip.mkv"));
+        assert!(is_video_file("clip.mp4"));
+    }
+
+    #[test]
     fn scan_stops_at_the_depth_limit_and_survives_link_cycles() {
         let base = std::env::temp_dir().join(format!("cutgut-scan-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);

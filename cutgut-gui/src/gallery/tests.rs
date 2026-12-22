@@ -965,6 +965,23 @@ fn moving_a_clip_carries_its_sidecar_and_renames_on_collision() {
 }
 
 #[test]
+fn invalid_sidecar_move_is_reported_without_moving_the_video() {
+    use super::{clip_sidecar_path, move_clip_with_sidecar};
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("Game");
+    let target = root.path().join("Other");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    let video = source.join("clip.mp4");
+    std::fs::write(&video, b"video").unwrap();
+    std::fs::create_dir(clip_sidecar_path(&video)).unwrap();
+
+    assert!(move_clip_with_sidecar(&video, &target).is_none());
+    assert!(video.exists());
+    assert!(!target.join("clip.mp4").exists());
+}
+
+#[test]
 fn moving_a_clip_retargets_favorites_tags_and_caches() {
     let root = tempfile::tempdir().unwrap();
     let source_dir = root.path().join("Old");
@@ -1105,4 +1122,69 @@ fn clip_menu_hint_waits_for_hover_then_appears_above_the_icon() {
     let shown =
         output_text_pos(&run(1.1), "Copy file").expect("the hint should appear after the delay");
     assert!(shown.y < cell.top(), "the hint should sit above the icon");
+}
+
+#[test]
+fn merged_sidecar_contains_only_the_mixed_track() {
+    let root = tempfile::tempdir().unwrap();
+    let original = root.path().join("clip.mkv");
+    let output = root.path().join("clip_merged.mkv");
+    let manifest = cutgut::clipcap::ClipManifest {
+        label: "Game".into(),
+        source_kind: "desktop".into(),
+        monitor_idx: 0,
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        encoder: "h264_nvenc".into(),
+        seconds: 60,
+        started_unix: 100,
+        ended_unix: 160,
+        tracks: vec![
+            cutgut::clipcap::ClipTrack {
+                role: "game".into(),
+                label: "Game".into(),
+                stream_index: 0,
+            },
+            cutgut::clipcap::ClipTrack {
+                role: "microphone".into(),
+                label: "Microphone".into(),
+                stream_index: 1,
+            },
+        ],
+    };
+    std::fs::write(
+        clip_sidecar_path(&original),
+        serde_json::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    write_merged_sidecar(&original, &output).unwrap();
+
+    let updated: cutgut::clipcap::ClipManifest =
+        serde_json::from_slice(&std::fs::read(clip_sidecar_path(&output)).unwrap()).unwrap();
+    assert_eq!(updated.label, "Game");
+    assert_eq!(updated.tracks.len(), 1);
+    assert_eq!(updated.tracks[0].role, "mixed");
+    assert_eq!(updated.tracks[0].label, "Mixed");
+    assert_eq!(updated.tracks[0].stream_index, 0);
+    // Preparing the sibling does not touch the source manifest; recycling
+    // the source is a separate, validated step.
+    assert!(clip_sidecar_path(&original).is_file());
+}
+
+#[test]
+fn json_cache_write_skips_identical_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("durations.json");
+    let mut cache = DurationCache::new();
+    cache.insert(PathBuf::from("clip.mkv"), (10, 20, 12.5));
+
+    assert!(write_json_cache_if_changed(&path, &cache).unwrap());
+    let first = std::fs::read(&path).unwrap();
+    assert!(!write_json_cache_if_changed(&path, &cache).unwrap());
+    assert_eq!(std::fs::read(&path).unwrap(), first);
+
+    cache.insert(PathBuf::from("other.mkv"), (11, 21, 13.5));
+    assert!(write_json_cache_if_changed(&path, &cache).unwrap());
 }

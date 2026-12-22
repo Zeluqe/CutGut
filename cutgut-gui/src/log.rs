@@ -36,34 +36,136 @@ pub fn directory() -> PathBuf {
     log_dir()
 }
 
+/// Numbered backups retained for each active log. Together with the active
+/// file this bounds every log family to four files.
+const KEEP_ROTATED_FILES: usize = 3;
+
+static LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn log_lock() -> &'static Mutex<()> {
+    LOG_LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn rotated_path(path: &Path, index: usize) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{index}"));
+    PathBuf::from(name)
+}
+
+/// Splits `name.log.2` into its active path and rotation index.
+fn rotation_parts(path: &Path) -> Option<(PathBuf, usize)> {
+    let name = path.file_name()?.to_string_lossy();
+    let (base, suffix) = name.rsplit_once('.')?;
+    let index = suffix.parse::<usize>().ok()?;
+    if index == 0 || !base.ends_with(".log") {
+        return None;
+    }
+    Some((path.with_file_name(base), index))
+}
+
 /// Dropped when the log gets too long, so one runaway job cannot fill a disk.
+/// Active daily logs use the existing seven-file retention policy; numbered
+/// backups are kept only for a live active log and capped per family.
 fn trim_old_files() {
+    let _guard = log_lock().lock().unwrap_or_else(|error| error.into_inner());
     let Ok(entries) = std::fs::read_dir(log_dir()) else {
         return;
     };
-    let mut files: Vec<PathBuf> = entries
+    let files: Vec<PathBuf> = entries
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+        .filter(|path| path.is_file())
         .collect();
-    if files.len() <= KEEP_FILES {
-        return;
-    }
-    files.sort();
-    let excess = files.len() - KEEP_FILES;
-    for path in files.into_iter().take(excess) {
+    let mut active: Vec<PathBuf> = files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "log"))
+        .cloned()
+        .collect();
+    active.sort();
+    let excess = active.len().saturating_sub(KEEP_FILES);
+    for path in active.into_iter().take(excess) {
         let _ = std::fs::remove_file(path);
+    }
+    for path in files {
+        if let Some((base, index)) = rotation_parts(&path) {
+            if index > KEEP_ROTATED_FILES || !base.exists() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
     }
 }
 
-fn rotate_if_oversized(path: &Path) {
-    let oversized = std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_LOG_BYTES);
+fn rotate_if_oversized_with_limit(path: &Path, max_bytes: u64) {
+    let oversized = std::fs::metadata(path).is_ok_and(|meta| meta.len() > max_bytes);
     if !oversized {
         return;
     }
-    let rotated = path.with_extension("log.1");
+    // Drop the oldest backup, shift the others one slot up, then rotate the
+    // active file. All names stay beside the original, so rename never crosses
+    // a volume boundary.
+    let _ = std::fs::remove_file(rotated_path(path, KEEP_ROTATED_FILES));
+    for index in (1..KEEP_ROTATED_FILES).rev() {
+        let source = rotated_path(path, index);
+        if !source.is_file() {
+            continue;
+        }
+        let destination = rotated_path(path, index + 1);
+        let _ = std::fs::remove_file(&destination);
+        let _ = std::fs::rename(source, destination);
+    }
+    let rotated = rotated_path(path, 1);
     let _ = std::fs::remove_file(&rotated);
     let _ = std::fs::rename(path, rotated);
+}
+
+fn rotate_if_oversized(path: &Path) {
+    rotate_if_oversized_with_limit(path, MAX_LOG_BYTES);
+}
+
+fn open_append(path: &Path) -> std::io::Result<std::fs::File> {
+    let _guard = log_lock().lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(parent) = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    rotate_if_oversized(path);
+    OpenOptions::new().create(true).append(true).open(path)
+}
+
+/// Creates/rotates a log before a child process inherits its stderr.
+pub(crate) fn prepare_log(path: &Path) -> std::io::Result<()> {
+    open_append(path).map(|_| ())
+}
+
+/// Appends raw bytes through the same rotation policy as timestamped logs.
+/// The file is reopened for each chunk, so rotation also works while a
+/// recorder process is running and does not leave a writer on an old inode.
+pub(crate) fn append_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = open_append(path)?;
+    file.write_all(bytes)
+}
+
+/// Drains a child's stderr into a rotating log without ever letting a full
+/// pipe block the child. Logging remains best-effort, as with `write` above.
+pub(crate) fn pipe_stderr_to_log<R>(mut reader: R, path: PathBuf)
+where
+    R: Read + Send + 'static,
+{
+    let _ = std::thread::Builder::new()
+        .name("cutgut-log-reader".into())
+        .spawn(move || {
+            let mut buffer = [0_u8; 64 * 1024];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        let _ = append_bytes(&path, &buffer[..count]);
+                    }
+                }
+            }
+        });
 }
 
 /// Writes one timestamped line. Never fails the app: a log that cannot be
@@ -73,23 +175,12 @@ pub fn write(category: &str, text: impl AsRef<str>) {
     if PRUNED.set(()).is_ok() {
         trim_old_files();
     }
-    let dir = log_dir();
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    rotate_if_oversized(&log_path());
     let line = format!(
         "{} [{category}] {}\n",
         chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f"),
         text.as_ref().replace('\n', "\n    ")
     );
-    if let Ok(mut file) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_path())
-    {
-        let _ = file.write_all(line.as_bytes());
-    }
+    let _ = append_bytes(&log_path(), line.as_bytes());
 }
 
 /// ffmpeg build string, filled in once in the background: asking for it costs a
@@ -223,5 +314,22 @@ mod tests {
                 .len(),
             MAX_LOG_BYTES + 1
         );
+    }
+
+    #[test]
+    fn rotation_keeps_several_backups_and_drops_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recorder.log");
+        for generation in 0..(KEEP_ROTATED_FILES + 1) {
+            std::fs::write(&path, vec![generation as u8; 32]).unwrap();
+            rotate_if_oversized_with_limit(&path, 16);
+        }
+        assert!(!path.exists());
+        for index in 1..=KEEP_ROTATED_FILES {
+            let backup = rotated_path(&path, index);
+            let expected = (KEEP_ROTATED_FILES + 1 - index) as u8;
+            assert_eq!(std::fs::read(backup).unwrap(), vec![expected; 32]);
+        }
+        assert!(!rotated_path(&path, KEEP_ROTATED_FILES + 1).exists());
     }
 }

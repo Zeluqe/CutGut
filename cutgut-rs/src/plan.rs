@@ -276,7 +276,9 @@ pub struct Plan {
     pub target_bytes: i64,
     pub hard_limit_bytes: i64,
     pub video_kbps: i32,
+    /// Bitrate of one output audio stream (the full rate for each separate track).
     pub audio_kbps: i32,
+    /// Total audio bytes reserved across all output streams.
     pub audio_bytes: i64,
     pub overhead_bytes: i64,
     pub has_audio: bool,
@@ -305,13 +307,12 @@ pub struct Plan {
     /// everything copied on a remux); `Some(vec![])` exports silently.
     pub include_audio: Option<Vec<u32>>,
     /// Per-track volume percents aligned with `include_audio` (100 =
-    /// the recorded level). Set by the caller after `calculate_plan`;
+    /// the recorded level). Set by the caller after planning;
     /// `None` (or all-100) keeps the plain mapping. Any track off 100
     /// forces that stream through a `volume` filter at export.
     pub include_audio_gains: Option<Vec<f32>>,
-    /// How the selected tracks are laid out in the output. Set by the
-    /// caller after `calculate_plan`; the plan itself assumes the
-    /// historical separate-track layout.
+    /// How the selected tracks are laid out in the output. Supplied to
+    /// `calculate_plan_with_audio` so the audio byte budget matches it.
     pub audio_mode: AudioTrackMode,
 }
 
@@ -324,8 +325,8 @@ pub enum AudioTrackMode {
     #[default]
     Mix,
     /// Keep every selected track as its own stream in the output, if the
-    /// container supports multiple audio tracks. The shared bitrate
-    /// budget is split evenly between them.
+    /// container supports multiple audio tracks. Every track gets the full
+    /// per-track bitrate; the plan reserves bytes for all of them.
     Separate,
 }
 
@@ -517,6 +518,42 @@ pub fn calculate_plan(
     lang: &str,
     crop_box: Option<&CropBox>,
 ) -> Result<Plan, String> {
+    calculate_plan_with_audio(
+        video_info,
+        start_s,
+        end_s,
+        target_mb,
+        unit,
+        codec,
+        speed,
+        prefer_hardware,
+        input_path,
+        lang,
+        crop_box,
+        None,
+        AudioTrackMode::Separate,
+    )
+}
+
+/// Calculates a video plan with the actual audio layout known in advance.
+/// Separate tracks each receive the full per-track audio rate; a mix has one
+/// output stream and therefore reserves only one audio budget.
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_plan_with_audio(
+    video_info: &VideoInfo,
+    start_s: f64,
+    end_s: f64,
+    target_mb: f64,
+    unit: SizeUnit,
+    codec: VideoCodec,
+    speed: &str,
+    prefer_hardware: bool,
+    input_path: &str,
+    lang: &str,
+    crop_box: Option<&CropBox>,
+    include_audio: Option<&[u32]>,
+    audio_mode: AudioTrackMode,
+) -> Result<Plan, String> {
     let resolved = ffmpeg::resolve_encoder(codec, speed, prefer_hardware);
     let actual_codec = resolved.codec;
 
@@ -558,8 +595,23 @@ pub fn calculate_plan(
     let audio_kbps = (audio_bps / 1000.0) as i32;
 
     let overhead_bytes = 30_000 + (dur_s * 350.0) as i64;
-    let audio_bytes = if has_audio {
-        (audio_bps * dur_s / 8.0) as i64
+    let output_audio_streams = if !has_audio {
+        0
+    } else {
+        match include_audio {
+            Some([]) => 0,
+            Some(selected) if audio_mode == AudioTrackMode::Separate || selected.len() == 1 => {
+                selected.len()
+            }
+            Some(_) => 1,
+            None => 1,
+        }
+    };
+    // `audio_kbps` is the rate of one output stream. Separate tracks each
+    // use that rate, while a mix has only one stream; reserve the corresponding
+    // bytes before calculating the video budget so the hard limit remains real.
+    let audio_bytes = if output_audio_streams > 0 {
+        (audio_bps * dur_s / 8.0 * output_audio_streams as f64) as i64
     } else {
         0
     };
@@ -693,9 +745,9 @@ pub fn calculate_plan(
         hdr_untouched,
         audio_channels: if has_audio { 2 } else { 0 },
         bitrate_capped,
-        include_audio: None,
+        include_audio: include_audio.map(|selected| selected.to_vec()),
         include_audio_gains: None,
-        audio_mode: AudioTrackMode::Separate,
+        audio_mode,
     })
 }
 
@@ -883,6 +935,66 @@ mod tests {
         let estimated = plan.video_kbps as i64 * 1000 / 8 * plan.duration_s as i64;
         assert!(estimated <= plan.target_bytes);
         assert!(plan.hard_limit_bytes == 20_000_000);
+    }
+
+    #[test]
+    fn separate_tracks_reserve_their_full_audio_budget() {
+        let info = sample_info();
+        let base = calculate_plan(
+            &info,
+            0.0,
+            20.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            None,
+        )
+        .expect("base plan");
+        let separate = calculate_plan_with_audio(
+            &info,
+            0.0,
+            20.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            None,
+            Some(&[0, 1]),
+            AudioTrackMode::Separate,
+        )
+        .expect("separate plan");
+        let mixed = calculate_plan_with_audio(
+            &info,
+            0.0,
+            20.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            None,
+            Some(&[0, 1]),
+            AudioTrackMode::Mix,
+        )
+        .expect("mixed plan");
+
+        assert_eq!(separate.audio_bytes, base.audio_bytes * 2);
+        assert_eq!(mixed.audio_bytes, base.audio_bytes);
+        assert!(separate.video_kbps < base.video_kbps);
+        assert_eq!(mixed.video_kbps, base.video_kbps);
+        let estimated = separate.video_kbps as i64 * 1000 / 8 * separate.duration_s as i64
+            + separate.audio_bytes
+            + separate.overhead_bytes;
+        assert!(estimated <= separate.target_bytes);
     }
 
     #[test]

@@ -11,6 +11,7 @@
 use super::recording::{app_list_editor, sounding_apps_picker};
 use super::*;
 use crate::app::ToastKind;
+use cutgut::clipcap::RecordingContainer;
 use cutgut::plan::SizeUnit;
 
 impl CutGutApp {
@@ -1426,6 +1427,46 @@ impl CutGutApp {
                         }
                     });
                 });
+                settings_row(ui, t(lang, "recorder_container"), |ui| {
+                    let mut container = self.settings.recorder.container;
+                    widgets::settings_combo(
+                        ui,
+                        "recorder_container",
+                        container.label(),
+                        172.0,
+                        |ui| {
+                            for value in RecordingContainer::ALL {
+                                let selected = container == value;
+                                if widgets::menu_row_sized(
+                                    ui,
+                                    None,
+                                    value.label(),
+                                    selected,
+                                    None,
+                                    22.0,
+                                    7.0,
+                                )
+                                .clicked()
+                                    && !selected
+                                {
+                                    container = value;
+                                    self.settings.recorder.container = value;
+                                    changed = true;
+                                    restart = true;
+                                }
+                            }
+                        },
+                    );
+                });
+                let container_hint = match self.settings.recorder.container {
+                    RecordingContainer::Mkv => "recorder_container_mkv_hint",
+                    RecordingContainer::Mp4 => "recorder_container_mp4_hint",
+                };
+                ui.label(
+                    RichText::new(t(lang, container_hint))
+                        .size(11.5)
+                        .color(palette.muted),
+                );
                 settings_row(ui, t(lang, "recorder_bitrate"), |ui| {
                     // 2-50 Mb/s on a slider. Untouched, the setting stays on
                     // Auto (0) and the slider rests at the auto value; the
@@ -1560,7 +1601,7 @@ impl CutGutApp {
                         ui,
                         Icon::Film,
                         t(lang, "recorder_clip_now"),
-                        BtnKind::Primary,
+                        BtnKind::PlainPrimary,
                         0.0,
                     )
                     .clicked()
@@ -1671,7 +1712,7 @@ impl CutGutApp {
                                     ui,
                                     Icon::Refresh,
                                     t(lang, "check_now"),
-                                    BtnKind::Secondary,
+                                    BtnKind::PlainSecondary,
                                     0.0,
                                 )
                                 .clicked()

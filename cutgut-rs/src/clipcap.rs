@@ -25,6 +25,53 @@ fn default_audio_threshold_db() -> f32 {
     -45.0
 }
 
+/// Container used for saved recorder clips. The capture ring keeps its own
+/// intermediate format; this only selects the final mux and file extension.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RecordingContainer {
+    #[default]
+    Mkv,
+    Mp4,
+}
+
+impl RecordingContainer {
+    pub const ALL: [Self; 2] = [Self::Mkv, Self::Mp4];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Mkv => "mkv",
+            Self::Mp4 => "mp4",
+        }
+    }
+
+    pub fn from_code(value: &str) -> Self {
+        if value.trim().eq_ignore_ascii_case("mp4") {
+            Self::Mp4
+        } else {
+            Self::Mkv
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mkv => "MKV",
+            Self::Mp4 => "MP4",
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        self.code()
+    }
+
+    pub fn ffmpeg_format(self) -> &'static str {
+        match self {
+            Self::Mkv => "matroska",
+            Self::Mp4 => "mp4",
+        }
+    }
+}
+
 /// Snapshot of the recorder settings handed to the recorder process, written
 /// by the GUI to a small JSON file on every (re)start.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -58,6 +105,10 @@ pub struct RecorderConfig {
     /// "av1" | "h264" — AV1 roughly halves clip size at equal quality.
     #[serde(default = "default_video_format")]
     pub video_format: String,
+    /// Final saved-clip container. Older recorder config files have no key
+    /// and therefore keep the original MKV behavior.
+    #[serde(default)]
+    pub container: RecordingContainer,
     /// 0 = auto (depends on fps, 1080p: 12/20/35 Mb/s for 30/60/120).
     pub bitrate_mbps: u32,
     /// "both" (per-app tracks plus the system safety track) | "apps"
@@ -153,9 +204,11 @@ impl RecorderConfig {
     }
 
     /// Rough on-disk size of one clip at the given settings: video at
-    /// `video_mbps`, every audio track as 160 kb/s AAC (what assembly
-    /// writes), plus 2% container overhead. The settings page shows it
-    /// live so a custom bitrate/length choice is priced before recording.
+    /// `video_mbps`, every audio track conservatively budgeted at 160 kb/s,
+    /// plus 2% container overhead. Assembly now uses 64 kb/s for detected
+    /// mono and 128 kb/s for stereo/multichannel tracks, so this remains a
+    /// conservative estimate rather than an exact prediction. The settings
+    /// page shows it live before recording.
     pub fn estimated_clip_bytes(video_mbps: u32, seconds: u32, audio_tracks: usize) -> u64 {
         let video_bits = video_mbps as u128 * 1_000_000 * seconds as u128;
         let audio_bits = 160_000u128 * seconds as u128 * audio_tracks as u128;
@@ -801,6 +854,21 @@ pub struct RawAudioTrack {
     pub title: String,
 }
 
+/// Output layout for one encoded AAC track. A mono device stays mono at a
+/// voice-appropriate 64 kb/s; stereo and multichannel devices become stereo
+/// at 128 kb/s. In particular, do not force a microphone to mono when the
+/// operating system delivered it as stereo: `channels` is the detected PCM
+/// layout, not a claim about the device's capabilities. This is still lossy
+/// AAC, just matched to the actual track instead of forcing every track to
+/// the same stereo/160 kb/s setting.
+fn audio_output_format(channels: u16) -> (u16, &'static str) {
+    if channels == 1 {
+        (1, "64k")
+    } else {
+        (2, "128k")
+    }
+}
+
 /// One in-RAM block of raw s16le audio for a single track. Audio threads
 /// append samples live (the newest block is the still-growing tail);
 /// `start_us` is the wall-clock time of its first sample (microseconds
@@ -970,7 +1038,19 @@ pub fn clip_assemble_args(
     label: &str,
     tracks: &[RawAudioTrack],
 ) -> Vec<String> {
-    clip_assemble_args_inner(input, output, label, tracks, None)
+    clip_assemble_args_inner(input, output, label, tracks, None, RecordingContainer::Mkv)
+}
+
+/// Container-aware assembly variant used by the recorder setting. The
+/// original helper above remains MKV-compatible for existing callers.
+pub fn clip_assemble_args_with_container(
+    input: &Path,
+    output: &Path,
+    label: &str,
+    tracks: &[RawAudioTrack],
+    container: RecordingContainer,
+) -> Vec<String> {
+    clip_assemble_args_inner(input, output, label, tracks, None, container)
 }
 
 /// Assembly variant for the rare clip whose picked bundles carry
@@ -979,8 +1059,8 @@ pub fn clip_assemble_args(
 /// net for sessions whose monitor size could not be read). Video is
 /// decoded and re-encoded at the clip's first bundle size with the
 /// session codec instead of stream-copied — a mid-stream resolution
-/// change cannot land in one Matroska stream. Homogeneous clips
-/// never take this path and stay pure `-c:v copy`.
+/// change cannot land in one output stream. Homogeneous clips never take
+/// this path and stay pure `-c:v copy`.
 /// Re-encode parameters for `clip_assemble_args_scaled`: the
 /// session codec at its configured bitrate/FPS, output scaled to
 /// `width` x `height`.
@@ -1000,7 +1080,25 @@ pub fn clip_assemble_args_scaled(
     tracks: &[RawAudioTrack],
     reencode: &ClipReencode,
 ) -> Vec<String> {
-    clip_assemble_args_inner(input, output, label, tracks, Some(reencode))
+    clip_assemble_args_inner(
+        input,
+        output,
+        label,
+        tracks,
+        Some(reencode),
+        RecordingContainer::Mkv,
+    )
+}
+
+pub fn clip_assemble_args_scaled_with_container(
+    input: &Path,
+    output: &Path,
+    label: &str,
+    tracks: &[RawAudioTrack],
+    reencode: &ClipReencode,
+    container: RecordingContainer,
+) -> Vec<String> {
+    clip_assemble_args_inner(input, output, label, tracks, Some(reencode), container)
 }
 
 fn clip_assemble_args_inner(
@@ -1009,6 +1107,7 @@ fn clip_assemble_args_inner(
     label: &str,
     tracks: &[RawAudioTrack],
     reencode: Option<&ClipReencode>,
+    container: RecordingContainer,
 ) -> Vec<String> {
     let mut args = vec![
         "-hide_banner".into(),
@@ -1045,14 +1144,21 @@ fn clip_assemble_args_inner(
         args.extend(["-map".into(), format!("{}:a:0", index + 1)]);
     }
     if !tracks.is_empty() {
-        args.extend([
-            "-c:a".into(),
-            "aac".into(),
-            "-b:a".into(),
-            "160k".into(),
-            "-ac".into(),
-            "2".into(),
-        ]);
+        args.extend(["-c:a".into(), "aac".into()]);
+        // These are output-stream options, not input options: each raw input
+        // keeps its detected channel count above, while its encoded output
+        // gets its own channel count and bitrate. A stream specifier is
+        // required here so one mono track cannot make the other tracks mono
+        // (or force every track back to stereo).
+        for (index, track) in tracks.iter().enumerate() {
+            let (channels, bitrate) = audio_output_format(track.channels);
+            args.extend([
+                format!("-ac:a:{index}"),
+                channels.to_string(),
+                format!("-b:a:{index}"),
+                bitrate.to_string(),
+            ]);
+        }
     }
     args.extend(["-metadata".into(), format!("cutgut_game={label}")]);
     for (index, track) in tracks.iter().enumerate() {
@@ -1062,8 +1168,13 @@ fn clip_assemble_args_inner(
         ]);
     }
     // The caller writes to a `.part` temp name first; state the format
-    // explicitly instead of letting ffmpeg guess from the extension.
-    args.extend(["-f".into(), "matroska".into()]);
+    // explicitly instead of letting ffmpeg guess from the extension. MP4
+    // also needs faststart so the moov atom is moved to the front for
+    // browsers and other players that do not wait for the whole download.
+    args.extend(["-f".into(), container.ffmpeg_format().into()]);
+    if container == RecordingContainer::Mp4 {
+        args.extend(["-movflags".into(), "+faststart".into()]);
+    }
     args.push(output.to_string_lossy().into_owned());
     args
 }
@@ -1109,11 +1220,24 @@ pub struct ClipManifest {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ClipTrack {
-    /// "game" | "discord" | "system" | "microphone"
+    /// "game" | "discord" | "system" | "microphone" | "mixed"
     pub role: String,
     pub label: String,
-    /// Stream order inside the MKV (0-based among audio streams).
+    /// Stream order inside the selected container (0-based among audio streams).
     pub stream_index: usize,
+}
+
+/// Metadata for a quick-merge sibling: keep the recording information, but
+/// describe the one mixed AAC stream instead of leaving the old per-track
+/// roles and stream indices behind.
+pub fn merged_manifest(manifest: &ClipManifest) -> ClipManifest {
+    let mut merged = manifest.clone();
+    merged.tracks = vec![ClipTrack {
+        role: "mixed".into(),
+        label: "Mixed".into(),
+        stream_index: 0,
+    }];
+    merged
 }
 
 #[cfg(test)]
@@ -1130,6 +1254,7 @@ mod tests {
             pause_on_idle: true,
             encoder: "auto".into(),
             video_format: "h264".into(),
+            container: RecordingContainer::Mkv,
             bitrate_mbps: 0,
             audio_mode: "apps".into(),
             audio_auto_detect: true,
@@ -1249,6 +1374,43 @@ mod tests {
     }
 
     #[test]
+    fn merged_manifest_replaces_old_track_roles() {
+        let manifest = ClipManifest {
+            label: "Overwatch".into(),
+            source_kind: "desktop".into(),
+            monitor_idx: 1,
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            encoder: "h264_nvenc".into(),
+            seconds: 60,
+            started_unix: 100,
+            ended_unix: 160,
+            tracks: vec![
+                ClipTrack {
+                    role: "game".into(),
+                    label: "Overwatch".into(),
+                    stream_index: 0,
+                },
+                ClipTrack {
+                    role: "microphone".into(),
+                    label: "Microphone".into(),
+                    stream_index: 1,
+                },
+            ],
+        };
+        let merged = merged_manifest(&manifest);
+        assert_eq!(merged.label, "Overwatch");
+        assert_eq!(merged.seconds, 60);
+        assert_eq!(merged.tracks.len(), 1);
+        assert_eq!(merged.tracks[0].role, "mixed");
+        assert_eq!(merged.tracks[0].label, "Mixed");
+        assert_eq!(merged.tracks[0].stream_index, 0);
+        // The source manifest is not mutated while preparing the sibling.
+        assert_eq!(manifest.tracks.len(), 2);
+    }
+
+    #[test]
     fn merged_output_path_never_clobbers() {
         let dir = std::env::temp_dir().join(format!("cutgut-merge-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1303,6 +1465,39 @@ mod tests {
         assert_eq!(select_clip_indices(&indices[..1], 60), vec![0]);
         assert_eq!(select_clip_indices(&indices, 600).len(), 10);
         assert!(select_clip_indices(&[], 60).is_empty());
+    }
+
+    #[test]
+    fn sixty_second_clip_keeps_all_audio_windows() {
+        // 60 s is 120 half-second bundles. Even when the source PCM ends
+        // after one second, assembly must emit the full 60 s window and pad
+        // the tail with silence rather than shortening it to 59 s.
+        let indices: Vec<u64> = (0..120).collect();
+        let picked = select_clip_indices(&indices, 60);
+        assert_eq!(picked.len(), 120);
+        let timings: Vec<SegmentTiming> = picked
+            .iter()
+            .map(|index| SegmentTiming {
+                index: *index,
+                start_us: *index as i64 * SEGMENT_US,
+                end_us: (*index as i64 + 1) * SEGMENT_US,
+            })
+            .collect();
+        let windows = segment_windows(&picked, &timings, 0);
+        assert_eq!(
+            windows.iter().map(|(start, end)| end - start).sum::<i64>(),
+            60_000_000
+        );
+
+        let blocks = vec![PcmBlock {
+            start_us: 0,
+            sample_rate: 1000,
+            channels: 1,
+            data: 1000_i16.to_le_bytes().repeat(1000),
+        }];
+        let mut out = Vec::new();
+        render_pcm_blocks_windows(&blocks, &windows, 1000, 1, &mut out).unwrap();
+        assert_eq!(out.len(), 60_000 * 2);
     }
 
     #[test]
@@ -1571,6 +1766,93 @@ mod tests {
         assert!(joined.contains("title=Microphone"), "{joined}");
         assert!(joined.contains("-c:a aac"), "{joined}");
         assert!(!joined.contains("-c copy"), "{joined}");
+    }
+
+    #[test]
+    fn clip_args_match_detected_audio_channels() {
+        let tracks = vec![
+            RawAudioTrack {
+                path: PathBuf::from("microphone.raw"),
+                sample_rate: 48_000,
+                channels: 1,
+                title: "Microphone".into(),
+            },
+            RawAudioTrack {
+                path: PathBuf::from("game.raw"),
+                sample_rate: 48_000,
+                channels: 2,
+                title: "Game".into(),
+            },
+            RawAudioTrack {
+                path: PathBuf::from("surround.raw"),
+                sample_rate: 48_000,
+                channels: 6,
+                title: "Surround".into(),
+            },
+        ];
+        let args = clip_assemble_args(Path::new("list.txt"), Path::new("out.mkv"), "Game", &tracks);
+        let has_pair = |key: &str, value: &str| {
+            args.windows(2)
+                .any(|pair| pair[0] == key && pair[1] == value)
+        };
+
+        // Mono remains mono at 64 kb/s; stereo and multichannel inputs are
+        // downmixed to stereo at 128 kb/s, with options scoped to each output.
+        assert!(has_pair("-ac:a:0", "1"), "{}", args.join(" "));
+        assert!(has_pair("-b:a:0", "64k"), "{}", args.join(" "));
+        assert!(has_pair("-ac:a:1", "2"), "{}", args.join(" "));
+        assert!(has_pair("-b:a:1", "128k"), "{}", args.join(" "));
+        assert!(has_pair("-ac:a:2", "2"), "{}", args.join(" "));
+        assert!(has_pair("-b:a:2", "128k"), "{}", args.join(" "));
+        // Only inspect output options: raw stereo inputs legitimately contain
+        // their own `-ac 2` before the codec declaration.
+        let codec = args.iter().position(|arg| arg == "-c:a").unwrap();
+        let output_options = &args[codec..];
+        assert!(!output_options
+            .windows(2)
+            .any(|pair| pair[0] == "-ac" && pair[1] == "2"));
+        assert!(!output_options
+            .windows(2)
+            .any(|pair| pair[0] == "-b:a" && pair[1] == "160k"));
+    }
+
+    #[test]
+    fn recorder_container_defaults_to_mkv_and_mp4_args_are_explicit() {
+        assert_eq!(RecordingContainer::default(), RecordingContainer::Mkv);
+        assert_eq!(
+            RecordingContainer::from_code("MP4"),
+            RecordingContainer::Mp4
+        );
+        assert_eq!(
+            RecordingContainer::from_code("not-a-container"),
+            RecordingContainer::Mkv
+        );
+
+        let tracks = vec![RawAudioTrack {
+            path: PathBuf::from("track.raw"),
+            sample_rate: 48_000,
+            channels: 1,
+            title: "Microphone".into(),
+        }];
+        let mkv =
+            clip_assemble_args(Path::new("in.ts"), Path::new("out.mkv"), "Game", &tracks).join(" ");
+        assert!(mkv.contains("-f matroska"), "{mkv}");
+        assert!(!mkv.contains("+faststart"), "{mkv}");
+
+        let mp4 = clip_assemble_args_with_container(
+            Path::new("in.ts"),
+            Path::new("out.mp4"),
+            "Game",
+            &tracks,
+            RecordingContainer::Mp4,
+        )
+        .join(" ");
+        assert!(mp4.contains("-f mp4"), "{mp4}");
+        assert!(mp4.contains("-movflags +faststart"), "{mp4}");
+        assert!(mp4.contains("-c:a aac"), "{mp4}");
+        assert!(mp4.contains("-map 0:v:0 -c:v copy"), "{mp4}");
+        assert!(mp4.contains("-map 1:a:0"), "{mp4}");
+        assert!(!mp4.contains("-f matroska"), "{mp4}");
     }
 
     #[test]
