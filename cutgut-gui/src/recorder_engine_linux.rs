@@ -133,13 +133,14 @@ fn fail(message: impl Into<String>) {
 // Capture process
 // ---------------------------------------------------------------------------
 
+const GSR_CMD_TIMEOUT: Duration = Duration::from_secs(10);
+const IPC_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+const IPC_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const IPC_SAVE_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn gsr_text(args: &[&str]) -> Option<String> {
-    let output = Command::new(GSR)
-        .args(args)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let owned: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    let output = cutgut::ffmpeg::run_process_timeout(GSR, &owned, GSR_CMD_TIMEOUT).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -612,7 +613,7 @@ fn socket_ready(socket: &Path) -> bool {
 
 /// Asks GSR to stop without saving, then makes sure it is really gone.
 fn stop_child(child: &mut Child, socket: &Path) {
-    let _ = ipc_request(socket, json!({ "name": "stop" }));
+    let _ = ipc_request(socket, json!({ "name": "stop" }), IPC_STOP_TIMEOUT);
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match child.try_wait() {
@@ -629,12 +630,14 @@ fn stop_child(child: &mut Child, socket: &Path) {
 
 static REQUEST_ID: AtomicU64 = AtomicU64::new(1);
 
-fn ipc_request(socket: &Path, mut request: Value) -> Result<Value, String> {
+fn ipc_request(socket: &Path, mut request: Value, read_timeout: Duration) -> Result<Value, String> {
     let id = REQUEST_ID.fetch_add(1, Ordering::Relaxed);
     if let Some(object) = request.as_object_mut() {
         object.insert("id".to_owned(), json!(id));
     }
     let mut stream = UnixStream::connect(socket).map_err(|e| format!("recorder socket: {e}"))?;
+    let _ = stream.set_write_timeout(Some(IPC_WRITE_TIMEOUT));
+    let _ = stream.set_read_timeout(Some(read_timeout));
     stream
         .write_all(format!("{request}\n").as_bytes())
         .map_err(|e| format!("recorder socket: {e}"))?;
@@ -679,6 +682,7 @@ struct Shared {
     token_file: PathBuf,
     log_path: PathBuf,
     stop: AtomicBool,
+    force_restart: AtomicBool,
     session: Mutex<Option<SessionInfo>>,
     /// Why capture is not running right now (games-only gate, idle pause),
     /// so a clip pressed in that window says what happened.
@@ -845,6 +849,10 @@ fn supervise(shared: Arc<Shared>, actions: Sender<Action>) {
                     std::thread::sleep(Duration::from_millis(250));
                     if matches!(child.try_wait(), Ok(Some(_))) {
                         died = true;
+                        break;
+                    }
+                    if shared.force_restart.swap(false, Ordering::Relaxed) {
+                        engine_log("capture restarted: IPC request failed or timed out");
                         break;
                     }
                     if shared.config.only_in_games && !shared.game_in_front() {
@@ -1080,9 +1088,11 @@ fn clip(shared: &Shared) {
             "name": "save-replay",
             "data": { "seconds": shared.config.effective_clip_seconds() },
         }),
+        IPC_SAVE_TIMEOUT,
     ) {
         Ok(reply) => reply,
         Err(error) => {
+            shared.force_restart.store(true, Ordering::Relaxed);
             fail(error);
             return;
         }
@@ -1351,6 +1361,7 @@ pub fn run(config_path: &Path) -> i32 {
         token_file: ring_dir.join("gsr-portal-token"),
         log_path: ring_dir.join("gsr.log"),
         stop: AtomicBool::new(false),
+        force_restart: AtomicBool::new(false),
         session: Mutex::new(None),
         paused: Mutex::new(None),
         game: Mutex::new(None),
