@@ -389,7 +389,7 @@ const TEXTURE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 
 /// While duration results are still arriving, rewrite the whole cache at
 /// most this often instead of serializing it again for every frame batch.
-const DURATION_CACHE_MIN_INTERVAL: Duration = Duration::from_secs(15);
+const DURATION_CACHE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Quiet period after the last duration change before a settled cache is
 /// worth rewriting.
@@ -2583,7 +2583,7 @@ impl Gallery {
                     .duration_cache_changed_at
                     .is_some_and(|changed| now.duration_since(changed) >= DURATION_CACHE_SETTLE);
             // Once scanning and all duration requests are done, flush the
-            // final state even if the previous write was less than 15 s ago.
+            // final state even if the previous write was less than 30 s ago.
             // During an active burst the normal interval still applies.
             let final_flush =
                 changed_and_settled && self.scan.is_none() && self.duration_pending.is_empty();

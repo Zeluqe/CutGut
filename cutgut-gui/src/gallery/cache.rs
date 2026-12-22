@@ -9,7 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use cutgut::media::{self, Clip};
 use eframe::egui;
@@ -19,21 +19,20 @@ use super::{ClipInfoMsg, ThumbMsg};
 /// Disk cache is deliberately larger than the GPU texture budget: a few
 /// hundred clips can share it without turning gallery scrolling into disk
 /// thrashing, while still having a hard upper bound.
-const THUMB_CACHE_MAX_BYTES: u64 = 128 * 1024 * 1024;
-const THUMB_CACHE_MAX_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+const THUMB_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Removes expired and least-recently-written JPGs until the thumbnail cache
-/// fits its byte budget. JSON duration/info files and worker temp directories
-/// are intentionally not touched.
+/// Removes least-recently-written JPGs only when the cache exceeds its byte
+/// budget. Age alone never causes deletion, and reading a thumbnail never
+/// writes an LRU timestamp. JSON duration/info files and worker temp
+/// directories are intentionally not touched.
 pub(super) fn clean_thumbnail_cache(cache: &Path) -> usize {
-    clean_thumbnail_cache_with_policy(cache, THUMB_CACHE_MAX_BYTES, THUMB_CACHE_MAX_AGE)
+    clean_thumbnail_cache_with_budget(cache, THUMB_CACHE_MAX_BYTES)
 }
 
-fn clean_thumbnail_cache_with_policy(cache: &Path, max_bytes: u64, max_age: Duration) -> usize {
+fn clean_thumbnail_cache_with_budget(cache: &Path, max_bytes: u64) -> usize {
     let Ok(entries) = std::fs::read_dir(cache) else {
         return 0;
     };
-    let now = SystemTime::now();
     let mut files = Vec::new();
     let mut total = 0_u64;
     for entry in entries.flatten() {
@@ -48,12 +47,14 @@ fn clean_thumbnail_cache_with_policy(cache: &Path, max_bytes: u64, max_age: Dura
         total = total.saturating_add(metadata.len());
         files.push((path, metadata.len(), modified));
     }
+    if total <= max_bytes {
+        return 0;
+    }
     files.sort_by(|left, right| left.2.cmp(&right.2).then_with(|| left.0.cmp(&right.0)));
 
     let mut removed = 0;
-    for (path, len, modified) in files {
-        let age = now.duration_since(modified).unwrap_or_default();
-        if total <= max_bytes && age < max_age {
+    for (path, len, _) in files {
+        if total <= max_bytes {
             break;
         }
         if std::fs::remove_file(&path).is_ok() {
@@ -177,32 +178,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn disk_cleanup_removes_oldest_jpgs_and_preserves_metadata() {
+    fn disk_cleanup_keeps_old_files_under_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let jpg = dir.path().join("old.jpg");
+        std::fs::write(&jpg, b"thumbnail").unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&jpg).unwrap();
+        file.set_modified(SystemTime::now() - std::time::Duration::from_secs(365 * 24 * 60 * 60))
+            .unwrap();
+
+        let removed = clean_thumbnail_cache_with_budget(dir.path(), 1024);
+
+        assert_eq!(removed, 0);
+        assert!(jpg.exists());
+    }
+
+    #[test]
+    fn disk_cleanup_removes_oldest_only_over_budget_and_preserves_metadata() {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("a-old.jpg");
         let new = dir.path().join("z-new.jpg");
         std::fs::write(&old, vec![b'o'; 6]).unwrap();
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::write(&new, vec![b'n'; 6]).unwrap();
         let metadata = dir.path().join("durations.json");
         std::fs::write(&metadata, b"{}").unwrap();
 
-        let removed =
-            clean_thumbnail_cache_with_policy(dir.path(), 10, Duration::from_secs(60 * 60));
+        assert_eq!(clean_thumbnail_cache_with_budget(dir.path(), 12), 0);
+        assert!(old.exists());
+        assert!(new.exists());
 
-        assert_eq!(removed, 1);
+        assert_eq!(clean_thumbnail_cache_with_budget(dir.path(), 10), 1);
         assert!(!old.exists());
         assert!(new.exists());
         assert!(metadata.exists());
-    }
-
-    #[test]
-    fn disk_cleanup_expires_old_files_even_under_budget() {
-        let dir = tempfile::tempdir().unwrap();
-        let jpg = dir.path().join("old.jpg");
-        std::fs::write(&jpg, b"thumbnail").unwrap();
-        let removed = clean_thumbnail_cache_with_policy(dir.path(), 1024, Duration::ZERO);
-        assert_eq!(removed, 1);
-        assert!(!jpg.exists());
     }
 }
