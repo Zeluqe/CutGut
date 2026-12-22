@@ -9,7 +9,7 @@
 #define MyAppExeName "CutGut.exe"
 ; build.ps1 passes the version from cutgut-gui/Cargo.toml as /DAppVersion.
 #ifndef AppVersion
-#define AppVersion "0.4.3"
+#define AppVersion "0.4.4"
 #endif
 #define MyAppVersion AppVersion
 #define MyAppPublisher "Zeluqe"
@@ -63,4 +63,6 @@ Name: "{autoprograms}\CutGut"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\CutGut"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
+; The updater starts setup with /SILENT and exits this process. Do not add
+; skipifsilent here: this post-install entry must launch the new build.
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall

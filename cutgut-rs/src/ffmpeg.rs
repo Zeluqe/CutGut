@@ -1115,7 +1115,7 @@ fn audio_mix_filter(selected: &[u32], gains: Option<&[f32]>, dur_s: f64) -> Stri
             .map(|(index, _)| format!("[ag{index}]"))
             .collect();
         format!(
-            "{};{labels}amix=inputs={}:duration=longest:dropout_transition=0{pad_trim}[aout]",
+            "{};{labels}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0{pad_trim}[aout]",
             audio_gain_chain(selected, gains),
             selected.len()
         )
@@ -1125,7 +1125,7 @@ fn audio_mix_filter(selected: &[u32], gains: Option<&[f32]>, dur_s: f64) -> Stri
             .map(|ordinal| format!("[0:a:{ordinal}]"))
             .collect();
         format!(
-            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0{pad_trim}[aout]",
+            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0{pad_trim}[aout]",
             selected.len()
         )
     }
@@ -1196,6 +1196,13 @@ pub fn supports_filter(name: &str) -> bool {
     .unwrap_or(false);
     cache.lock().unwrap().insert(name.to_string(), available);
     available
+}
+
+/// Escape a path for x265's `:-separated` parameter parser. x265-params
+/// receives one FFmpeg argument, so a Windows drive colon must be escaped;
+/// forward slashes keep the remaining path unambiguous.
+fn x265_stats_path(stats_file: &str) -> String {
+    stats_file.replace('\\', "/").replace(':', "\\:")
 }
 
 pub fn build_encoder_video_args(
@@ -1311,6 +1318,8 @@ pub fn build_encoder_video_args(
                 s("1"),
                 s("-passlogfile"),
                 s(stats_file),
+                s("-pix_fmt"),
+                s("yuv420p"),
             ];
         }
         if pass_num == 2 {
@@ -1357,7 +1366,7 @@ pub fn build_encoder_video_args(
         } else {
             "medium"
         };
-        let stats_opt = stats_file.replace('\\', "/");
+        let stats_opt = x265_stats_path(stats_file);
         let maxrate = (v_kbps as f64 * 1.35) as i32;
         let bufsize = (v_kbps as f64 * 2.0) as i32;
 
@@ -1371,6 +1380,8 @@ pub fn build_encoder_video_args(
                 s(cpu_preset),
                 s("-x265-params"),
                 format!("pass=1:stats={stats_opt}"),
+                s("-pix_fmt"),
+                s("yuv420p"),
             ];
         }
         if pass_num == 2 {
@@ -1511,11 +1522,11 @@ impl Drop for ChildGuard {
 fn video_trim_args(input_path: &str, start_s: f64, dur_s: f64) -> Vec<String> {
     vec![
         "-ss".into(),
-        format!("{start_s:.3}"),
+        format!("{start_s:.6}"),
         "-i".into(),
         input_path.to_string(),
         "-t".into(),
-        format!("{dur_s:.3}"),
+        format!("{dur_s:.6}"),
     ]
 }
 
@@ -2753,8 +2764,15 @@ mod tests {
             !args.iter().any(|arg| arg == "-to"),
             "-to is absolute and would trim at the wrong point: {args:?}"
         );
-        assert_eq!(args.last().map(String::as_str), Some("12.250"));
-        assert_eq!(args[seek + 1], "90.500");
+        assert_eq!(args.last().map(String::as_str), Some("12.250000"));
+        assert_eq!(args[seek + 1], "90.500000");
+    }
+
+    #[test]
+    fn video_seek_preserves_submillisecond_frame_boundaries() {
+        let args = video_trim_args("in.mp4", 1.016667, 0.5);
+        assert_eq!(args[1], "1.016667");
+        assert_eq!(args.last().map(String::as_str), Some("0.500000"));
     }
 
     #[test]
@@ -2887,8 +2905,22 @@ mod tests {
         let p2 = build_encoder_video_args("libx264", 1500, "hq", 2, "base").join(" ");
         assert!(p1.contains("-pass 1"));
         assert!(p1.contains("-passlogfile base"));
+        assert!(p1.contains("-pix_fmt yuv420p"), "{p1}");
         assert!(p2.contains("-pass 2"));
         assert!(p2.contains("-maxrate"));
+        assert!(p2.contains("-pix_fmt yuv420p"), "{p2}");
+    }
+
+    #[test]
+    fn x265_two_pass_escapes_windows_stats_and_uses_sdr_pix_fmt() {
+        let stats = r"C:\Users\malpi\cg_stats.log";
+        let p1 = build_encoder_video_args("libx265", 1500, "hq", 1, stats).join(" ");
+        let p2 = build_encoder_video_args("libx265", 1500, "hq", 2, stats).join(" ");
+        let escaped = r"stats=C\:/Users/malpi/cg_stats.log";
+        assert!(p1.contains(escaped), "{p1}");
+        assert!(p2.contains(escaped), "{p2}");
+        assert!(p1.contains("-pix_fmt yuv420p"), "{p1}");
+        assert!(p2.contains("-pix_fmt yuv420p"), "{p2}");
     }
 
     #[test]
@@ -2996,6 +3028,18 @@ mod tests {
         let silent =
             build_audio_stream_args_for_mode(&[], 96, AudioTrackMode::Mix, None, 10.0).join(" ");
         assert!(silent.contains("-an"), "{silent}");
+    }
+
+    #[test]
+    fn audio_mix_filter_disables_normalization_for_all_export_paths() {
+        let plain = audio_mix_filter(&[0, 1], None, 2.0);
+        let gained = audio_mix_filter(&[0, 1], Some(&[50.0, 100.0]), 2.0);
+        for filter in [plain, gained] {
+            assert!(
+                filter.contains("amix=inputs=2:duration=longest:dropout_transition=0:normalize=0"),
+                "{filter}"
+            );
+        }
     }
 
     #[test]

@@ -5,11 +5,17 @@ with the native Rust version.
 
 ## How versions are named
 
-Releases use `vMAJOR.MINOR.PATCH-YYYY.MM.DD` (this release is `v0.4.3`). The app shows
+Releases use `vMAJOR.MINOR.PATCH-YYYY.MM.DD` (this release is `v0.4.4`). The app shows
 the short `MAJOR.MINOR.PATCH` part, and the date is the day the build was made. Every entry
 below is grouped by what actually changed: **New features**, **Fixes**, **GUI**, **Docs** and
 **Internal**. A release that only fixes bugs still gets a patch bump; a new feature or a
 visible GUI change bumps the minor version.
+
+## 0.4.4 — Unreleased
+
+### Fixes
+
+- Fixed Windows HEVC stats escaping, 10-bit SDR CPU two-pass pixel format, mix normalization, `No limit` persistence, silent update restart and sub-millisecond seeking.
 
 ## 0.4.3 — 2026-12-22
 

@@ -1,6 +1,6 @@
 [package]
 name = "cutgut-gui"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2021"
 description = "Native Windows editor for cutting gameplay clips to a size limit"
 license = "MIT"

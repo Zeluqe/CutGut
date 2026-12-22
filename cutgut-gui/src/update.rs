@@ -623,7 +623,9 @@ pub fn is_installer(path: &Path) -> bool {
 
 /// Starts the downloaded installer and lets it close this copy. The setup uses
 /// the same AppId and install directory, so it replaces the old build and its
-/// Start-menu shortcut instead of adding a second entry.
+/// Start-menu shortcut instead of adding a second entry. CutGut.iss deliberately
+/// omits `skipifsilent`: its post-install entry starts the new executable after
+/// `/SILENT`, while this process exits.
 pub fn run_installer(path: &Path) -> Result<(), String> {
     if !is_installer(path) {
         return Err("The downloaded file is not an installer.".to_owned());
@@ -1150,6 +1152,17 @@ mod tests {
         std::fs::write(&junk, vec![b'<'; MIN_BUILD_BYTES as usize]).unwrap();
         assert!(replace_exe(&exe, &junk).is_err());
         assert_eq!(std::fs::read(&exe).unwrap().len(), bytes.len());
+    }
+
+    #[test]
+    fn silent_installer_launches_the_new_build() {
+        let script = include_str!("../../installer/CutGut.iss");
+        let run = script
+            .lines()
+            .find(|line| line.contains("MyAppExeName") && line.contains("Flags:"))
+            .expect("installer post-install entry");
+        assert!(run.contains("postinstall"), "{run}");
+        assert!(!run.contains("skipifsilent"), "{run}");
     }
 
     #[test]

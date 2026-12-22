@@ -401,7 +401,7 @@ impl ExportSettings {
         match key {
             "export_profile" => self.profile = index(6).unwrap_or(self.profile),
             "export_crop" => self.crop = index(4).unwrap_or(self.crop),
-            "export_limit" => self.limit = index(5).unwrap_or(self.limit),
+            "export_limit" => self.limit = index(6).unwrap_or(self.limit),
             "export_engine" => self.engine = index(4).unwrap_or(self.engine),
             "export_format" => self.format = index(5).unwrap_or(self.format),
             "export_size_unit" => {
@@ -1316,5 +1316,19 @@ background_blur=99
         loaded.read("export_format", "500");
         loaded.read("export_custom_mb", "NaN");
         assert_eq!(loaded, chosen);
+    }
+
+    #[test]
+    fn no_limit_export_preference_survives_a_settings_restart() {
+        let settings = Settings {
+            export: ExportSettings {
+                limit: 5,
+                ..ExportSettings::default()
+            },
+            ..Settings::default()
+        };
+        let restored = Settings::parse(&settings.encode());
+        assert_eq!(restored.export.limit, 5);
+        assert_eq!(restored.export, settings.export);
     }
 }
