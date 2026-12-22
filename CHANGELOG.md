@@ -5,11 +5,29 @@ with the native Rust version.
 
 ## How versions are named
 
-Releases use `vMAJOR.MINOR.PATCH-YYYY.MM.DD` (this release is `v0.4.2-2026.12.18`). The app shows
+Releases use `vMAJOR.MINOR.PATCH-YYYY.MM.DD` (this release is `v0.4.3`). The app shows
 the short `MAJOR.MINOR.PATCH` part, and the date is the day the build was made. Every entry
 below is grouped by what actually changed: **New features**, **Fixes**, **GUI**, **Docs** and
 **Internal**. A release that only fixes bugs still gets a patch bump; a new feature or a
 visible GUI change bumps the minor version.
+
+## 0.4.3 — 2026-12-22
+
+### New features
+
+- Added a native Linux port for Wayland/KDE Plasma, including VA-API export and a Linux release package.
+- Added the **System** settings tab for thumbnail cache, GPU texture budget, gallery workers and diagnostics.
+- Added MP4 `faststart` and clearer decimal `MB` / binary `MiB` export limits.
+
+### Fixes
+
+- Tightened export size-limit retries and fixed audio track handling, recorder assembly, reveal paths and MP4 recording.
+- Reduced unnecessary gallery disk writes and improved cache cleanup.
+- Polished export progress, danger actions and settings tooltips.
+
+### Internal
+
+- Updated release metadata and CI packaging for Windows and Linux.
 
 ## 0.4.2
 
