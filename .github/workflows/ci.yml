@@ -105,11 +105,15 @@ jobs:
 
       - name: Package Linux app
         run: |
-          mkdir -p linux-package/assets
+          mkdir -p linux-package/assets linux-package/licenses
           cp target/release/cutgut-gui linux-package/cutgut-gui
           cp target/release/cutgut linux-package/cutgut
           cp -R cutgut-gui/assets/backgrounds linux-package/assets/
-          tar -czf CutGut-linux-x86_64.tar.gz -C linux-package cutgut-gui cutgut assets
+          cp LICENSE linux-package/licenses/LICENSE
+          cp cutgut-gui/assets/Geist-OFL.txt linux-package/licenses/Geist-OFL.txt
+          cp licenses/keyline-icons-MIT.txt linux-package/licenses/keyline-icons-MIT.txt
+          cp cutgut-gui/assets/games/SOURCES.md linux-package/licenses/SOURCES.md
+          tar -czf CutGut-linux-x86_64.tar.gz -C linux-package cutgut-gui cutgut assets licenses
 
       - name: Upload Linux package
         uses: actions/upload-artifact@v4
@@ -142,9 +146,24 @@ jobs:
         run: |
           cargo build --release --workspace
           copy target\release\cutgut-gui.exe CutGut.exe
+          # Stage the same notices folder used by the Windows installer. The
+          # keyline notice is already tracked in licenses/; copy the other
+          # three sources into it for the portable and release archives.
+          New-Item -ItemType Directory -Path licenses -Force | Out-Null
+          Copy-Item LICENSE licenses\LICENSE -Force
+          Copy-Item cutgut-gui\assets\Geist-OFL.txt licenses\Geist-OFL.txt -Force
+          Copy-Item cutgut-gui\assets\games\SOURCES.md licenses\SOURCES.md -Force
+          foreach ($notice in @(
+            'licenses\LICENSE',
+            'licenses\Geist-OFL.txt',
+            'licenses\keyline-icons-MIT.txt',
+            'licenses\SOURCES.md'
+          )) {
+            if (-not (Test-Path $notice)) { throw "Missing license notice: $notice" }
+          }
           # Package the CLI instead of dropping cutgut.exe next to CutGut.exe:
           # Windows filenames are case-insensitive, so the two would collide.
-          Compress-Archive -Path target\release\cutgut.exe -DestinationPath cutgut-cli.zip -Force
+          Compress-Archive -Path target\release\cutgut.exe, licenses -DestinationPath cutgut-cli.zip -Force
           # The portable build trusts an ffmpeg.exe sitting next to CutGut.exe
           # only when a portable.txt marker is beside it (see
           # cutgut::ffmpeg::find_binary). Ship the empty marker in the zip so
@@ -154,7 +173,10 @@ jobs:
           # embedded), so the portable zip carries the assets folder
           # too; without it the app falls back to a flat canvas.
           Copy-Item -Recurse cutgut-gui\assets\backgrounds .\assets\backgrounds -Force
-          Compress-Archive -Path CutGut.exe, portable.txt, assets -DestinationPath CutGut-portable.zip -Force
+          Compress-Archive -Path CutGut.exe, portable.txt, assets, licenses -DestinationPath CutGut-portable.zip -Force
+          # Keep a standalone release artifact as well, so license notices are
+          # available even to users who only download the CLI or Linux package.
+          Compress-Archive -Path licenses -DestinationPath CutGut-licenses.zip -Force
 
       - name: Inno Setup
         run: choco install innosetup -y --no-progress
@@ -168,6 +190,7 @@ jobs:
           $paths = @(
             'CutGut.exe',
             'CutGut-portable.zip',
+            'CutGut-licenses.zip',
             'cutgut-cli.zip',
             (Get-Item 'dist\CutGut-Setup-*.exe').FullName,
             'linux-package\CutGut-linux-x86_64.tar.gz'
@@ -219,6 +242,8 @@ jobs:
             CutGut.exe.sha256
             CutGut-portable.zip
             CutGut-portable.zip.sha256
+            CutGut-licenses.zip
+            CutGut-licenses.zip.sha256
             cutgut-cli.zip
             cutgut-cli.zip.sha256
             dist/CutGut-Setup-*.exe

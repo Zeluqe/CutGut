@@ -11,8 +11,9 @@ Download them from the [latest release](https://github.com/Zeluqe/CutGut/release
 On Linux, the `v0.4.4` release includes a ready `CutGut-linux-x86_64.tar.gz` package; you can also build CutGut from source.
 
 The setup is per-user and does not need administrator rights. It installs into
-`%LOCALAPPDATA%\CutGut`, adds a Start menu shortcut, optionally a desktop shortcut, and an
-uninstaller. The portable executable works the same way without the shortcut or uninstaller.
+`%LOCALAPPDATA%\Programs\CutGut`, adds a Start menu shortcut, optionally a desktop shortcut, and an
+uninstaller. User data, settings and logs stay in `%APPDATA%\CutGut`. The portable executable
+works the same way without the shortcut or uninstaller.
 
 Run the setup, or extract the portable `CutGut.exe` and run it.
 

@@ -52,6 +52,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\target\release\cutgut-gui.exe"; DestDir: "{app}"; DestName: "CutGut.exe"; Flags: ignoreversion
+; Keep the application and third-party notices together in every installed copy.
+Source: "..\LICENSE"; DestDir: "{app}\licenses"; DestName: "LICENSE"; Flags: ignoreversion
+Source: "..\cutgut-gui\assets\Geist-OFL.txt"; DestDir: "{app}\licenses"; DestName: "Geist-OFL.txt"; Flags: ignoreversion
+Source: "..\licenses\keyline-icons-MIT.txt"; DestDir: "{app}\licenses"; DestName: "keyline-icons-MIT.txt"; Flags: ignoreversion
+Source: "..\cutgut-gui\assets\games\SOURCES.md"; DestDir: "{app}\licenses"; DestName: "SOURCES.md"; Flags: ignoreversion
 ; Built-in background media ships on disk next to the exe (posters,
 ; motion loops, picker thumbnails) instead of inside it, so the exe
 ; stays lean. The app falls back to a flat canvas if this folder is

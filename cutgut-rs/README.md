@@ -11,7 +11,7 @@ scanning and cleanup. The native UI lives in [`../cutgut-gui/`](../cutgut-gui/).
 
 ## Quick start (Windows)
 
-The GUI is built separately; see the main [README](../README.md#building-from-source). The
+The GUI is built separately; see the [Building from source](../docs/BUILDING.md) guide. The
 engine alone is enough for the CLI:
 
 ```bat
@@ -19,11 +19,13 @@ cargo build --release
 target\release\cutgut.exe --help
 ```
 
-Requirement: FFmpeg (`ffmpeg.exe`, `ffprobe.exe`) in `PATH` or next to the executable.
+Requirement: FFmpeg (`ffmpeg.exe`, `ffprobe.exe`) in `PATH`, or next to the executable only in
+portable mode (with a `portable.txt` marker beside it).
 
 ## Building
 
-The engine has **no third-party Rust dependencies** and builds offline:
+The engine uses `serde` for metadata serialization. Once Cargo dependencies are available in the
+local cache, it builds offline:
 
 ```bat
 cargo build --release

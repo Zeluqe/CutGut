@@ -68,8 +68,9 @@ CutGut* opens the editor immediately instead of animating back to the grid first
 ## Running
 
 1. Run the setup, or put the portable `CutGut.exe` anywhere you like.
-2. Put `ffmpeg.exe` and `ffprobe.exe` in `PATH`, next to `CutGut.exe`, or accept the download
-   offered on first launch.
+2. Put `ffmpeg.exe` and `ffprobe.exe` in `PATH`, or accept the download offered on first launch.
+   A copy next to `CutGut.exe` is detected only in portable mode, with a `portable.txt` marker
+   beside the executable.
 
 The app checks the GitHub release feed at startup. When a newer build exists, **Download &
 restart** fetches the release and replaces the running copy. An installer runs silently and
@@ -85,8 +86,8 @@ Settings and logs live in `%APPDATA%\CutGut`. Logs are written to
 ## FFmpeg
 
 [FFmpeg](https://ffmpeg.org/) with `ffmpeg.exe` and `ffprobe.exe` in `PATH`, or both files
-next to `CutGut.exe`. The build does not bundle FFmpeg; the first-run dialog can download it
-into `%APPDATA%\CutGut\ffmpeg\bin`.
+next to `CutGut.exe` only in portable mode (with `portable.txt` beside the executable). The build
+does not bundle FFmpeg; the first-run dialog can download it into `%APPDATA%\CutGut\ffmpeg\bin`.
 
 ## CLI
 

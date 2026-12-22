@@ -4,7 +4,7 @@
 
 .DESCRIPTION
     The installer is intentionally not signed. It installs into
-    %LOCALAPPDATA%\CutGut, so it does not need administrator rights.
+    %LOCALAPPDATA%\Programs\CutGut, so it does not need administrator rights.
     FFmpeg is not bundled; the app offers to download it on first launch.
 
 .EXAMPLE
@@ -32,6 +32,21 @@ $built = Join-Path $root 'target\release\cutgut-gui.exe'
 if (-not (Test-Path $built)) {
     throw "Missing $built. Run without -SkipBuild first."
 }
+
+# CutGut.iss installs these into {app}\licenses; fail locally rather than
+# producing an installer without the required notices.
+$licenseFiles = @(
+    (Join-Path $root 'LICENSE'),
+    (Join-Path $root 'cutgut-gui\assets\Geist-OFL.txt'),
+    (Join-Path $root 'licenses\keyline-icons-MIT.txt'),
+    (Join-Path $root 'cutgut-gui\assets\games\SOURCES.md')
+)
+foreach ($licenseFile in $licenseFiles) {
+    if (-not (Test-Path $licenseFile)) {
+        throw "Missing license notice: $licenseFile"
+    }
+}
+
 Copy-Item $built (Join-Path $root 'CutGut.exe') -Force
 
 $candidates = @(
