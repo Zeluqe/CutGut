@@ -936,6 +936,16 @@ pub fn background_preset(id: &str) -> Option<&'static BackgroundPreset> {
     BACKGROUND_PRESETS.iter().find(|preset| preset.id == id)
 }
 
+fn preset_poster_pixels(preset: &BackgroundPreset) -> Option<egui::ColorImage> {
+    let bytes = preset.jpeg_bytes()?;
+    let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
+    let image = image.into_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    ))
+}
+
 #[derive(Clone, Copy)]
 enum ImageEffect {
     Plain,
@@ -1155,9 +1165,39 @@ impl ImageEffect {
     }
 }
 
+struct PendingBackground {
+    id: &'static str,
+    /// Kept for the blur cache and as a fallback if decoding fails.
+    poster: Option<egui::ColorImage>,
+    motion: Option<crate::background_motion::MotionBackground>,
+    motion_file: Option<(PathBuf, ImageEffect)>,
+    built_in_loop: bool,
+}
+
+impl PendingBackground {
+    fn start(ctx: &egui::Context, preset: &'static BackgroundPreset) -> Self {
+        let motion_file = crate::background_loops::preset_loop_path(preset.id)
+            .map(|path| (path, ImageEffect::Plain));
+        let motion = motion_file
+            .as_ref()
+            .map(|(path, _)| crate::background_motion::MotionBackground::start_built_in(ctx, path));
+        let built_in_loop = motion_file.is_some();
+        Self {
+            id: preset.id,
+            poster: preset_poster_pixels(preset),
+            motion,
+            motion_file,
+            built_in_loop,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Background {
     texture: Option<(&'static str, egui::TextureHandle)>,
+    /// The next preset is decoded here while `texture` keeps showing the old
+    /// preset. Nothing in the displayed state is dropped until a frame arrives.
+    pending: Option<PendingBackground>,
     recent_previews: Option<(&'static str, Vec<RecentBackground>)>,
     motion: Option<crate::background_motion::MotionBackground>,
     motion_file: Option<(PathBuf, ImageEffect)>,
@@ -1318,6 +1358,7 @@ impl Background {
     }
 
     fn invalidate(&mut self) {
+        self.pending = None;
         self.texture = None;
         self.stop_motion();
         self.motion_file = None;
@@ -1334,6 +1375,161 @@ impl Background {
         self.motion = None;
         self.next_motion_texture = None;
         self.motion_started = false;
+    }
+
+    /// Polls the next preset without disturbing the currently displayed one.
+    /// Returns true while the old preset should keep being painted.
+    fn poll_pending(&mut self, ctx: &egui::Context, dark: bool, blur: u8) -> bool {
+        let Some(mut pending) = self.pending.take() else {
+            return false;
+        };
+        let frame = pending.motion.as_mut().and_then(|motion| motion.poll(ctx));
+        if let Some(frame) = frame {
+            let frame = if blur > 0 {
+                blur_image(&frame, blur as usize, 2)
+            } else {
+                frame
+            };
+            let texture = ctx.load_texture(pending.id, frame, egui::TextureOptions::LINEAR);
+            self.activate_pending(pending, texture, true, blur);
+            return false;
+        }
+        let finished = pending
+            .motion
+            .as_ref()
+            .is_none_or(|motion| motion.is_finished());
+        if finished {
+            let pixels = pending
+                .poster
+                .clone()
+                .unwrap_or_else(|| egui::ColorImage::filled([1, 1], Palette::new(dark).canvas));
+            let texture = ctx.load_texture(pending.id, pixels, egui::TextureOptions::LINEAR);
+            self.activate_pending(pending, texture, false, blur);
+            return false;
+        }
+        self.pending = Some(pending);
+        true
+    }
+
+    fn activate_pending(
+        &mut self,
+        pending: PendingBackground,
+        texture: egui::TextureHandle,
+        has_frame: bool,
+        blur: u8,
+    ) {
+        let PendingBackground {
+            id,
+            poster,
+            motion,
+            motion_file,
+            built_in_loop,
+        } = pending;
+        // The new texture already exists. Only now may the old texture and
+        // decoder be released; until this point the old preset stayed visible.
+        self.stop_motion();
+        self.texture = Some((id, texture));
+        self.source = poster.map(|pixels| (id, pixels));
+        self.blur_texture = None;
+        self.blur_job = None;
+        self.blur_wanted = u8::MAX;
+        self.blur_since = None;
+        if has_frame {
+            self.motion = motion;
+            self.motion_file = motion_file;
+            self.built_in_loop = built_in_loop;
+            self.motion_started = self.motion.is_some();
+            self.motion_blur = blur;
+        } else {
+            self.motion_file = None;
+            self.built_in_loop = false;
+        }
+    }
+
+    fn paint_canvas(&self, ctx: &egui::Context, dark: bool) {
+        let area = ctx.content_rect();
+        if area.is_positive() {
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(
+                area,
+                0,
+                Palette::new(dark).canvas,
+            );
+        }
+    }
+
+    fn paint_layers(
+        &self,
+        ctx: &egui::Context,
+        dark: bool,
+        opacity: f32,
+        blur: u8,
+        mix: f32,
+        motion_running: bool,
+    ) {
+        let Some((preset_id, texture)) = &self.texture else {
+            return;
+        };
+        let area = ctx.content_rect();
+        if area.is_positive() {
+            let painter = ctx.layer_painter(egui::LayerId::background());
+            let canvas = Palette::new(dark).canvas;
+            painter.rect_filled(area, 0, canvas);
+            let opacity = opacity.clamp(0.0, 1.0);
+            let mix = mix.clamp(0.0, 1.0);
+            // Crossfade opaque frames first: `prev` stays fully opaque and
+            // only `cur` is blended over it. Making both layers transparent
+            // would produce an alpha dip in the middle of every crossfade.
+            // Once the blurred copy is ready it stands in for the still image.
+            // Both layers cover-crop their own texture instead of stretching it.
+            let prev = match &self.blur_texture {
+                Some((blur_id, _, blurred))
+                    if blur > 0 && !motion_running && blur_id == preset_id =>
+                {
+                    blurred
+                }
+                _ => texture,
+            };
+            painter.image(
+                prev.id(),
+                area,
+                cover_uv(prev.size_vec2(), area.size()),
+                Color32::WHITE,
+            );
+            if let Some(cur) = &self.next_motion_texture {
+                painter.image(
+                    cur.id(),
+                    area,
+                    cover_uv(cur.size_vec2(), area.size()),
+                    Color32::from_white_alpha((255.0 * mix).round() as u8),
+                );
+            }
+            let veil: f32 = if dark { 0.52 } else { 0.62 };
+            painter.rect_filled(
+                area,
+                0,
+                Color32::from_rgba_unmultiplied(
+                    canvas.r(),
+                    canvas.g(),
+                    canvas.b(),
+                    (255.0 * veil).round() as u8,
+                ),
+            );
+            if opacity < 1.0 {
+                // Fade the completed image and veil as one layer. Applying the
+                // slider opacity to each crossfade layer separately changes
+                // the brightness again as `mix` moves through 0.5.
+                painter.rect_filled(
+                    area,
+                    0,
+                    Color32::from_rgba_unmultiplied(
+                        canvas.r(),
+                        canvas.g(),
+                        canvas.b(),
+                        (255.0 * (1.0 - opacity)).round() as u8,
+                    ),
+                );
+            }
+        }
     }
 
     pub fn paint(
@@ -1353,11 +1549,38 @@ impl Background {
             ctx.animate_bool_with_time(egui::Id::new("background_preset"), preset.is_some(), 0.24)
                 * fade;
         if opacity <= 0.0 {
+            self.pending = None;
             self.texture = None;
             self.stop_motion();
             self.motion_file = None;
             self.built_in_loop = false;
             return;
+        }
+        if let Some(preset) = preset {
+            let displayed = self.texture.as_ref().map(|(id, _)| *id);
+            let has_builtin_loop = crate::background_loops::preset_loop_path(preset.id).is_some();
+            if displayed != Some(preset.id) && has_builtin_loop {
+                if self.pending.as_ref().map(|pending| pending.id) != Some(preset.id) {
+                    self.pending = Some(PendingBackground::start(ctx, preset));
+                }
+                if self.poll_pending(ctx, dark, blur) {
+                    if self.texture.is_some() {
+                        self.paint_layers(ctx, dark, opacity, blur, 0.0, true);
+                    } else {
+                        // The first preset may be selected while the flat default
+                        // is still visible. Keep a canvas behind the transparent
+                        // glass instead of flashing an empty window.
+                        self.paint_canvas(ctx, dark);
+                    }
+                    return;
+                }
+            } else if self.pending.is_some() {
+                // Selecting the displayed preset again simply resumes its old
+                // decoder; selecting Default or a still preset cancels loading.
+                self.pending = None;
+            }
+        } else {
+            self.pending = None;
         }
         if let Some(preset) = preset {
             if self.texture.as_ref().is_none_or(|(id, _)| *id != preset.id) {
@@ -1426,6 +1649,7 @@ impl Background {
             self.built_in_loop = false;
         }
         let mut mix = 0.0;
+        let mut frame_changed = false;
         // Nothing is watching while the window is minimized or in the background,
         // yet the animated background would keep decoding frames and repainting
         // at full speed. Stopping the loop lets the app go idle instead.
@@ -1460,6 +1684,9 @@ impl Background {
                 };
                 if let Some((_, texture)) = &mut self.texture {
                     if interpolate && self.motion_started {
+                        // A swap starts a new crossfade; never carry the old
+                        // frame's alpha into the newly uploaded texture.
+                        frame_changed = true;
                         if let Some(next) = &mut self.next_motion_texture {
                             std::mem::swap(texture, next);
                             next.set(frame, egui::TextureOptions::LINEAR);
@@ -1477,58 +1704,14 @@ impl Background {
                 }
             }
             if self.next_motion_texture.is_some() {
-                mix = motion.interpolate(ctx);
+                mix = motion.interpolate(ctx, frame_changed);
             }
         }
         let motion_running = self.motion.is_some();
         if !motion_running {
             self.sync_blur(ctx, preset.map(|preset| preset.id), blur);
         }
-        let Some((preset_id, texture)) = &self.texture else {
-            return;
-        };
-        let area = ctx.content_rect();
-        if area.is_positive() {
-            let painter = ctx.layer_painter(egui::LayerId::background());
-            let canvas = Palette::new(dark).canvas;
-            painter.rect_filled(area, 0, canvas);
-            let tint = Color32::from_white_alpha((255.0 * opacity).round() as u8);
-            // Once the blurred copy is ready it stands in for the still image.
-            // Both layers cover-crop their own texture instead of stretching it.
-            let image = match &self.blur_texture {
-                Some((blur_id, _, blurred))
-                    if blur > 0 && !motion_running && blur_id == preset_id =>
-                {
-                    blurred
-                }
-                _ => texture,
-            };
-            painter.image(
-                image.id(),
-                area,
-                cover_uv(image.size_vec2(), area.size()),
-                tint,
-            );
-            if let Some(next) = &self.next_motion_texture {
-                painter.image(
-                    next.id(),
-                    area,
-                    cover_uv(next.size_vec2(), area.size()),
-                    Color32::from_white_alpha((255.0 * opacity * mix).round() as u8),
-                );
-            }
-            let veil = if dark { 0.52 } else { 0.62 };
-            painter.rect_filled(
-                area,
-                0,
-                Color32::from_rgba_unmultiplied(
-                    canvas.r(),
-                    canvas.g(),
-                    canvas.b(),
-                    (255.0 * opacity * veil).round() as u8,
-                ),
-            );
-        }
+        self.paint_layers(ctx, dark, opacity, blur, mix, motion_running);
     }
 
     /// Keeps the blurred copy of the still background in step with the slider:
@@ -1856,6 +2039,113 @@ mod tests {
                 preset.id
             );
         }
+    }
+
+    #[test]
+    fn motion_crossfade_is_opaque_before_global_opacity() {
+        let ctx = egui::Context::default();
+        let previous = ctx.load_texture(
+            "previous background frame",
+            egui::ColorImage::filled([2, 2], Color32::RED),
+            egui::TextureOptions::LINEAR,
+        );
+        let current = ctx.load_texture(
+            "current background frame",
+            egui::ColorImage::filled([2, 2], Color32::BLUE),
+            egui::TextureOptions::LINEAR,
+        );
+        let background = Background {
+            texture: Some(("orchid-dusk", previous.clone())),
+            next_motion_texture: Some(current.clone()),
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0));
+        let output = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ctx| background.paint_layers(ctx, true, 0.5, 0, 0.5, true),
+        );
+        let previous_index = output
+            .shapes
+            .iter()
+            .position(|shape| {
+                matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == previous.id())
+            })
+            .expect("previous frame is painted");
+        let current_index = output
+            .shapes
+            .iter()
+            .position(|shape| {
+                matches!(&shape.shape, egui::Shape::Mesh(mesh) if mesh.texture_id == current.id())
+            })
+            .expect("current frame is painted");
+        assert!(previous_index < current_index);
+        let previous_mesh = match &output.shapes[previous_index].shape {
+            egui::Shape::Mesh(mesh) => mesh,
+            _ => unreachable!(),
+        };
+        let current_mesh = match &output.shapes[current_index].shape {
+            egui::Shape::Mesh(mesh) => mesh,
+            _ => unreachable!(),
+        };
+        assert_eq!(previous_mesh.vertices[0].color, Color32::WHITE);
+        assert_eq!(
+            current_mesh.vertices[0].color,
+            Color32::from_white_alpha(128)
+        );
+
+        let canvas = Palette::new(true).canvas;
+        let global_fade = Color32::from_rgba_unmultiplied(canvas.r(), canvas.g(), canvas.b(), 128);
+        let fade_index = output
+            .shapes
+            .iter()
+            .position(
+                |shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == global_fade),
+            )
+            .expect("global opacity is applied after the crossfade");
+        assert!(current_index < fade_index);
+    }
+
+    #[test]
+    fn pending_preset_keeps_the_displayed_texture_until_activation() {
+        let ctx = egui::Context::default();
+        let old = ctx.load_texture(
+            "old background",
+            egui::ColorImage::filled([2, 2], Color32::RED),
+            egui::TextureOptions::LINEAR,
+        );
+        let old_id = old.id();
+        let mut background = Background {
+            texture: Some(("orchid-dusk", old)),
+            pending: Some(PendingBackground {
+                id: "ember-dusk",
+                poster: Some(egui::ColorImage::filled([2, 2], Color32::BLUE)),
+                motion: None,
+                motion_file: None,
+                built_in_loop: false,
+            }),
+            ..Default::default()
+        };
+
+        // Loading the next preset must not release the texture being painted.
+        assert!(ctx.tex_manager().read().meta(old_id).is_some());
+        assert_eq!(background.texture.as_ref().unwrap().0, "orchid-dusk");
+
+        let new = ctx.load_texture(
+            "new background",
+            egui::ColorImage::filled([1, 1], Color32::GREEN),
+            egui::TextureOptions::LINEAR,
+        );
+        let new_id = new.id();
+        let pending = background.pending.take().unwrap();
+        background.activate_pending(pending, new, false, 0);
+
+        let (id, texture) = background.texture.as_ref().unwrap();
+        assert_eq!(*id, "ember-dusk");
+        assert_eq!(texture.id(), new_id);
+        assert!(ctx.tex_manager().read().meta(old_id).is_none());
     }
 
     #[test]

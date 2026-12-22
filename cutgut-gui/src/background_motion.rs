@@ -19,6 +19,11 @@ const HEIGHT: usize = 540;
 const FULL_WIDTH: usize = WIDTH;
 const FULL_HEIGHT: usize = HEIGHT;
 const FIT: &str = "scale=960:540:force_original_aspect_ratio=increase,crop=960:540,setsar=1";
+// The bundled WebMs contain full-range pixels but are tagged as limited range.
+// Override that tag before scaling, otherwise the first decoded frame is
+// visibly darker than the matching JPEG poster when a preset is selected.
+const BUILT_IN_FIT: &str =
+    "setparams=range=pc,scale=960:540:force_original_aspect_ratio=increase,crop=960:540,setsar=1";
 const CUSTOM_FPS: u32 = 30;
 const FRAME_BUFFER: usize = 8;
 
@@ -106,7 +111,7 @@ impl MotionBackground {
     }
 
     pub fn start_built_in(ctx: &egui::Context, path: &Path) -> Self {
-        Self::start_filtered(ctx, path, [FULL_WIDTH, FULL_HEIGHT], Some(FIT), 24)
+        Self::start_filtered(ctx, path, [FULL_WIDTH, FULL_HEIGHT], Some(BUILT_IN_FIT), 24)
     }
 
     fn start_filtered(
@@ -193,17 +198,16 @@ impl MotionBackground {
                 break;
             }
         }
-        let next = if behind > 2 {
-            now + self.frame_period
-        } else {
-            deadline + self.frame_period * (behind as u32 + 1)
-        };
+        // Start a full frame period from the frame we actually received. If
+        // the decoder was late, keeping the old deadline would leave only a
+        // fraction of the crossfade before the next texture swap.
+        let next = now + self.frame_period;
         self.next_frame = Some(next);
         repaint_at(ctx, next.saturating_duration_since(now));
         Some(frame)
     }
 
-    pub fn interpolate(&self, ctx: &egui::Context) -> f32 {
+    pub fn interpolate(&self, ctx: &egui::Context, frame_changed: bool) -> f32 {
         let Some(deadline) = self.next_frame else {
             return 0.0;
         };
@@ -211,8 +215,26 @@ impl MotionBackground {
         if !remaining.is_zero() {
             repaint_at(ctx, remaining.min(Duration::from_secs_f64(1.0 / 30.0)));
         }
-        (1.0 - remaining.as_secs_f32() / self.frame_period.as_secs_f32()).clamp(0.0, 1.0)
+        crossfade_mix(frame_changed, remaining, self.frame_period)
     }
+
+    /// Whether the decoder thread has ended without producing another frame.
+    /// The UI uses this to fall back to the poster instead of waiting forever.
+    pub fn is_finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_none_or(|thread| thread.is_finished())
+    }
+}
+
+/// Start every crossfade at the newly displayed frame. Without this reset a
+/// late decoder poll can leave `mix` near one exactly when the textures swap,
+/// which makes the previous frame flash for one UI frame.
+fn crossfade_mix(frame_changed: bool, remaining: Duration, frame_period: Duration) -> f32 {
+    if frame_changed {
+        return 0.0;
+    }
+    (1.0 - remaining.as_secs_f32() / frame_period.as_secs_f32()).clamp(0.0, 1.0)
 }
 
 fn repaint_at(ctx: &egui::Context, delay: Duration) {
@@ -235,6 +257,56 @@ impl Drop for MotionBackground {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn built_in_filter_preserves_the_full_range_pixels() {
+        assert!(BUILT_IN_FIT.starts_with("setparams=range=pc,"));
+    }
+
+    #[test]
+    fn crossfade_restarts_when_the_decoder_advances() {
+        let ctx = egui::Context::default();
+        let playback = MotionBackground {
+            process: crate::process::Process::default(),
+            frames: None,
+            thread: None,
+            frame_period: Duration::from_millis(42),
+            next_frame: Some(Instant::now()),
+        };
+        assert_eq!(playback.interpolate(&ctx, true), 0.0);
+        assert_eq!(playback.interpolate(&ctx, false), 1.0);
+    }
+
+    #[test]
+    fn crossfade_mix_runs_from_previous_to_next_frame() {
+        let period = Duration::from_millis(40);
+        assert_eq!(crossfade_mix(false, period, period), 0.0);
+        assert_eq!(crossfade_mix(false, Duration::from_millis(20), period), 0.5);
+        assert_eq!(crossfade_mix(false, Duration::ZERO, period), 1.0);
+        assert_eq!(crossfade_mix(true, Duration::ZERO, period), 0.0);
+    }
+
+    #[test]
+    fn late_poll_restarts_a_full_crossfade_period() {
+        let ctx = egui::Context::default();
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        tx.send(egui::ColorImage::filled([1, 1], egui::Color32::WHITE))
+            .unwrap();
+        let period = Duration::from_millis(40);
+        let mut playback = MotionBackground {
+            process: crate::process::Process::default(),
+            frames: Some(rx),
+            thread: None,
+            frame_period: period,
+            next_frame: Some(Instant::now() - Duration::from_millis(30)),
+        };
+        let before = Instant::now();
+        assert!(playback.poll(&ctx).is_some());
+        let after = Instant::now();
+        let deadline = playback.next_frame.expect("poll schedules the next frame");
+        assert!(deadline >= before + period);
+        assert!(deadline <= after + period);
+    }
 
     #[test]
     fn built_in_loop_plays_from_the_disk_asset() {

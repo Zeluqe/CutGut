@@ -1111,11 +1111,18 @@ pub fn icon_button_sized(
     let palette = Palette::get(ui);
     let in_settings = settings_controls(ui);
     let font = FontId::proportional(13.0);
-    let text_width = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), palette.text)
-        .size()
-        .x;
+    let uses_gradient = matches!(
+        kind,
+        BtnKind::Primary | BtnKind::Accent | BtnKind::Secondary
+    );
+    let text_width = if uses_gradient {
+        gradient_text_width(ui.painter(), label, font.clone(), GRADIENT_TRACKING)
+    } else {
+        ui.painter()
+            .layout_no_wrap(label.to_owned(), font.clone(), palette.text)
+            .size()
+            .x
+    };
     // Inside the settings dialog the icon sits close to its label: 12px on
     // the left, a 16px glyph, a 5px gap and 15px on the right.
     let roomy = in_settings || height > 0.0;
@@ -1272,7 +1279,7 @@ pub fn icon_button_sized(
             label,
             font,
             (palette.accent, Color32::WHITE),
-            1.5,
+            GRADIENT_TRACKING,
         ),
         _ => {
             painter.text(
@@ -1460,6 +1467,35 @@ fn top_rim(rect: Rect, radius: f32, color: Color32) -> Shape {
     Shape::line(points, Stroke::new(1.0_f32, color))
 }
 
+const GRADIENT_TRACKING: f32 = 1.5;
+const GRADIENT_BOLD_OFFSET: f32 = 0.4;
+// Galley advance width does not include glyph overhang or antialiasing.
+const GRADIENT_TEXT_SAFETY: f32 = 1.0;
+
+fn gradient_layout_job(text: &str, font: FontId, tracking: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        text,
+        0.0,
+        egui::TextFormat {
+            font_id: font,
+            color: Color32::PLACEHOLDER,
+            extra_letter_spacing: tracking,
+            ..Default::default()
+        },
+    );
+    job
+}
+
+fn gradient_text_width(painter: &egui::Painter, text: &str, font: FontId, tracking: f32) -> f32 {
+    painter
+        .layout_job(gradient_layout_job(text, font, tracking))
+        .size()
+        .x
+        + GRADIENT_BOLD_OFFSET
+        + GRADIENT_TEXT_SAFETY
+}
+
 /// Paints text with a vertical gradient, a hair of faux bold and extra
 /// tracking. egui has no gradient text, so the galley is painted band by band
 /// under a matching clip; the double pass fakes the weight the single Geist
@@ -1474,18 +1510,7 @@ pub fn gradient_text(
     tracking: f32,
 ) {
     let (from, to) = fade;
-    let mut job = egui::text::LayoutJob::default();
-    job.append(
-        text,
-        0.0,
-        egui::TextFormat {
-            font_id: font,
-            color: Color32::PLACEHOLDER,
-            extra_letter_spacing: tracking,
-            ..Default::default()
-        },
-    );
-    let galley = painter.layout_job(job);
+    let galley = painter.layout_job(gradient_layout_job(text, font, tracking));
     let rect = align.anchor_size(pos, galley.size());
     let height = galley.size().y.max(1.0);
     let bands = (height.round() as usize).clamp(2, 16);
@@ -1503,7 +1528,11 @@ pub fn gradient_text(
         let color = icons::lerp_color(from, to, (t0 + t1) * 0.5);
         let band_painter = painter.with_clip_rect(clip);
         band_painter.galley(rect.min, galley.clone(), color);
-        band_painter.galley(rect.min + vec2(0.4, 0.0), galley.clone(), color);
+        band_painter.galley(
+            rect.min + vec2(GRADIENT_BOLD_OFFSET, 0.0),
+            galley.clone(),
+            color,
+        );
     }
 }
 
@@ -4683,6 +4712,38 @@ mod tests {
         // tile between two labelled buttons stays in the background.
         let (quiet, _) = glass_action_wash(BtnKind::GlassActionQuiet, palette, 0.0);
         assert!(quiet.a() < 60, "{quiet:?}");
+    }
+
+    #[test]
+    fn gradient_button_width_includes_tracked_label_and_second_pass() {
+        let ctx = egui::Context::default();
+        let label = "Download & restart";
+        let mut button_width = 0.0;
+        let mut painted_width = 0.0;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
+                ..Default::default()
+            },
+            |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let response =
+                        icon_button_sized(ui, Icon::Upload, label, BtnKind::Primary, 0.0, 30.0);
+                    button_width = response.rect.width();
+                    let font = FontId::proportional(13.0);
+                    painted_width = ui
+                        .painter()
+                        .layout_job(gradient_layout_job(label, font, GRADIENT_TRACKING))
+                        .size()
+                        .x
+                        + GRADIENT_BOLD_OFFSET;
+                });
+            },
+        );
+        assert!(
+            button_width >= 33.0 + painted_width + 8.0,
+            "button width {button_width} is too small for painted label {painted_width}"
+        );
     }
 
     #[test]
