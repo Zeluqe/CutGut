@@ -26,7 +26,7 @@ use crate::keybinds::{Action, Keybinds};
 use crate::library::Library;
 use crate::player::{self, PlaybackRate, Player, PreviewSize, TrackMix};
 use crate::scrub::ScrubCache;
-use crate::settings::ClipStorageLimitAction;
+use crate::settings::{ClipStorageLimitAction, SystemSettings};
 use crate::still_preview::StillPreview;
 use crate::theme::{self, Palette};
 use crate::widgets::{self, BtnKind, Volume};
@@ -379,13 +379,28 @@ struct ScanUpdate {
 
 type GameCache = BTreeMap<PathBuf, (u64, u64, Option<String>)>;
 
-/// Byte budget for the thumbnail textures kept on the GPU, evicted LRU.
-///
-/// A count cap alone let large thumbnails crowd out small ones unpredictably
-/// (scrolling a long gallery used to keep ~1 GB resident). Dropped
-/// thumbnails come back from the on-disk JPG cache in a frame or two, which
-/// is why the budget can be this small.
-const TEXTURE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
+#[derive(Clone, Copy)]
+enum CacheMaintenanceRequest {
+    Measure,
+    Clean { max_bytes: u64, clear_all: bool },
+}
+
+impl CacheMaintenanceRequest {
+    fn is_clear_all(self) -> bool {
+        matches!(
+            self,
+            Self::Clean {
+                clear_all: true,
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct CacheMaintenanceResult {
+    after_bytes: u64,
+}
 
 /// While duration results are still arriving, rewrite the whole cache at
 /// most this often instead of serializing it again for every frame batch.
@@ -528,16 +543,20 @@ pub struct Gallery {
     /// Per-texture byte size (`w * h * 4`) backing the byte budget.
     texture_sizes: HashMap<String, usize>,
     texture_bytes_total: usize,
-    thumb_requests: mpsc::Sender<Clip>,
-    thumb_results: Receiver<ThumbMsg>,
+    thumb_pool: cache::WorkerPool<Clip, ThumbMsg>,
     thumb_pending: HashSet<(PathBuf, u64, u64)>,
     thumb_versions: HashMap<String, (u64, u64)>,
     thumb_cache_dir: PathBuf,
+    thumb_cache_max_bytes: u64,
+    texture_budget_bytes: usize,
+    cache_maintenance_rx: Option<Receiver<CacheMaintenanceResult>>,
+    cache_maintenance_active: Option<CacheMaintenanceRequest>,
+    cache_maintenance_pending: Option<CacheMaintenanceRequest>,
+    cache_usage_bytes: Option<u64>,
     /// Probed durations by path key; a version without a value means probing
     /// already failed for that exact file (so it is not retried).
     durations: HashMap<String, f64>,
-    duration_requests: mpsc::Sender<Clip>,
-    duration_results: Receiver<ClipInfoMsg>,
+    duration_pool: cache::WorkerPool<Clip, ClipInfoMsg>,
     duration_pending: HashSet<(PathBuf, u64, u64)>,
     duration_versions: HashMap<String, (u64, u64)>,
     duration_cache: DurationCache,
@@ -1166,11 +1185,23 @@ impl Gallery {
 }
 
 impl Gallery {
+    #[cfg(test)]
     pub fn new(dirs: Vec<String>, ctx: egui::Context) -> Self {
+        Self::new_with_system(dirs, ctx, SystemSettings::default())
+    }
+
+    pub fn new_with_system(dirs: Vec<String>, ctx: egui::Context, system: SystemSettings) -> Self {
         let thumb_cache_dir = media::get_temp_dir().join("gallery_cache");
-        let _ = cache::clean_thumbnail_cache(&thumb_cache_dir);
-        let (thumb_requests, thumb_results) = thumbnail_workers(&thumb_cache_dir, &ctx);
-        let (duration_requests, duration_results) = clip_info_workers(&ctx);
+        let _ = cache::clean_thumbnail_cache_with_budget(
+            &thumb_cache_dir,
+            system.thumbnail_cache_bytes(),
+        );
+        let thumb_pool = thumbnail_workers(
+            &thumb_cache_dir,
+            &ctx,
+            system.gallery_workers.thumbnail_workers(),
+        );
+        let duration_pool = clip_info_workers(&ctx, system.gallery_workers.media_info_workers());
         let duration_cache_file = thumb_cache_dir.join("durations.json");
         let duration_cache: DurationCache = std::fs::read(&duration_cache_file)
             .ok()
@@ -1218,14 +1249,18 @@ impl Gallery {
             texture_order: VecDeque::new(),
             texture_sizes: HashMap::new(),
             texture_bytes_total: 0,
-            thumb_requests,
-            thumb_results,
+            thumb_pool,
             thumb_pending: HashSet::new(),
             thumb_versions: HashMap::new(),
             thumb_cache_dir,
+            thumb_cache_max_bytes: system.thumbnail_cache_bytes(),
+            texture_budget_bytes: system.gpu_texture_budget_bytes(),
+            cache_maintenance_rx: None,
+            cache_maintenance_active: None,
+            cache_maintenance_pending: None,
+            cache_usage_bytes: None,
             durations: HashMap::new(),
-            duration_requests,
-            duration_results,
+            duration_pool,
             duration_pending: HashSet::new(),
             duration_versions: HashMap::new(),
             duration_cache,
@@ -1332,6 +1367,136 @@ impl Gallery {
     /// Returns a volume the user just picked, so it can be saved.
     pub fn take_volume_change(&mut self) -> Option<f32> {
         self.volume_change.take()
+    }
+
+    /// Applies the System tab's storage, GPU and worker preferences. A lower
+    /// thumbnail limit schedules maintenance on a worker instead of scanning
+    /// and deleting files on the UI thread.
+    pub fn set_system_settings(&mut self, system: SystemSettings) {
+        let previous_cache_limit = self.thumb_cache_max_bytes;
+        self.thumb_cache_max_bytes = system.thumbnail_cache_bytes();
+        self.texture_budget_bytes = system.gpu_texture_budget_bytes();
+        self.thumb_pool
+            .set_active(system.gallery_workers.thumbnail_workers());
+        self.duration_pool
+            .set_active(system.gallery_workers.media_info_workers());
+        if self.thumb_cache_max_bytes != previous_cache_limit
+            && (self.cache_maintenance_rx.is_some()
+                || self.thumb_cache_max_bytes < previous_cache_limit)
+        {
+            // Replace an older pending limit as well as starting cleanup for
+            // a decrease. This keeps rapid 512 -> 128 -> 1024 changes correct.
+            self.request_cache_maintenance(CacheMaintenanceRequest::Clean {
+                max_bytes: self.thumb_cache_max_bytes,
+                clear_all: false,
+            });
+        }
+    }
+
+    pub fn thumbnail_cache_usage(&self) -> Option<u64> {
+        self.cache_usage_bytes
+    }
+
+    pub fn cache_maintenance_running(&self) -> bool {
+        self.cache_maintenance_rx.is_some()
+    }
+
+    pub fn request_thumbnail_cache_measure(&mut self) {
+        self.request_cache_maintenance(CacheMaintenanceRequest::Measure);
+    }
+
+    pub fn clear_thumbnail_cache(&mut self) {
+        self.request_cache_maintenance(CacheMaintenanceRequest::Clean {
+            max_bytes: 0,
+            clear_all: true,
+        });
+    }
+
+    fn request_cache_maintenance(&mut self, request: CacheMaintenanceRequest) {
+        if self.cache_maintenance_rx.is_none() {
+            self.start_cache_maintenance(request);
+            return;
+        }
+
+        let active_clear = self
+            .cache_maintenance_active
+            .is_some_and(CacheMaintenanceRequest::is_clear_all);
+        if active_clear {
+            // A clear-all already satisfies every weaker request. Do not leave
+            // a lesser pending cleanup behind it.
+            self.cache_maintenance_pending = None;
+            return;
+        }
+        if request.is_clear_all() {
+            self.cache_maintenance_pending = Some(request);
+            return;
+        }
+        let pending_clear = self
+            .cache_maintenance_pending
+            .is_some_and(CacheMaintenanceRequest::is_clear_all);
+        if pending_clear || matches!(request, CacheMaintenanceRequest::Measure) {
+            // The active/pending operation will publish a fresh counter too.
+            return;
+        }
+        // The newest limit wins over an older pending limit-based cleanup.
+        self.cache_maintenance_pending = Some(request);
+    }
+
+    fn start_cache_maintenance(&mut self, request: CacheMaintenanceRequest) {
+        let (tx, rx) = mpsc::channel();
+        self.cache_maintenance_rx = Some(rx);
+        self.cache_maintenance_active = Some(request);
+        let cache = self.thumb_cache_dir.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let before = cache::thumbnail_cache_usage(&cache);
+            let after = match request {
+                CacheMaintenanceRequest::Measure => before,
+                CacheMaintenanceRequest::Clean {
+                    max_bytes,
+                    clear_all,
+                } => {
+                    if clear_all {
+                        let _ = cache::clear_thumbnail_cache(&cache);
+                    } else {
+                        let _ = cache::clean_thumbnail_cache_with_budget(&cache, max_bytes);
+                    }
+                    cache::thumbnail_cache_usage(&cache)
+                }
+            };
+            let _ = tx.send(CacheMaintenanceResult { after_bytes: after });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Receives cache measurements/cleanup results without doing filesystem
+    /// work on the UI thread. The app calls this even while Settings is open
+    /// over the editor, so the counter can finish updating in the background.
+    pub fn poll_cache_maintenance(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.cache_maintenance_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.cache_maintenance_rx = None;
+                self.cache_maintenance_active = None;
+                self.cache_usage_bytes = Some(result.after_bytes);
+                if let Some(request) = self.cache_maintenance_pending.take() {
+                    self.start_cache_maintenance(request);
+                }
+                ctx.request_repaint();
+            }
+            Err(TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(60));
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.cache_maintenance_rx = None;
+                self.cache_maintenance_active = None;
+                if let Some(request) = self.cache_maintenance_pending.take() {
+                    self.start_cache_maintenance(request);
+                }
+            }
+        }
     }
 
     /// Every folder the gallery scans; the first one is the primary folder.
@@ -2527,7 +2692,10 @@ impl Gallery {
         }
         if update.finished {
             if self.thumb_pending.is_empty() {
-                let _ = cache::clean_thumbnail_cache(&self.thumb_cache_dir);
+                self.request_cache_maintenance(CacheMaintenanceRequest::Clean {
+                    max_bytes: self.thumb_cache_max_bytes,
+                    clear_all: false,
+                });
             }
             if self.duration_cache_dirty {
                 // Scan completion is a persistence boundary: do not leave
@@ -2540,7 +2708,7 @@ impl Gallery {
     fn poll_clip_infos(&mut self, ctx: &egui::Context) {
         let mut queue_drained = false;
         for _ in 0..24 {
-            let Ok(ClipInfoMsg { clip, info }) = self.duration_results.try_recv() else {
+            let Ok(ClipInfoMsg { clip, info }) = self.duration_pool.results.try_recv() else {
                 queue_drained = true;
                 break;
             };
@@ -2647,7 +2815,7 @@ impl Gallery {
     fn poll_thumbnails(&mut self, ctx: &egui::Context) {
         let mut received = false;
         for _ in 0..24 {
-            let Ok(ThumbMsg { clip, image }) = self.thumb_results.try_recv() else {
+            let Ok(ThumbMsg { clip, image }) = self.thumb_pool.results.try_recv() else {
                 break;
             };
             received = true;
@@ -2672,7 +2840,11 @@ impl Gallery {
         if received && self.thumb_pending.is_empty() {
             // Workers publish a thumbnail before sending its result, so an
             // empty pending set means cleanup cannot race an active write.
-            let _ = cache::clean_thumbnail_cache(&self.thumb_cache_dir);
+            // The actual scan/delete still happens on the maintenance thread.
+            self.request_cache_maintenance(CacheMaintenanceRequest::Clean {
+                max_bytes: self.thumb_cache_max_bytes,
+                clear_all: false,
+            });
         }
         ctx.request_repaint();
     }
@@ -2710,14 +2882,16 @@ impl Gallery {
             .retain(|key| self.textures.contains_key(key));
         // Steady state: within budget and the order list has no stale entries.
         if self.texture_order.len() == self.textures.len()
-            && self.texture_bytes_total <= TEXTURE_BUDGET_BYTES
+            && self.texture_bytes_total <= self.texture_budget_bytes
         {
             return;
         }
         let visible: HashSet<&str> = visible.iter().map(String::as_str).collect();
         let mut kept = VecDeque::with_capacity(self.texture_order.len());
         for key in std::mem::take(&mut self.texture_order) {
-            if self.texture_bytes_total > TEXTURE_BUDGET_BYTES && !visible.contains(key.as_str()) {
+            if self.texture_bytes_total > self.texture_budget_bytes
+                && !visible.contains(key.as_str())
+            {
                 self.textures.remove(&key);
                 if let Some(bytes) = self.texture_sizes.remove(&key) {
                     self.texture_bytes_total = self.texture_bytes_total.saturating_sub(bytes);
@@ -3947,6 +4121,8 @@ impl Drop for Gallery {
         // Closing the window must stop the scan workers instead of letting them
         // finish probing a gallery nobody will see.
         self.scan_cancel.store(true, Ordering::Relaxed);
+        self.thumb_pool.shutdown();
+        self.duration_pool.shutdown();
     }
 }
 

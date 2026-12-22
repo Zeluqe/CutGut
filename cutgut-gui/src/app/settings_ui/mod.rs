@@ -16,6 +16,7 @@ use super::{preset_thumb, storage_usage_ui, CutGutApp};
 mod cleanup;
 mod general;
 mod recording;
+mod system;
 pub(crate) use cleanup::CleanupSheet;
 use recording::{edit_keybinds_button, keybind_settings, KEYBIND_GROUPS};
 
@@ -36,17 +37,19 @@ pub(super) enum SettingsPage {
     Folders,
     Updates,
     Keybinds,
-    // Last on purpose: `page as usize` indexes NAVIGATION for headings.
     Clips,
+    // Last on purpose: `page as usize` indexes NAVIGATION for headings.
+    System,
 }
 
 impl SettingsPage {
-    const NAVIGATION: [(Self, Icon, &str); 5] = [
+    const NAVIGATION: [(Self, Icon, &str); 6] = [
         (Self::General, Icon::Settings, "settings_general"),
         (Self::Folders, Icon::Folder, "settings_folders"),
         (Self::Updates, Icon::Refresh, "updates"),
         (Self::Keybinds, Icon::Keyboard, "keybinds"),
         (Self::Clips, Icon::Clapper, "recorder_clips"),
+        (Self::System, Icon::Storage, "settings_system"),
     ];
 }
 
@@ -260,6 +263,48 @@ const SEARCH_INDEX: &[SearchEntry] = &[
         section: "recorder",
         group: "recorder_clips",
         label: "clip_storage_limit_action",
+    },
+    SearchEntry {
+        page: SettingsPage::System,
+        section: "system_storage",
+        group: "system_storage",
+        label: "system_thumbnail_cache",
+    },
+    SearchEntry {
+        page: SettingsPage::System,
+        section: "system_storage",
+        group: "system_storage",
+        label: "system_clear_cache",
+    },
+    SearchEntry {
+        page: SettingsPage::System,
+        section: "system_performance",
+        group: "system_performance",
+        label: "system_gpu_budget",
+    },
+    SearchEntry {
+        page: SettingsPage::System,
+        section: "system_performance",
+        group: "system_performance",
+        label: "system_gallery_workers",
+    },
+    SearchEntry {
+        page: SettingsPage::System,
+        section: "system_diagnostics",
+        group: "system_diagnostics",
+        label: "system_open_log_folder",
+    },
+    SearchEntry {
+        page: SettingsPage::System,
+        section: "system_diagnostics",
+        group: "system_diagnostics",
+        label: "system_log_size",
+    },
+    SearchEntry {
+        page: SettingsPage::System,
+        section: "system_diagnostics",
+        group: "system_diagnostics",
+        label: "system_reset",
     },
 ];
 
@@ -503,6 +548,9 @@ impl CutGutApp {
                                                         SettingsPage::Clips => {
                                                             self.clips_settings(ui, lang)
                                                         }
+                                                        SettingsPage::System => {
+                                                            self.system_settings(ui, lang)
+                                                        }
                                                     };
                                                 });
                                             }
@@ -646,6 +694,10 @@ impl CutGutApp {
                 // A page click leaves the results behind: the query goes.
                 self.settings_search.clear();
                 self.settings_page = page;
+                if page == SettingsPage::System {
+                    self.system_cache_refresh = true;
+                    self.system_log_refresh = true;
+                }
                 ui.ctx().request_repaint();
             }
         }
@@ -752,6 +804,10 @@ impl CutGutApp {
             self.settings_search.clear();
             self.settings_page = hit.page;
             self.settings_page_time = now;
+            if hit.page == SettingsPage::System {
+                self.system_cache_refresh = true;
+                self.system_log_refresh = true;
+            }
             self.search_flash = Some((hit.section, now));
             ui.ctx().request_repaint();
         }

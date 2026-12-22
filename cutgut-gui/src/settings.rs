@@ -490,6 +490,93 @@ impl UpdateChannel {
     }
 }
 
+/// Allowed thumbnail cache limits, in binary MiB.
+pub const THUMB_CACHE_LIMITS_MIB: [u64; 6] = [128, 256, 512, 1024, 2048, 4096];
+/// Allowed gallery GPU texture budgets, in binary MiB.
+pub const GPU_TEXTURE_BUDGET_LIMITS_MIB: [u64; 4] = [64, 128, 256, 512];
+
+/// How many gallery background workers are active for each kind of job.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GalleryWorkerProfile {
+    Low,
+    #[default]
+    Normal,
+    High,
+}
+
+impl GalleryWorkerProfile {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Normal => "normal",
+            Self::High => "high",
+        }
+    }
+
+    pub fn from_code(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "low" => Self::Low,
+            "high" => Self::High,
+            _ => Self::Normal,
+        }
+    }
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Low => "system_workers_low",
+            Self::Normal => "system_workers_normal",
+            Self::High => "system_workers_high",
+        }
+    }
+
+    /// Thumbnail generation workers.
+    pub fn thumbnail_workers(self) -> usize {
+        match self {
+            Self::Low => 1,
+            Self::Normal => 3,
+            Self::High => 6,
+        }
+    }
+
+    /// Duration and media-info probe workers.
+    pub fn media_info_workers(self) -> usize {
+        match self {
+            Self::Low => 1,
+            Self::Normal => 2,
+            Self::High => 4,
+        }
+    }
+}
+
+/// Settings owned by the System tab. Keeping them together makes the reset
+/// action restore exactly this tab without touching recorder or export prefs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SystemSettings {
+    pub thumbnail_cache_mib: u64,
+    pub gpu_texture_budget_mib: u64,
+    pub gallery_workers: GalleryWorkerProfile,
+}
+
+impl Default for SystemSettings {
+    fn default() -> Self {
+        Self {
+            thumbnail_cache_mib: 512,
+            gpu_texture_budget_mib: 128,
+            gallery_workers: GalleryWorkerProfile::Normal,
+        }
+    }
+}
+
+impl SystemSettings {
+    pub fn thumbnail_cache_bytes(self) -> u64 {
+        self.thumbnail_cache_mib.saturating_mul(1024 * 1024)
+    }
+
+    pub fn gpu_texture_budget_bytes(self) -> usize {
+        (self.gpu_texture_budget_mib as usize).saturating_mul(1024 * 1024)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub version: u32,
@@ -521,6 +608,8 @@ pub struct Settings {
     pub gallery_card: u8,
     pub gallery_sort: u8,
     pub gallery_desc: bool,
+    /// Storage, texture and gallery-worker preferences from the System tab.
+    pub system: SystemSettings,
     pub export: ExportSettings,
     pub recorder: RecorderSettings,
     /// Preview volume in percent (0–100), shared by the editor and the gallery.
@@ -562,6 +651,7 @@ impl Default for Settings {
             gallery_card: 1,
             gallery_sort: 0,
             gallery_desc: true,
+            system: SystemSettings::default(),
             export: ExportSettings::default(),
             recorder: RecorderSettings::default(),
             volume: 100.0,
@@ -682,6 +772,25 @@ impl Settings {
                     settings.gallery_sort = value.trim().parse().unwrap_or(0);
                 }
                 "gallery_desc" => settings.gallery_desc = parse_bool(value, true),
+                "system_thumbnail_cache_mib" => {
+                    settings.system.thumbnail_cache_mib = value
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|limit| THUMB_CACHE_LIMITS_MIB.contains(limit))
+                        .unwrap_or(512);
+                }
+                "system_gpu_texture_budget_mib" => {
+                    settings.system.gpu_texture_budget_mib = value
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                        .filter(|budget| GPU_TEXTURE_BUDGET_LIMITS_MIB.contains(budget))
+                        .unwrap_or(128);
+                }
+                "system_gallery_workers" => {
+                    settings.system.gallery_workers = GalleryWorkerProfile::from_code(value);
+                }
                 "update_check" => settings.update_check = parse_bool(value, true),
                 "update_channel" => {
                     settings.update_channel = UpdateChannel::from_code(value);
@@ -773,6 +882,12 @@ impl Settings {
             self.update_channel.code(),
             self.skip_update_version,
             self.launch_on_startup
+        ));
+        text.push_str(&format!(
+            "system_thumbnail_cache_mib={}\nsystem_gpu_texture_budget_mib={}\nsystem_gallery_workers={}\n",
+            self.system.thumbnail_cache_mib,
+            self.system.gpu_texture_budget_mib,
+            self.system.gallery_workers.code(),
         ));
         text.push_str(&format!(
             "background_theme={}\nbackground_opacity={}\nbackground_blur={}\nkeybinds={}\n",
@@ -1130,6 +1245,54 @@ background_blur=99
         // Legacy file: `0` GB with no switch key reads as switched off.
         let legacy = Settings::parse("recorder_clip_storage_limit_gb=0\n");
         assert!(!legacy.recorder.clip_storage_limit_active());
+    }
+
+    #[test]
+    fn system_settings_round_trip_and_reject_unknown_choices() {
+        let settings = Settings {
+            system: SystemSettings {
+                thumbnail_cache_mib: 1024,
+                gpu_texture_budget_mib: 256,
+                gallery_workers: GalleryWorkerProfile::High,
+            },
+            ..Settings::default()
+        };
+        let encoded = settings.encode();
+        assert!(encoded.contains("system_thumbnail_cache_mib=1024"));
+        assert!(encoded.contains("system_gpu_texture_budget_mib=256"));
+        assert!(encoded.contains("system_gallery_workers=high"));
+        assert_eq!(Settings::parse(&encoded).system, settings.system);
+
+        let invalid = Settings::parse(
+            "system_thumbnail_cache_mib=123\nsystem_gpu_texture_budget_mib=999\nsystem_gallery_workers=turbo\n",
+        );
+        assert_eq!(invalid.system, SystemSettings::default());
+        assert_eq!(
+            SystemSettings::default().thumbnail_cache_bytes(),
+            512 * 1024 * 1024
+        );
+        assert_eq!(
+            SystemSettings::default().gpu_texture_budget_bytes(),
+            128 * 1024 * 1024
+        );
+    }
+
+    #[test]
+    fn gallery_worker_profiles_have_distinct_workload_limits() {
+        assert_eq!(GalleryWorkerProfile::Low.thumbnail_workers(), 1);
+        assert_eq!(GalleryWorkerProfile::Low.media_info_workers(), 1);
+        assert_eq!(GalleryWorkerProfile::Normal.thumbnail_workers(), 3);
+        assert_eq!(GalleryWorkerProfile::Normal.media_info_workers(), 2);
+        assert_eq!(GalleryWorkerProfile::High.thumbnail_workers(), 6);
+        assert_eq!(GalleryWorkerProfile::High.media_info_workers(), 4);
+        assert_eq!(
+            GalleryWorkerProfile::from_code("LOW"),
+            GalleryWorkerProfile::Low
+        );
+        assert_eq!(
+            GalleryWorkerProfile::from_code("unknown"),
+            GalleryWorkerProfile::Normal
+        );
     }
 
     #[test]

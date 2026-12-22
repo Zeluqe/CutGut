@@ -476,6 +476,7 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "General"
             }
         }
+        "settings_system" => "System",
         "settings_folders" => {
             if pl {
                 "Foldery"
@@ -3750,6 +3751,216 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Wyczysc filtry"
             } else {
                 "Clear filters"
+            }
+        }
+        "system_storage" => {
+            if pl {
+                "Magazyn i cache"
+            } else {
+                "Storage & Cache"
+            }
+        }
+        "system_thumbnail_cache" => {
+            if pl {
+                "Limit pamięci miniatur"
+            } else {
+                "Thumbnail disk cache"
+            }
+        }
+        "system_thumbnail_cache_hint" => {
+            if pl {
+                concat!(
+                    "Limit miejsca na dysku dla miniaturek.",
+                    "\n\n",
+                    "• Mniej = mniej zajętego miejsca, ale starsze miniaturki będą usuwane i generowane od nowa.",
+                    "\n",
+                    "• Więcej = szybsza galeria bez ponownego ładowania miniaturek."
+                )
+            } else {
+                concat!(
+                    "Disk space limit for saved thumbnails.",
+                    "\n\n",
+                    "• Lower = saves space, but old thumbnails get deleted and rebuilt.",
+                    "\n",
+                    "• Higher = faster gallery without rebuilding thumbnails."
+                )
+            }
+        }
+        "system_cache_measuring" => {
+            if pl {
+                "Odczyt rozmiaru cache…"
+            } else {
+                "Measuring cache…"
+            }
+        }
+        "system_clear_cache" => {
+            if pl {
+                "Wyczyść cache"
+            } else {
+                "Clear cache"
+            }
+        }
+        "system_clear_cache_hint" => {
+            if pl {
+                concat!(
+                    "Usuwa zapisane miniaturki, żeby zwolnić miejsce.",
+                    "\n",
+                    "Twoje klipy zostają nietknięte — miniaturki zrobią się na nowo, gdy otworzysz galerię."
+                )
+            } else {
+                concat!(
+                    "Deletes saved thumbnails to free up space.",
+                    "\n",
+                    "Your clips stay safe — thumbnails rebuild when you open the gallery."
+                )
+            }
+        }
+        "system_performance" => {
+            if pl {
+                "Wydajność"
+            } else {
+                "Performance"
+            }
+        }
+        "system_gpu_budget" => {
+            if pl {
+                "Budżet tekstur GPU"
+            } else {
+                "GPU texture budget"
+            }
+        }
+        "system_gpu_budget_hint" => {
+            if pl {
+                concat!(
+                    "Ile pamięci karty graficznej może zająć podgląd miniaturek.",
+                    "\n\n",
+                    "• Mniej = mniejsze zużycie pamięci, ale miniaturki częściej doczytują się z dysku.",
+                    "\n",
+                    "• Więcej = płynniejsze przewijanie dużej galerii."
+                )
+            } else {
+                concat!(
+                    "How much graphics memory thumbnails can use.",
+                    "\n\n",
+                    "• Lower = uses less memory, more reloading from disk.",
+                    "\n",
+                    "• Higher = smoother scrolling in large galleries."
+                )
+            }
+        }
+        "system_gallery_workers" => {
+            if pl {
+                "Wątki galerii"
+            } else {
+                "Gallery workers"
+            }
+        }
+        "system_gallery_workers_hint" => {
+            if pl {
+                concat!(
+                    "Ile klipów aplikacja ogarnia naraz w tle.",
+                    "\n\n",
+                    "• Low (1/1) = ciszej i mniej CPU, wolniejsze ładowanie.",
+                    "\n",
+                    "• Normal (3/2) = dobry balans.",
+                    "\n",
+                    "• High (6/4) = najszybsze ładowanie, wyższe użycie CPU."
+                )
+            } else {
+                concat!(
+                    "How many clips load in the background at once.",
+                    "\n\n",
+                    "• Low (1/1) = less CPU, slower loading.",
+                    "\n",
+                    "• Normal (3/2) = balanced default.",
+                    "\n",
+                    "• High (6/4) = fastest loading, more CPU."
+                )
+            }
+        }
+        "system_workers_low" => {
+            if pl {
+                "Niski"
+            } else {
+                "Low"
+            }
+        }
+        "system_workers_normal" => {
+            if pl {
+                "Normalny"
+            } else {
+                "Normal"
+            }
+        }
+        "system_workers_high" => {
+            if pl {
+                "Wysoki"
+            } else {
+                "High"
+            }
+        }
+        "system_diagnostics" => {
+            if pl {
+                "Diagnostyka"
+            } else {
+                "Diagnostics"
+            }
+        }
+        "system_log_size" => {
+            if pl {
+                "Rozmiar folderu logów"
+            } else {
+                "Log folder size"
+            }
+        }
+        "system_log_measuring" => {
+            if pl {
+                "Odczyt rozmiaru logów…"
+            } else {
+                "Measuring logs…"
+            }
+        }
+        "system_open_log_folder" => {
+            if pl {
+                "Otwórz folder logów"
+            } else {
+                "Open log folder"
+            }
+        }
+        "system_open_log_folder_hint" => {
+            if pl {
+                "Otwiera folder z logami błędów (przydatne, gdy zgłaszasz problem)."
+            } else {
+                "Opens the folder with error logs (useful when reporting bugs)."
+            }
+        }
+        "system_reset" => {
+            if pl {
+                "Resetuj ustawienia System"
+            } else {
+                "Reset System settings"
+            }
+        }
+        "system_reset_hint" => {
+            if pl {
+                concat!(
+                    "Przywraca domyślne ustawienia tylko w tej zakładce.",
+                    "\n",
+                    "Nie usuwa klipów ani innych ustawień."
+                )
+            } else {
+                concat!(
+                    "Resets only this tab back to defaults.",
+                    "\n",
+                    "Does not delete clips or other settings."
+                )
+            }
+        }
+        "system_reset_done" => {
+            if pl {
+                "Ustawienia System przywrócone"
+            } else {
+                "System settings reset"
             }
         }
         _ => key,

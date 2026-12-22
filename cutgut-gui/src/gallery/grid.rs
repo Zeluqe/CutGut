@@ -608,7 +608,7 @@ impl Gallery {
                 .thumb_pending
                 .insert((clip.path.clone(), clip.mtime, clip.size))
             {
-                let _ = self.thumb_requests.send(clip);
+                let _ = self.thumb_pool.sender.send(clip);
             }
         }
         for clip in visible_without_duration {
@@ -616,7 +616,7 @@ impl Gallery {
                 .duration_pending
                 .insert((clip.path.clone(), clip.mtime, clip.size))
             {
-                let _ = self.duration_requests.send(clip);
+                let _ = self.duration_pool.sender.send(clip);
             }
         }
         for key in &visible_textures {

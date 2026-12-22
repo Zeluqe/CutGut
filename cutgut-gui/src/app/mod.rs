@@ -213,6 +213,11 @@ pub struct CutGutApp {
     history_loaded: bool,
     /// Query typed into the settings search field.
     settings_search: String,
+    /// Refresh diagnostics when the System page is opened or its actions run.
+    system_cache_refresh: bool,
+    system_log_usage: Option<u64>,
+    system_log_usage_rx: Option<Receiver<u64>>,
+    system_log_refresh: bool,
     /// A setting just jumped to from the search results: the card that holds
     /// it lights up for a moment.
     search_flash: Option<(&'static str, f64)>,
@@ -347,7 +352,8 @@ impl CutGutApp {
         // tray icon uses.
         #[cfg(windows)]
         crate::single_instance::spawn_listener(tray_tx.clone(), ctx.clone());
-        let mut gallery = Gallery::new(settings.gallery_dirs.clone(), ctx.clone());
+        let mut gallery =
+            Gallery::new_with_system(settings.gallery_dirs.clone(), ctx.clone(), settings.system);
         gallery.set_keybinds(settings.keybinds.clone());
         gallery.set_output_dir(&settings.output_dir, settings.gallery_show_output);
         gallery.set_volume(settings.volume);
@@ -441,6 +447,10 @@ impl CutGutApp {
             history: Vec::new(),
             history_loaded: false,
             settings_search: String::new(),
+            system_cache_refresh: true,
+            system_log_usage: None,
+            system_log_usage_rx: None,
+            system_log_refresh: true,
             search_flash: None,
             ribbon_paper: None,
             github_mark: None,
@@ -536,7 +546,12 @@ impl CutGutApp {
             app.show_settings = args.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
-                    "--settings" | "--keybinds" | "--updates" | "--folders" | "--clips"
+                    "--settings"
+                        | "--keybinds"
+                        | "--updates"
+                        | "--folders"
+                        | "--clips"
+                        | "--system"
                 )
             });
             if args.iter().any(|arg| arg == "--keybinds") {
@@ -570,6 +585,11 @@ impl CutGutApp {
                     app.audio_apps_cache = crate::recorder_engine::list_audio_session_apps();
                     app.audio_lists_qa_scroll = true;
                 }
+            }
+            if args.iter().any(|arg| arg == "--system") {
+                app.settings_page = SettingsPage::System;
+                app.system_cache_refresh = true;
+                app.system_log_refresh = true;
             }
             if args.get(3).map(|s| s.as_str()) == Some("--gallery") {
                 if let Some(dir) = args.get(4) {
@@ -960,6 +980,7 @@ impl eframe::App for CutGutApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.flush_settings(ctx);
+        self.poll_system_settings(ctx);
         self.poll_theme(ctx);
         self.poll_plan();
         self.poll_encoding();

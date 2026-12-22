@@ -3738,12 +3738,16 @@ fn pinned_info_tooltip(ui: &Ui, response: &Response, palette: &Palette, text: &s
     const PAD_TOP: f32 = 10.0;
     const PAD_BOTTOM: f32 = 9.0;
     const ARROW_H: f32 = 5.0;
-    let galley = ui.painter().layout(
+    // Keep explicit paragraph breaks and left alignment for bullet lists.
+    let mut job = egui::text::LayoutJob::simple(
         text.to_owned(),
         egui::FontId::proportional(12.0),
         palette.text,
         MAX_WIDTH - PAD_X * 2.0,
     );
+    job.break_on_newline = true;
+    job.halign = Align::LEFT;
+    let galley = ui.painter().layout_job(job);
     let text_size = galley.size();
     let width = (text_size.x + PAD_X * 2.0).clamp(140.0, MAX_WIDTH);
     let mut tooltip = egui::Tooltip::for_widget(response);

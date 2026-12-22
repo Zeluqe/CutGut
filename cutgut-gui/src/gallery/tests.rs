@@ -465,7 +465,7 @@ fn texture_budget_evicts_least_recently_used_thumbnails_but_keeps_visible_ones()
     let visible = vec![keys[0].clone()];
     gallery.trim_textures(&visible);
 
-    assert!(gallery.texture_bytes_total <= TEXTURE_BUDGET_BYTES);
+    assert!(gallery.texture_bytes_total <= gallery.texture_budget_bytes);
     assert_eq!(gallery.textures.len(), 8);
     assert!(
         gallery.textures.contains_key(&keys[0]),
@@ -487,6 +487,35 @@ fn texture_budget_evicts_least_recently_used_thumbnails_but_keeps_visible_ones()
 
     gallery.trim_textures(&visible);
     assert_eq!(gallery.textures.len(), 8);
+}
+
+#[test]
+fn system_gpu_budget_controls_texture_eviction() {
+    let ctx = egui::Context::default();
+    let system = crate::settings::SystemSettings {
+        gpu_texture_budget_mib: 64,
+        ..crate::settings::SystemSettings::default()
+    };
+    let mut gallery = Gallery::new_with_system(Vec::new(), ctx.clone(), system);
+    let each = 16 * 1024 * 1024;
+    for index in 0..8 {
+        let key = format!("budget-{index}.mp4");
+        gallery.insert_texture(
+            key,
+            ctx.load_texture(
+                format!("budget-{index}"),
+                egui::ColorImage::filled([1, 1], Color32::WHITE),
+                egui::TextureOptions::LINEAR,
+            ),
+            each,
+        );
+    }
+
+    gallery.trim_textures(&[]);
+
+    assert_eq!(gallery.texture_budget_bytes, 64 * 1024 * 1024);
+    assert_eq!(gallery.texture_bytes_total, 64 * 1024 * 1024);
+    assert_eq!(gallery.textures.len(), 4);
 }
 
 #[test]

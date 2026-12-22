@@ -2632,7 +2632,7 @@ fn folder_picker(title: &str, path: Option<&str>) -> rfd::FileDialog {
 
 /// Opens a settings folder in the file manager; a missing folder becomes a
 /// toast instead of a silent no-op.
-fn open_settings_folder(path: &str, lang: Lang) -> Option<String> {
+pub(super) fn open_settings_folder(path: &str, lang: Lang) -> Option<String> {
     let folder = Path::new(path);
     if !folder.is_dir() {
         return Some(t(lang, "folder_missing").to_owned());
