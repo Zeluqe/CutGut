@@ -3173,9 +3173,9 @@ pub fn t(lang: Lang, key: &str) -> &str {
         }
         "recorder_monitor_auto_hint" => {
             if pl {
-                "Auto podąża za monitorem z aktywnym oknem: przełącz aplikację, a nagrywanie przenosi się razem z Tobą — klip zawsze kończy się na monitorze aktywnym przy wciśnięciu skrótu."
+                "Domyślnie auto blokuje monitor startowego bufora. Po włączeniu follow przełącza się dopiero po 3 s nieprzerwanego pobytu okna na innym monitorze."
             } else {
-                "Auto follows the monitor with the focused window: switch apps and capture moves with you — a clip always ends on the monitor active when you press the hotkey."
+                "By default auto locks the initial buffer monitor. With follow enabled, capture switches only after a window stays on another monitor continuously for 3 seconds."
             }
         }
         "recorder_only_in_games" => {

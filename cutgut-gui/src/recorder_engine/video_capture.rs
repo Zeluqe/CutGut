@@ -4,6 +4,7 @@
 //! teardown.
 
 use super::*;
+use windows::Win32::System::Threading::GetExitCodeProcess;
 
 #[repr(C)]
 pub(super) struct ProcessEntry32W {
@@ -492,6 +493,93 @@ pub(super) fn run_ffmpeg_probe(ffmpeg: &str, codec: &str) -> bool {
     }
 }
 
+const CAPTURE_STDERR_TAIL_BYTES: usize = 64 * 1024;
+const CAPTURE_STDERR_LOG_LINES: usize = 30;
+const CAPTURE_STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Stderr is drained continuously so FFmpeg cannot block on a full pipe.
+/// Keep only a bounded tail in memory for the unexpected-exit report.
+#[derive(Debug, Default)]
+pub(super) struct CaptureStderrState {
+    tail: Vec<u8>,
+    done: bool,
+}
+
+impl CaptureStderrState {
+    fn reset(&mut self) {
+        self.tail.clear();
+        self.done = false;
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        self.tail.extend_from_slice(bytes);
+        if self.tail.len() > CAPTURE_STDERR_TAIL_BYTES {
+            let excess = self.tail.len() - CAPTURE_STDERR_TAIL_BYTES;
+            self.tail.drain(..excess);
+        }
+    }
+
+    fn finish(&mut self) {
+        self.done = true;
+    }
+}
+
+fn pipe_capture_stderr(
+    mut reader: std::process::ChildStderr,
+    log_path: PathBuf,
+    state: Arc<Mutex<CaptureStderrState>>,
+) {
+    use std::io::Read as _;
+    let _ = std::thread::Builder::new()
+        .name("cutgut-capture-stderr".into())
+        .spawn(move || {
+            let mut buffer = [0u8; 64 * 1024];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        let _ = crate::log::append_bytes(&log_path, &buffer[..count]);
+                        state.lock().unwrap().push(&buffer[..count]);
+                    }
+                }
+            }
+            state.lock().unwrap().finish();
+        });
+}
+
+/// Returns the last stderr lines, waiting briefly for the reader to reach
+/// EOF after process death. The deadline is important if a grandchild
+/// inherited the pipe and keeps it open.
+fn capture_stderr_tail(shared: &Shared) -> String {
+    let deadline = std::time::Instant::now() + CAPTURE_STDERR_DRAIN_TIMEOUT;
+    let bytes = loop {
+        let state = shared.capture_stderr.lock().unwrap();
+        if state.done || std::time::Instant::now() >= deadline {
+            break state.tail.clone();
+        }
+        drop(state);
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut lines: Vec<&str> = text.lines().collect();
+    // If the byte cap truncated the stream, the first line may be a
+    // fragment; do not present it as a complete FFmpeg diagnostic.
+    if bytes.len() >= CAPTURE_STDERR_TAIL_BYTES && !lines.is_empty() {
+        lines.remove(0);
+    }
+    let skip = lines.len().saturating_sub(CAPTURE_STDERR_LOG_LINES);
+    lines[skip..].join("\n")
+}
+
+fn log_capture_stderr(shared: &Shared, context: &str) {
+    let tail = capture_stderr_tail(shared);
+    if tail.is_empty() {
+        engine_log(&format!("{context}; stderr: <empty>"));
+    } else {
+        engine_log(&format!("{context}; stderr tail:\n{tail}"));
+    }
+}
+
 /// Spawns the `ddagrab` capture ffmpeg for one session and enrols it in
 /// the capture job object. On spawn failure the session stop event is
 /// signalled and closed, a shutdown is posted, and `None` is returned
@@ -503,24 +591,24 @@ pub(super) fn spawn_capture_ffmpeg(
     session_stop: usize,
 ) -> Option<std::process::Child> {
     let log_path = crate::settings::config_dir().join("recorder-ffmpeg.log");
-    let log_ready = crate::log::prepare_log(&log_path).is_ok();
+    shared.capture_stderr.lock().unwrap().reset();
     let mut command = cutgut::ffmpeg::command(ffmpeg_path);
     command
         .args(args)
         .stdin(std::process::Stdio::piped())
         // The encoded stream is read from the pipe by the capture reader
         // thread and buffered in RAM — recording writes nothing to disk.
-        .stdout(std::process::Stdio::piped());
-    if log_ready {
-        command.stderr(std::process::Stdio::piped());
-    }
+        .stdout(std::process::Stdio::piped())
+        // Always drain stderr, even when the rotating log cannot be
+        // written: a full pipe must never stall the capture process.
+        .stderr(std::process::Stdio::piped());
     engine_log("spawning capture ffmpeg");
     let child = match command.spawn() {
         Ok(mut child) => {
-            if log_ready {
-                if let Some(stderr) = child.stderr.take() {
-                    crate::log::pipe_stderr_to_log(stderr, log_path);
-                }
+            if let Some(stderr) = child.stderr.take() {
+                pipe_capture_stderr(stderr, log_path, Arc::clone(&shared.capture_stderr));
+            } else {
+                shared.capture_stderr.lock().unwrap().finish();
             }
             assign_capture_to_job(shared, &child);
             child
@@ -1200,9 +1288,15 @@ pub(super) fn spawn_capture_watcher(
             shared_watcher
                 .respawn_delay_ms
                 .store(delay_ms, Ordering::SeqCst);
+            let mut exit_code = 0u32;
+            let exit_status =
+                GetExitCodeProcess(HANDLE(watcher_handle as *mut c_void), &mut exit_code)
+                    .map(|_| exit_code.to_string())
+                    .unwrap_or_else(|error| format!("unavailable: {error}"));
             engine_log(&format!(
-                "capture ffmpeg exited unexpectedly (streak {streak}); scheduling restart"
+                "capture ffmpeg exited unexpectedly (streak {streak}, exit status {exit_status}); scheduling restart"
             ));
+            log_capture_stderr(&shared_watcher, "capture ffmpeg");
             if streak == 1 {
                 warn(
                     "Desktop capture stopped (exclusive-fullscreen games can block it). Retrying automatically; if clips stay empty in that mode, switch the game to borderless windowed.",
@@ -1213,39 +1307,78 @@ pub(super) fn spawn_capture_watcher(
     });
 }
 
-/// In auto-monitor mode with the follow option enabled, the captured
-/// output follows the foreground window's monitor: when the user
-/// moves to another display (chat on
-/// the second monitor, then the game on the first), capture restarts
-/// there and the ring splices over the restart, so a clip shows the
-/// switch instead of staying on the monitor that was active when the
-/// recorder started - the end of a clip always comes from the monitor
-/// active at the press. Throttled so alt-tab hopping between displays
-/// cannot churn restarts; CutGut's own windows (the GUI shares the exe
-/// name) never count as a reason to move. A pinned monitor never moves.
-/// Pure decision for one housekeeping pass of the auto-monitor
-/// follow: switch only in auto mode with the follow option enabled,
-/// only when a real (non-CutGut) window is in the foreground on a
-/// *different* monitor, and only once the throttle since the last
-/// switch has elapsed.
+/// State for the opt-in auto-monitor follow debounce. A candidate is
+/// valid only while the same non-CutGut foreground window remains on the
+/// same different monitor and the capture session has not changed monitors.
+#[derive(Debug, Default)]
+pub(super) struct MonitorFollowState {
+    candidate: Option<MonitorFollowCandidate>,
+}
+
+#[derive(Debug)]
+struct MonitorFollowCandidate {
+    current_monitor: u32,
+    target_monitor: u32,
+    since_us: i64,
+}
+
+impl MonitorFollowState {
+    pub(super) fn clear(&mut self) {
+        self.candidate = None;
+    }
+}
+
+/// Returns the monitor to switch to only after `fg_monitor` has stayed
+/// continuously in the foreground for the 3 s debounce. `auto` also
+/// includes the user's follow opt-in; false is the default locked mode.
+/// The existing 15 s throttle remains a secondary guard after a switch.
 fn monitor_follow_decision(
+    state: &mut MonitorFollowState,
     auto: bool,
     foreground_is_own_window: bool,
     foreground_monitor: Option<u32>,
     current_monitor: u32,
-    now_unix: i64,
-    last_switch_unix: i64,
-) -> bool {
-    if !auto || foreground_is_own_window {
-        return false;
-    }
+    now_us: i64,
+    last_switch_us: i64,
+) -> Option<u32> {
     let Some(fg_monitor) = foreground_monitor else {
-        return false;
+        state.clear();
+        return None;
     };
-    if fg_monitor == current_monitor {
-        return false;
+    if !auto || foreground_is_own_window || fg_monitor == current_monitor {
+        state.clear();
+        return None;
     }
-    now_unix - last_switch_unix >= MONITOR_SWITCH_THROTTLE_SECS
+
+    let candidate_matches = state.candidate.as_ref().is_some_and(|candidate| {
+        candidate.current_monitor == current_monitor
+            && candidate.target_monitor == fg_monitor
+            && now_us >= candidate.since_us
+    });
+    if !candidate_matches {
+        state.candidate = Some(MonitorFollowCandidate {
+            current_monitor,
+            target_monitor: fg_monitor,
+            since_us: now_us,
+        });
+        return None;
+    }
+    let since_us = state
+        .candidate
+        .as_ref()
+        .map(|candidate| candidate.since_us)
+        .unwrap_or(now_us);
+    let debounce_elapsed = now_us.saturating_sub(since_us) >= MONITOR_FOLLOW_DEBOUNCE_US;
+    // Zero means that no switch has happened yet (also keeps deterministic
+    // tests with small synthetic timestamps useful).
+    let throttle_elapsed =
+        last_switch_us <= 0 || now_us.saturating_sub(last_switch_us) >= MONITOR_SWITCH_THROTTLE_US;
+    if debounce_elapsed && throttle_elapsed {
+        state.clear();
+        Some(fg_monitor)
+    } else {
+        None
+    }
 }
 
 pub(super) fn maybe_follow_monitor(shared: &Shared) {
@@ -1263,6 +1396,7 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
     // A gated games-only session has no capture to move yet; following
     // now would only churn restarts before the first game appears.
     if !has_child {
+        shared.monitor_follow.lock().unwrap().clear();
         return;
     }
     let fg_pid = foreground_pid();
@@ -1281,23 +1415,47 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
         || fg_pid == std::process::id()
         || (!own_stem.is_empty() && stem_of(fg_pid) == own_stem);
     let fg_monitor = foreground_monitor_idx();
-    let now = unix_now();
-    if !monitor_follow_decision(
-        auto,
-        foreground_is_own_window,
-        fg_monitor,
-        current,
-        now,
-        shared.last_monitor_switch_unix.load(Ordering::SeqCst),
-    ) {
+    let now_us = unix_micros_now();
+    let target = {
+        let mut state = shared.monitor_follow.lock().unwrap();
+        monitor_follow_decision(
+            &mut state,
+            auto,
+            foreground_is_own_window,
+            fg_monitor,
+            current,
+            now_us,
+            shared.last_monitor_switch_us.load(Ordering::SeqCst),
+        )
+    };
+    let Some(fg_monitor) = target else {
         return;
-    }
-    let fg_monitor = fg_monitor.unwrap_or(current);
-    shared.last_monitor_switch_unix.store(now, Ordering::SeqCst);
+    };
+    shared
+        .last_monitor_switch_us
+        .store(now_us, Ordering::SeqCst);
     engine_log(&format!(
         "auto monitor: foreground is on output {fg_monitor}, capture was on {current}; restarting capture there"
     ));
     post_action(Action::RestartCapture);
+}
+
+/// Polls only the opt-in follow path. Housekeeping remains at its cheap
+/// 5 s cadence; this thread makes the 3 s debounce actual elapsed time.
+pub(super) fn spawn_monitor_follow(shared: Arc<Shared>, session_stop: usize) {
+    std::thread::spawn(move || {
+        loop {
+            // SAFETY: the session event is owned by the capture session and
+            // remains alive until teardown signals it; a closed/failed wait
+            // ends this thread instead of spinning.
+            let waited =
+                unsafe { WaitForSingleObject(session_stop as *mut c_void, MONITOR_FOLLOW_POLL_MS) };
+            if waited != WAIT_TIMEOUT {
+                break;
+            }
+            maybe_follow_monitor(&shared);
+        }
+    });
 }
 
 /// Ends the current capture session (audio threads, housekeeping, ffmpeg)
@@ -1353,7 +1511,8 @@ pub(super) fn teardown_session(shared: &Shared) {
 mod tests {
     use super::{
         dxgi_index_for_device, is_desktop_label, monitor_follow_decision, prune_to_byte_cap,
-        Fmp4Parser, IdleAction, IdleTracker, TsBundler, VideoBundle, TS_PACKET_BYTES,
+        Fmp4Parser, IdleAction, IdleTracker, MonitorFollowState, TsBundler, VideoBundle,
+        TS_PACKET_BYTES,
     };
     use std::collections::VecDeque;
     use std::sync::Arc;
@@ -1580,44 +1739,88 @@ mod tests {
     }
 
     #[test]
-    fn monitor_follow_decision_table() {
-        // Auto + foreground moved to another monitor + throttle elapsed:
-        // switch (the clip's end then comes from the active monitor).
-        assert!(monitor_follow_decision(true, false, Some(1), 0, 100, 0));
-        // A pinned monitor never moves.
-        assert!(!monitor_follow_decision(false, false, Some(1), 0, 100, 0));
-        // CutGut's own windows never count as a reason to move.
-        assert!(!monitor_follow_decision(true, true, Some(1), 0, 100, 0));
-        // No foreground window to ask: stay.
-        assert!(!monitor_follow_decision(true, false, None, 0, 100, 0));
-        // Foreground still on the captured monitor: stay.
-        assert!(!monitor_follow_decision(true, false, Some(0), 0, 100, 0));
-        // Moved, but inside the throttle window: stay (checked again on
-        // the next housekeeping pass).
-        assert!(!monitor_follow_decision(true, false, Some(1), 0, 114, 100));
-        // Exactly at the throttle boundary: switch.
-        assert!(monitor_follow_decision(true, false, Some(1), 0, 115, 100));
+    fn monitor_follow_default_lock_ignores_alt_tab_to_other_monitor() {
+        let mut state = MonitorFollowState::default();
+        // Default is follow-off: even a window that remains on monitor 1
+        // for longer than the debounce must never request a restart.
+        for now_us in [0, 1_000_000, 2_000_000, 3_000_000, 10_000_000] {
+            assert_eq!(
+                monitor_follow_decision(&mut state, false, false, Some(1), 0, now_us, 0,),
+                None
+            );
+        }
     }
 
     #[test]
-    fn monitor_follow_throttle_holds_across_housekeeping_passes() {
-        // Simulated 5 s housekeeping passes: the foreground moves to
-        // monitor 1 at t=1000 (capture follows), back to monitor 0 at
-        // t=1020. The throttle holds the second switch until at least
-        // t=1015 has passed, and once capture matches the foreground
-        // monitor no further switches fire — no restart churn.
+    fn monitor_follow_requires_three_continuous_seconds() {
+        let mut state = MonitorFollowState::default();
+        let decide = |state: &mut MonitorFollowState, now_us| {
+            monitor_follow_decision(state, true, false, Some(1), 0, now_us, 0)
+        };
+        assert_eq!(decide(&mut state, 0), None);
+        assert_eq!(decide(&mut state, 1_000_000), None);
+        assert_eq!(decide(&mut state, 2_000_000), None);
+        assert_eq!(decide(&mut state, 2_999_999), None);
+        assert_eq!(decide(&mut state, 3_000_000), Some(1));
+    }
+
+    #[test]
+    fn monitor_follow_debounce_resets_when_focus_leaves() {
+        let mut state = MonitorFollowState::default();
+        assert_eq!(
+            monitor_follow_decision(&mut state, true, false, Some(1), 0, 0, 0),
+            None
+        );
+        assert_eq!(
+            monitor_follow_decision(&mut state, true, false, Some(1), 0, 2_000_000, 0),
+            None
+        );
+        // Returning to the captured monitor cancels the candidate. The
+        // next visit to monitor 1 starts a fresh 3 s interval.
+        assert_eq!(
+            monitor_follow_decision(&mut state, true, false, Some(0), 0, 2_500_000, 0),
+            None
+        );
+        assert_eq!(
+            monitor_follow_decision(&mut state, true, false, Some(1), 0, 3_000_000, 0),
+            None
+        );
+        assert_eq!(
+            monitor_follow_decision(&mut state, true, false, Some(1), 0, 5_999_999, 0),
+            None
+        );
+        assert_eq!(
+            monitor_follow_decision(&mut state, true, false, Some(1), 0, 6_000_000, 0),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn monitor_follow_throttle_still_prevents_restart_churn() {
+        let mut state = MonitorFollowState::default();
         let mut current = 0;
-        let mut last_switch = 0;
+        let mut last_switch_us = 0;
         let mut switches = Vec::new();
-        for now in (1000..=1030).step_by(5) {
-            let fg = if now < 1020 { 1 } else { 0 };
-            if monitor_follow_decision(true, false, Some(fg), current, now, last_switch) {
-                switches.push(now);
-                last_switch = now;
-                current = fg;
+        for now_s in (100..=130).step_by(5) {
+            let fg = if now_s < 120 { 1 } else { 0 };
+            let now_us = now_s * 1_000_000;
+            if let Some(target) = monitor_follow_decision(
+                &mut state,
+                true,
+                false,
+                Some(fg),
+                current,
+                now_us,
+                last_switch_us,
+            ) {
+                switches.push(now_s);
+                last_switch_us = now_us;
+                current = target;
             }
         }
-        assert_eq!(switches, vec![1000, 1020]);
+        // Five-second samples turn the 3 s debounce into a switch on the
+        // next sample; the 15 s throttle still holds the return switch.
+        assert_eq!(switches, vec![105, 125]);
     }
 
     #[test]

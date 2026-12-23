@@ -26,9 +26,10 @@ boundary). Clips are filed under the game/app that was in the foreground
   AV1 — so timestamps stay on an exact grid with no per-segment offsets.
   The default format is AV1 (~half the file size of H.264 at equal
   quality; auto bitrates 7/11/20 Mb/s at 30/60/120 fps vs 12/20/35 for
-  H.264). Deep input/mux queues (`-thread_queue_size 1024`,
-  `-max_muxing_queue_size 2048`) keep the encoder from backpressuring
-  `ddagrab`. The capture ffmpeg is deliberately **video-only**: audio
+  H.264). The deep mux queue (`-max_muxing_queue_size 2048`) keeps the
+  encoder from backpressuring `ddagrab`; no `-thread_queue_size` is placed
+  before `ddagrab`, because FFmpeg 9.1 rejects it as an input option. The
+  capture ffmpeg is deliberately **video-only**: audio
   pipes inside it used to stall frame delivery whenever an endpoint went
   idle, which cost the game FPS and bunched frames into bursts. The ring
   **survives session restarts**: segment numbering continues across
@@ -48,15 +49,15 @@ boundary). Clips are filed under the game/app that was in the foreground
   seals the bundler's unsealed tail (< 0.5 s of TS packets) on a clean
   stop — so the last fraction of a second before an alt-tab is never
   cut from the clip.
-- **Auto monitor follows focus.** With the monitor setting on *auto*
-  and the follow option enabled (the default), the
-  captured DXGI output is re-resolved against the foreground window on
-  housekeeping passes: moving to another display restarts capture there
-  (the ring splices over the restart like any respawn), so a clip shows
-  the switch and always ends on the monitor active at the hotkey press.
-  A specific monitor choice never moves. Switches are throttled (15 s)
-  so alt-tab hopping cannot churn restarts, and CutGut's own windows
-  never count as a reason to move. The foreground monitor is resolved
+- **Auto monitor lock and optional follow.** With the monitor setting on
+  *auto*, capture stays on the initial buffer monitor by default, including
+  across capture restarts. Enable the follow option to opt into moving with
+  the foreground window: a window must remain on the same different monitor
+  continuously for 3 seconds before capture restarts there (the ring splices
+  over the restart like any respawn). Brief Alt-Tabs cancel the debounce.
+  Switches are also throttled (15 s) so alt-tab hopping cannot churn
+  restarts, and CutGut's own windows never count as a reason to move.
+  A specific monitor choice never moves. The foreground monitor is resolved
   in DXGI output numbering (the numbering `ddagrab` and the settings
   picker use) by matching the GDI device name (`\\.\DISPLAYn`), not
   by enumeration position, whose order differs between GDI and DXGI.

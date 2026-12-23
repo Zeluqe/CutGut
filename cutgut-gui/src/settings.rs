@@ -93,8 +93,8 @@ pub struct RecorderSettings {
     /// -1 = auto (monitor of the foreground window), otherwise DXGI output.
     pub monitor: i32,
     /// Auto mode only: keep following the focused window's monitor as
-    /// the user switches apps/displays (default on). Off: auto resolves
-    /// once when the recorder starts.
+    /// the user switches apps/displays (default off). Off: auto resolves
+    /// once when the recorder starts and stays on that monitor.
     pub monitor_follow_focus: bool,
     /// Games-only mode (default off): the capture session does not
     /// start while the bare desktop is in the foreground; it begins
@@ -170,7 +170,7 @@ impl Default for RecorderSettings {
             clip_seconds: 60,
             fps: 60,
             monitor: -1,
-            monitor_follow_focus: true,
+            monitor_follow_focus: false,
             only_in_games: false,
             pause_on_idle: true,
             audio_mode: 0,
@@ -270,7 +270,7 @@ impl RecorderSettings {
                 }
             }
             "recorder_monitor_follow" => {
-                self.monitor_follow_focus = parse_bool(value, true);
+                self.monitor_follow_focus = parse_bool(value, false);
             }
             "recorder_only_in_games" => {
                 self.only_in_games = parse_bool(value, false);
@@ -1233,13 +1233,17 @@ background_blur=99
         assert_eq!(container.container, RecordingContainer::Mkv);
         container.read("recorder_container", "MP4");
         assert_eq!(container.container, RecordingContainer::Mp4);
-        // Defaults: recorder off until the user opts in; the auto-
-        // monitor follow defaults on (absent key included); games-only
-        // capture stays off until it is asked for.
+        // Defaults: recorder off until the user opts in; auto-monitor
+        // follow is off unless explicitly enabled (absent key included);
+        // games-only capture stays off until it is asked for.
         let fresh = Settings::default();
         assert!(!fresh.recorder.enabled);
-        assert!(fresh.recorder.monitor_follow_focus);
+        assert!(!fresh.recorder.monitor_follow_focus);
         assert!(!fresh.recorder.only_in_games);
+        assert!(!Settings::parse("").recorder.monitor_follow_focus);
+        let mut legacy = RecorderSettings::default();
+        legacy.read("recorder_monitor_follow", "not-a-bool");
+        assert!(!legacy.monitor_follow_focus);
         // Audio list parsing: trim/case/`.exe` normalized, junk dropped.
         let mut lists = RecorderSettings::default();
         lists.read("recorder_audio_include", " Chrome.exe ; ;SPOTIFY;");
@@ -1252,6 +1256,15 @@ background_blur=99
         assert!(!follow.monitor_follow_focus);
         follow.read("recorder_monitor_follow", "1");
         assert!(follow.monitor_follow_focus);
+        let enabled = Settings {
+            recorder: follow,
+            ..Default::default()
+        };
+        assert!(
+            Settings::parse(&enabled.encode())
+                .recorder
+                .monitor_follow_focus
+        );
         // Games-only defaults off (also for settings files predating
         // the key) and round-trips when enabled.
         assert!(!RecorderSettings::default().only_in_games);

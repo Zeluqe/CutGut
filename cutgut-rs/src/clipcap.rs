@@ -83,9 +83,9 @@ pub struct RecorderConfig {
     /// against the monitor of the foreground window before launch.
     pub monitor_idx: u32,
     /// In auto-monitor mode, follow the focused window's monitor while
-    /// recording (a clip ends on the monitor active at the press). Off:
-    /// auto resolves once at recorder start and stays there.
-    #[serde(default = "default_true")]
+    /// recording only when explicitly enabled. Off (default): auto
+    /// resolves once at recorder start and stays there.
+    #[serde(default)]
     pub monitor_follow_focus: bool,
     /// Games-only mode: the engine does not start the capture session
     /// while the desktop (or no window) is in the foreground; it waits
@@ -492,8 +492,6 @@ pub fn capture_args_scaled(
         "-loglevel".into(),
         "warning".into(),
         "-y".into(),
-        "-thread_queue_size".into(),
-        "1024".into(),
         "-f".into(),
         "lavfi".into(),
         "-i".into(),
@@ -520,9 +518,9 @@ pub fn capture_args_scaled(
         "[v]".into(),
     ]);
     args.extend(encoder_args(codec, config.effective_bitrate_mbps(), fps));
-    // Deep muxing queue for the same reason as the input queues: the
-    // muxer must never stall the encoder because the reader thread is
-    // momentarily behind.
+    // Keep a deep muxing queue so the muxer does not stall the encoder
+    // when the reader thread is momentarily behind. This is an output
+    // option, not an input queue option rejected by FFmpeg 9.1 for ddagrab.
     args.extend(["-max_muxing_queue_size".into(), "2048".into()]);
     // The ring dir travels as global metadata purely as an ownership
     // marker: the orphan sweep recognises (and reaps) a capture ffmpeg
@@ -1658,13 +1656,30 @@ mod tests {
         assert!(joined.contains("-b:v 20M"), "{joined}");
         assert!(joined.contains("-g 30"), "{joined}");
         assert!(!joined.contains("reset_timestamps"), "{joined}");
-        assert!(joined.contains("-thread_queue_size 1024"), "{joined}");
+        assert!(!joined.contains("-thread_queue_size"), "{joined}");
         assert!(joined.contains("-max_muxing_queue_size 2048"), "{joined}");
         // The video process must have no audio input: a stalled audio pipe
         // would backpressure ddagrab and cost the game FPS.
         assert!(!joined.contains("cutgutrec"), "{joined}");
         assert!(!joined.contains("-c:a"), "{joined}");
         assert!(!joined.contains(":a:0"), "{joined}");
+    }
+
+    #[test]
+    fn capture_args_do_not_queue_the_ddagrab_input() {
+        let args = capture_args(&config(), "h264_nvenc");
+        let input = args
+            .iter()
+            .position(|arg| arg.starts_with("ddagrab="))
+            .expect("capture input must be present");
+        assert!(
+            !args[..input].iter().any(|arg| arg == "-thread_queue_size"),
+            "FFmpeg 9.1 rejects this option before ddagrab: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "-thread_queue_size"),
+            "capture args must not contain input queue options: {args:?}"
+        );
     }
 
     #[test]

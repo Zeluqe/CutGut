@@ -18,10 +18,10 @@
 //!   files only for the final mux (video stream-copied, audio rendered
 //!   into AAC tracks) and deleted right after.
 //!
-//! Everything waits on OS events (window messages, WASAPI event handles,
-//! pipe/process handles). There are no polling loops; the only timed wait is
-//! the buffer housekeeping, which wakes a few times a minute to prune
-//! expired bundles/blocks from RAM.
+//! Everything else waits on OS events (window messages, WASAPI event handles,
+//! pipe/process handles). The default path has no polling loops; only the
+//! opt-in monitor-follow debounce uses a light 250 ms wait, while buffer
+//! housekeeping wakes a few times a minute to prune expired RAM blocks.
 //!
 //! Anticheat stance: official user-mode APIs only, no DLL injection, no
 //! hooks, no driver, no process-memory access, no elevation. Process
@@ -73,9 +73,10 @@ pub use audio_capture::{
 use audio_capture::{stop_all_audio_tracks, sync_audio_tracks, AudioManager};
 use video_capture::{
     create_capture_job, dxgi_output_resolution, foreground_is_desktop, foreground_label,
-    maybe_follow_monitor, prune_to_byte_cap, resolve_monitor, run_ffmpeg_probe,
-    spawn_capture_ffmpeg, spawn_capture_reader, spawn_capture_watcher, spawn_idle_detector,
-    sweep_orphan_captures, teardown_session, ProcessEntry32W, VideoBundle, RAM_BUFFER_MAX_BYTES,
+    prune_to_byte_cap, resolve_monitor, run_ffmpeg_probe, spawn_capture_ffmpeg,
+    spawn_capture_reader, spawn_capture_watcher, spawn_idle_detector, spawn_monitor_follow,
+    sweep_orphan_captures, teardown_session, CaptureStderrState, MonitorFollowState,
+    ProcessEntry32W, VideoBundle, RAM_BUFFER_MAX_BYTES,
 };
 
 const WM_APP: u32 = 0x8000;
@@ -90,9 +91,15 @@ const HOTKEY_ID: i32 = 1;
 /// twelve times a minute — nothing measurable next to the capture
 /// encoder, and no per-frame work at all, so it cannot cost game FPS.
 const HOUSEKEEPING_INTERVAL_MS: u32 = 5_000;
-/// Minimum seconds between auto-monitor capture switches: alt-tab
-/// hopping between displays must not churn capture restarts.
-const MONITOR_SWITCH_THROTTLE_SECS: i64 = 15;
+/// Minimum time between auto-monitor capture switches. This remains a
+/// secondary guard against restart churn after a completed switch.
+const MONITOR_SWITCH_THROTTLE_US: i64 = 15_000_000;
+/// A foreground window must remain on the same different monitor for
+/// this long before an opted-in follow switch is allowed.
+const MONITOR_FOLLOW_DEBOUNCE_US: i64 = 3_000_000;
+/// The opt-in follow path polls lightly so a 3 s debounce is real time,
+/// rather than being quantized by the 5 s housekeeping pass.
+const MONITOR_FOLLOW_POLL_MS: u32 = 250;
 
 static ACTION_TX: OnceLock<Sender<Action>> = OnceLock::new();
 static WINDOW_HANDLE: AtomicUsize = AtomicUsize::new(0);
@@ -422,9 +429,12 @@ struct Shared {
     audio: Mutex<AudioManager>,
     /// Whether the base tracks (system mix + microphone) were started.
     audio_base_started: AtomicBool,
-    /// Unix time of the last auto-monitor switch; throttles follow
-    /// restarts when the foreground hops between monitors.
-    last_monitor_switch_unix: AtomicI64,
+    /// Unix time (microseconds) of the last auto-monitor switch; throttles
+    /// follow restarts when the foreground hops between monitors.
+    last_monitor_switch_us: AtomicI64,
+    /// Candidate monitor and its uninterrupted foreground start time for
+    /// the opt-in 3 s follow debounce.
+    monitor_follow: Mutex<MonitorFollowState>,
     /// AV1 init segment per ring session: (first bundle index, file
     /// name). The buffer survives respawns (numbering continues), so
     /// clips can span sessions; pruned together with the bundles
@@ -479,6 +489,10 @@ struct Shared {
     /// Codec family (AV1 vs H.264 — different ring containers) of the
     /// current ring; switching families clears the ring.
     codec_family_av1: Mutex<Option<bool>>,
+    /// Bounded stderr tail and EOF state for the current capture process.
+    /// The reader thread updates it while also appending raw stderr to the
+    /// rotating log; the watcher uses it when reporting an unexpected exit.
+    capture_stderr: Arc<Mutex<CaptureStderrState>>,
     /// Job object handle (0 = unavailable) owning every capture ffmpeg
     /// this process spawns; see `create_capture_job`.
     capture_job: usize,
@@ -536,25 +550,29 @@ fn start_engine(shared: Arc<Shared>) {
 }
 
 fn start_engine_inner(shared: Arc<Shared>) {
-    let mut config = {
+    let (mut config, existing_codec, previous_monitor, has_previous_session) = {
         let guard = shared.engine.lock().unwrap();
         match &*guard {
-            Some(engine) => engine.config.clone(),
+            Some(engine) => (
+                engine.config.clone(),
+                engine.codec.clone(),
+                engine.monitor_idx,
+                engine.first_segment_at.is_some() || !engine.codec.is_empty(),
+            ),
             None => return,
         }
     };
-    let existing_codec = shared
-        .engine
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|engine| engine.codec.clone())
-        .unwrap_or_default();
-    // Kept aside: an auto (MAX) request stays auto in the stored config,
-    // so a later restart re-resolves against the then-foreground monitor
-    // instead of freezing the first one for the whole session.
+    // Keep the requested auto sentinel in the stored config, but resolve
+    // it only for the first session. With follow disabled (the default),
+    // later capture restarts retain the monitor of the initial buffer;
+    // otherwise an unrelated restart could move capture after an Alt-Tab.
     let requested_monitor = config.monitor_idx;
-    config.monitor_idx = resolve_monitor(&config);
+    if requested_monitor == u32::MAX && !config.monitor_follow_focus && has_previous_session {
+        config.monitor_idx = previous_monitor;
+    } else {
+        config.monitor_idx = resolve_monitor(&config);
+    }
+    shared.monitor_follow.lock().unwrap().clear();
     let mut resolved = config.clone();
     resolved.monitor_idx = config.monitor_idx;
 
@@ -888,9 +906,14 @@ fn start_engine_inner(shared: Arc<Shared>) {
                 / clipcap::SEGMENTS_PER_SECOND as usize) as u32;
             emit(serde_json::json!({ "event": "buffering", "seconds": buffered }));
             sync_audio_tracks(&shared_house);
-            maybe_follow_monitor(&shared_house);
         }
     });
+
+    // Follow is opt-in and has its own light polling cadence. The default
+    // locked mode does not spawn this thread or query the foreground monitor.
+    if requested_monitor == u32::MAX && resolved.monitor_follow_focus {
+        spawn_monitor_follow(Arc::clone(&shared), session_stop);
+    }
 
     {
         let mut guard = shared.engine.lock().unwrap();
@@ -1095,7 +1118,8 @@ pub fn run(config_path: &Path) -> i32 {
         starve_warned: AtomicBool::new(false),
         last_starve_restart_unix: AtomicI64::new(0),
         starting: AtomicBool::new(false),
-        last_monitor_switch_unix: AtomicI64::new(0),
+        last_monitor_switch_us: AtomicI64::new(0),
+        monitor_follow: Mutex::new(MonitorFollowState::default()),
         ring_inits: Mutex::new(Vec::new()),
         session_starts: Mutex::new(Vec::new()),
         failed_session_starts: Mutex::new(Vec::new()),
@@ -1107,6 +1131,7 @@ pub fn run(config_path: &Path) -> i32 {
         respawn_delay_ms: AtomicU64::new(3_000),
         spawned_at_unix: AtomicI64::new(0),
         codec_family_av1: Mutex::new(None),
+        capture_stderr: Arc::new(Mutex::new(CaptureStderrState::default())),
         capture_job: create_capture_job(),
     });
     // Process-lifetime Smart Idle Pause detector: pauses/wakes the
@@ -1307,17 +1332,20 @@ fn _receiver_marker(_rx: Receiver<Action>) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{HOUSEKEEPING_INTERVAL_MS, MONITOR_SWITCH_THROTTLE_SECS};
+    use super::{
+        HOUSEKEEPING_INTERVAL_MS, MONITOR_FOLLOW_DEBOUNCE_US, MONITOR_FOLLOW_POLL_MS,
+        MONITOR_SWITCH_THROTTLE_US,
+    };
 
     #[test]
     fn housekeeping_cadence_stays_cheap() {
-        // Perf contract: the housekeeping thread blocks between passes
-        // (no polling) and wakes only a few times a minute, so its
-        // steady-state cost is a handful of Win32 queries — it does no
-        // per-frame work and cannot eat game FPS. Pin the cadence and
-        // the switch throttle so a future edit cannot silently turn
-        // this into a hot loop.
+        // Perf contract: default housekeeping blocks between passes and
+        // wakes only a few times a minute. Only the opt-in follow path has
+        // a light polling thread; pin its debounce and the switch throttle
+        // so a future edit cannot silently turn either into a hot loop.
         assert_eq!(HOUSEKEEPING_INTERVAL_MS, 5_000);
-        assert_eq!(MONITOR_SWITCH_THROTTLE_SECS, 15);
+        assert_eq!(MONITOR_FOLLOW_DEBOUNCE_US, 3_000_000);
+        assert_eq!(MONITOR_FOLLOW_POLL_MS, 250);
+        assert_eq!(MONITOR_SWITCH_THROTTLE_US, 15_000_000);
     }
 }
