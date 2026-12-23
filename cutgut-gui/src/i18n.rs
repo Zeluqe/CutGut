@@ -2284,6 +2284,27 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Open log folder"
             }
         }
+        "codec_desc_av1" => {
+            if pl {
+                "Najwięcej jakości przy małym rozmiarze"
+            } else {
+                "Best quality at a small file size"
+            }
+        }
+        "codec_desc_hevc" => {
+            if pl {
+                "Dobry kompromis jakości i szybkości"
+            } else {
+                "Good balance of quality and speed"
+            }
+        }
+        "codec_desc_h264" => {
+            if pl {
+                "Największa kompatybilność"
+            } else {
+                "Maximum compatibility"
+            }
+        }
         "codec_hint_h264" => {
             if pl {
                 "Przy tym limicie AV1 wygląda najlepiej, HEVC też jest dużo lepszy od H.264"

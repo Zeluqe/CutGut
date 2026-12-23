@@ -19,7 +19,9 @@ use crate::icons::{self, Icon};
 use crate::player::{self, PlaybackRate, Player, PreviewSize};
 use crate::recorder_service::{RecorderEvent, RecorderService, RecorderState};
 use crate::scrub::ScrubCache;
-use crate::settings::{OriginalCleanup, Settings};
+use crate::settings::{
+    ExportSettings, OriginalCleanup, Settings, EXPORT_PROFILE_CUSTOM, EXPORT_PROFILE_DISCORD,
+};
 use crate::still_preview::StillPreview;
 use crate::theme::{self, Palette};
 use crate::tray::{TrayEvent, TrayIcon};
@@ -618,12 +620,15 @@ impl CutGutApp {
             }
             if let Some(position) = args.iter().position(|arg| arg == "--crop") {
                 if let Some(value) = args.get(position + 1) {
-                    app.settings.export.crop = match value.as_str() {
+                    let before = app.settings.export.effective();
+                    let mut export = before;
+                    export.crop = match value.as_str() {
                         "9:16" => 1,
                         "1:1" => 2,
                         "16:9" => 3,
                         _ => 0,
                     };
+                    app.commit_export_edit(before, export, true);
                     app.plan_dirty = true;
                 }
             }

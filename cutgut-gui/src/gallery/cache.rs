@@ -159,7 +159,27 @@ where
                         .unwrap_or_else(|error| error.into_inner());
                 }
             };
-            let result = process(item);
+            // A malformed clip or a third-party decoder must not kill the
+            // worker: the item has already been dequeued and the queue lock is
+            // released, so this worker can continue with the next request.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(item)));
+            let result = match result {
+                Ok(result) => result,
+                Err(payload) => {
+                    let message = if let Some(message) = payload.downcast_ref::<&str>() {
+                        (*message).to_string()
+                    } else if let Some(message) = payload.downcast_ref::<String>() {
+                        message.clone()
+                    } else {
+                        "non-string panic payload".to_string()
+                    };
+                    crate::log::write(
+                        "gallery-workers",
+                        format!("worker task panicked; skipping it: {message}"),
+                    );
+                    continue;
+                }
+            };
             if results.send(result).is_err() {
                 return;
             }
@@ -407,5 +427,27 @@ mod tests {
         );
         pool.shutdown();
         assert!(pool.sender.send(5).is_err());
+    }
+
+    #[test]
+    fn worker_pool_survives_a_panicking_task() {
+        let shared = Arc::new(WorkerShared::new(1, 1));
+        let pool = spawn_worker_pool(shared, egui::Context::default(), |value: usize| {
+            if value == 0 {
+                panic!("intentional worker failure");
+            }
+            value * 2
+        });
+
+        pool.sender.send(0).unwrap();
+        pool.sender.send(1).unwrap();
+
+        assert_eq!(
+            pool.results
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap(),
+            2
+        );
+        pool.shutdown();
     }
 }

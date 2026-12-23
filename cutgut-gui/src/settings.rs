@@ -61,6 +61,12 @@ impl ClipStorageLimitAction {
     }
 }
 
+/// Persistent profile indices retained from the earlier export presets.
+/// `0` is the Discord Free preset; `5` is Custom. Other legacy indices are
+/// treated as Custom so they never activate the new preset accidentally.
+pub const EXPORT_PROFILE_DISCORD: usize = 0;
+pub const EXPORT_PROFILE_CUSTOM: usize = 5;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ExportSettings {
     pub profile: usize,
@@ -383,7 +389,7 @@ impl RecorderSettings {
 impl Default for ExportSettings {
     fn default() -> Self {
         Self {
-            profile: 0,
+            profile: EXPORT_PROFILE_CUSTOM,
             crop: 0,
             limit: 1,
             custom_mb: 30.0,
@@ -396,6 +402,90 @@ impl Default for ExportSettings {
 }
 
 impl ExportSettings {
+    pub fn is_discord_profile(&self) -> bool {
+        self.profile == EXPORT_PROFILE_DISCORD
+    }
+
+    /// Selects a profile without changing the saved export parameters.
+    /// Discord's overrides are applied by [`Self::effective()`] at export
+    /// time, so choosing it cannot flip the global MB/MiB preference.
+    pub fn select_profile(&mut self, profile: usize) {
+        self.profile = if profile == EXPORT_PROFILE_DISCORD {
+            EXPORT_PROFILE_DISCORD
+        } else {
+            EXPORT_PROFILE_CUSTOM
+        };
+    }
+
+    /// Leaves the preset and marks subsequent manual edits as Custom.
+    pub fn mark_custom(&mut self) {
+        self.profile = EXPORT_PROFILE_CUSTOM;
+    }
+
+    /// Applies a manual edit to the saved preferences without copying the
+    /// other Discord overrides. `before`/`after` are effective widget values;
+    /// `target` is the final visible limit in `after.size_unit`.
+    pub fn apply_manual_edit(&mut self, before: &Self, after: &Self, target: f64) {
+        let mut after = *after;
+        if after.crop != before.crop {
+            self.crop = after.crop;
+        }
+        if after.codec != before.codec {
+            self.codec = after.codec;
+        }
+        if after.engine != before.engine {
+            self.engine = after.engine;
+        }
+        if after.format != before.format {
+            self.format = after.format;
+        }
+
+        if after.limit != before.limit || after.custom_mb != before.custom_mb {
+            if after.custom_mb != before.custom_mb && after.limit != 4 && after.limit != 5 {
+                after.limit = 4;
+            }
+            // A typed custom value is the source of truth even if a caller
+            // has not normalized the index to the custom slot yet.
+            let target = if after.custom_mb != before.custom_mb && after.limit != 5 {
+                after.custom_mb
+            } else {
+                target
+            };
+            let global_unit = self.size_unit;
+            if global_unit == after.size_unit {
+                self.limit = after.limit;
+                self.custom_mb = after.custom_mb;
+            } else if target.is_finite() {
+                // Discord displays decimal MB even when the saved preference
+                // is MiB. Convert only an explicitly edited limit, preserving
+                // both the byte target and the user's global unit.
+                self.custom_mb = (target * after.size_unit.bytes_per_unit()
+                    / global_unit.bytes_per_unit())
+                .clamp(1.0, 2000.0);
+                self.limit = 4;
+            } else if target.is_infinite() {
+                self.limit = 5;
+            }
+        }
+        self.mark_custom();
+    }
+
+    /// Returns the effective export parameters without modifying the saved
+    /// preferences. In particular, Discord always uses decimal MB even when
+    /// the user's global unit is MiB.
+    pub fn effective(&self) -> Self {
+        let mut effective = *self;
+        if self.is_discord_profile() {
+            effective.limit = 1; // 20 in LIMIT_VALUES
+            effective.custom_mb = 20.0;
+            effective.size_unit = SizeUnit::Megabyte;
+            effective.format = 0; // MP4
+            effective.crop = 0; // original frame
+            effective.engine = 0; // hardware-first, high quality
+        }
+        effective
+    }
+
     fn read(&mut self, key: &str, value: &str) {
         let index = |limit: usize| value.parse::<usize>().ok().filter(|&index| index < limit);
         match key {
@@ -1316,6 +1406,98 @@ background_blur=99
         loaded.read("export_format", "500");
         loaded.read("export_custom_mb", "NaN");
         assert_eq!(loaded, chosen);
+    }
+
+    #[test]
+    fn discord_profile_forces_twenty_decimal_mb_without_changing_global_unit() {
+        let mut settings = ExportSettings {
+            profile: EXPORT_PROFILE_CUSTOM,
+            crop: 2,
+            limit: 2,
+            custom_mb: 50.0,
+            size_unit: SizeUnit::Mebibyte,
+            codec: VideoCodec::Av1,
+            engine: 3,
+            format: 1,
+        };
+        settings.select_profile(EXPORT_PROFILE_DISCORD);
+
+        // Selecting the profile is non-destructive: the saved global unit and
+        // the other preferences remain exactly as they were.
+        assert_eq!(settings.size_unit, SizeUnit::Mebibyte);
+        assert_eq!(settings.limit, 2);
+        assert_eq!(settings.format, 1);
+        assert_eq!(settings.crop, 2);
+
+        let effective = settings.effective();
+        assert_eq!(effective.limit, 1); // 20 in LIMIT_VALUES
+        assert_eq!(effective.custom_mb, 20.0);
+        assert_eq!(effective.size_unit, SizeUnit::Megabyte);
+        assert_eq!(effective.format, 0); // MP4
+        assert_eq!(effective.crop, 0); // original frame
+        assert_eq!(effective.engine, 0);
+        assert_eq!(effective.codec, VideoCodec::Av1);
+        assert_eq!(settings.size_unit, SizeUnit::Mebibyte);
+    }
+
+    #[test]
+    fn manual_change_leaves_discord_as_custom_without_reapplying_preset() {
+        let mut settings = ExportSettings {
+            profile: EXPORT_PROFILE_DISCORD,
+            crop: 2,
+            limit: 2,
+            custom_mb: 50.0,
+            size_unit: SizeUnit::Mebibyte,
+            codec: VideoCodec::Av1,
+            engine: 3,
+            format: 1,
+        };
+        let before = settings.effective();
+        let mut after = before;
+        after.codec = VideoCodec::Hevc;
+        // The UI commits only the codec field touched by the user. The other
+        // saved preferences, including the global unit, stay untouched.
+        settings.apply_manual_edit(&before, &after, 20.0);
+
+        assert_eq!(settings.profile, EXPORT_PROFILE_CUSTOM);
+        assert!(!settings.is_discord_profile());
+        assert_eq!(settings.codec, VideoCodec::Hevc);
+        assert_eq!(settings.limit, 2);
+        assert_eq!(settings.custom_mb, 50.0);
+        assert_eq!(settings.size_unit, SizeUnit::Mebibyte);
+        assert_eq!(settings.crop, 2);
+        assert_eq!(settings.engine, 3);
+        assert_eq!(settings.format, 1);
+    }
+
+    #[test]
+    fn discord_limit_edit_converts_to_saved_mib_without_copying_other_overrides() {
+        let mut settings = ExportSettings {
+            profile: EXPORT_PROFILE_DISCORD,
+            crop: 2,
+            limit: 2,
+            custom_mb: 50.0,
+            size_unit: SizeUnit::Mebibyte,
+            codec: VideoCodec::Av1,
+            engine: 3,
+            format: 1,
+        };
+        let before = settings.effective();
+        let mut after = before;
+        after.limit = 2; // the visible 50 MB quick-pick
+        settings.apply_manual_edit(&before, &after, 50.0);
+
+        assert_eq!(settings.profile, EXPORT_PROFILE_CUSTOM);
+        assert_eq!(settings.size_unit, SizeUnit::Mebibyte);
+        assert_eq!(settings.limit, 4);
+        let expected_mib = 50.0 * 1_000_000.0 / 1_048_576.0;
+        assert!((settings.custom_mb - expected_mib).abs() < 0.0001);
+        // Only the limit was edited; Discord's other visible overrides do not
+        // replace the saved crop, format, engine, or codec preferences.
+        assert_eq!(settings.crop, 2);
+        assert_eq!(settings.format, 1);
+        assert_eq!(settings.engine, 3);
+        assert_eq!(settings.codec, VideoCodec::Av1);
     }
 
     #[test]

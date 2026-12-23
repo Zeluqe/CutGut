@@ -1391,7 +1391,8 @@ impl CutGutApp {
     /// Framing, format, codec and engine in a 2x2 grid, the size limit
     /// under them.
     fn export_fields(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut changed = false;
+        let mut changed = self.profile_field(ui);
+        ui.add_space(5.0);
         let field_width = ((ui.available_width() - 5.0) / 2.0).max(95.0);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
@@ -1562,6 +1563,66 @@ impl CutGutApp {
         }
     }
 
+    /// The profile is a view over the saved export preferences. Selecting
+    /// Discord only changes the profile index; `ExportSettings::effective()`
+    /// supplies its 20 MB / MP4 / original-frame parameters without touching
+    /// the user's global MB/MiB choice. Manual edits leave the preset and
+    /// apply only the field the user touched as a Custom profile.
+    fn profile_field(&mut self, ui: &mut egui::Ui) -> bool {
+        let current_profile = self.settings.export.profile;
+        let current = if current_profile == EXPORT_PROFILE_DISCORD {
+            "Discord"
+        } else {
+            t(self.lang, "custom")
+        };
+        let width = ui.available_width();
+        let mut value = current_profile;
+        let mut changed = false;
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            field_label(ui, t(self.lang, "profile"));
+            widgets::combo(ui, "profile_combo", current, width, 30.0, |ui| {
+                changed |= select_value(ui, &mut value, EXPORT_PROFILE_DISCORD, "Discord");
+                changed |= select_value(
+                    ui,
+                    &mut value,
+                    EXPORT_PROFILE_CUSTOM,
+                    t(self.lang, "custom"),
+                );
+            });
+        });
+        if value != current_profile {
+            self.settings.export.select_profile(value);
+            changed = true;
+        }
+        changed
+    }
+
+    /// Commits only the fields changed by a manual edit. While Discord is
+    /// active the widgets show its effective values, but those overrides are
+    /// not copied wholesale into the saved global preferences. Leaving the
+    /// preset therefore changes just the field the user touched and marks the
+    /// profile Custom. A limit edit is converted back to the saved unit so it
+    /// keeps the same byte target without changing the global MB/MiB choice.
+    pub(super) fn commit_export_edit(
+        &mut self,
+        before: ExportSettings,
+        mut after: ExportSettings,
+        changed: bool,
+    ) -> bool {
+        if !changed {
+            return false;
+        }
+        if after.custom_mb != before.custom_mb && after.limit != 4 && after.limit != 5 {
+            after.limit = 4;
+        }
+        let target = Self::target_for_export(&after);
+        self.settings
+            .export
+            .apply_manual_edit(&before, &after, target);
+        true
+    }
+
     fn crop_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
         let options = [
             t(self.lang, "original"),
@@ -1569,30 +1630,27 @@ impl CutGutApp {
             t(self.lang, "square"),
             t(self.lang, "landscape"),
         ];
+        let before = self.settings.export.effective();
+        let mut export = before;
         let mut changed = false;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             field_label(ui, t(self.lang, "framing"));
-            widgets::combo(
-                ui,
-                "crop_combo",
-                options[self.settings.export.crop],
-                width,
-                30.0,
-                |ui| {
-                    for (index, label) in options.iter().enumerate() {
-                        changed |= select_value(ui, &mut self.settings.export.crop, index, label);
-                    }
-                },
-            );
+            widgets::combo(ui, "crop_combo", options[export.crop], width, 30.0, |ui| {
+                for (index, label) in options.iter().enumerate() {
+                    changed |= select_value(ui, &mut export.crop, index, label);
+                }
+            });
         });
-        changed
+        self.commit_export_edit(before, export, changed)
     }
 
     /// Row height shared by the presets and the typed field beside them.
     const LIMIT_ROW_HEIGHT: f32 = 34.0;
 
     fn limit_field(&mut self, ui: &mut egui::Ui) -> bool {
+        let before = self.settings.export.effective();
+        let mut export = before;
         let mut changed = false;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1600,14 +1658,14 @@ impl CutGutApp {
             // caps plus no limit at all (settings index 5, resolved to
             // an infinite target by `target_mb`). A typed custom value
             // (index 4) deselects every preset and lights its own field.
-            let selected = match self.settings.export.limit {
+            let selected = match export.limit {
                 0 => Some(0),
                 1 => Some(1),
                 2 => Some(2),
                 5 => Some(3),
                 _ => None,
             };
-            let active = self.settings.export.limit == 4;
+            let active = export.limit == 4;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 // The presets take the row, the typed value rides at its
@@ -1618,7 +1676,7 @@ impl CutGutApp {
                     Vec2::new(bar_width, Self::LIMIT_ROW_HEIGHT),
                     Layout::top_down(Align::Min),
                     |ui| {
-                        let preset_labels = match self.settings.export.size_unit {
+                        let preset_labels = match export.size_unit {
                             plan::SizeUnit::Megabyte => {
                                 ["10 MB", "20 MB", "50 MB", t(self.lang, "no_limit")]
                             }
@@ -1634,29 +1692,35 @@ impl CutGutApp {
                         );
                         if let Some(index) = picked {
                             let value = [0, 1, 2, 5][index];
-                            if value != self.settings.export.limit {
-                                self.settings.export.limit = value;
+                            if value != export.limit {
+                                export.limit = value;
                                 changed = true;
                             }
                         }
                     },
                 );
-                changed |= self.mb_field(ui, mb_width, active);
+                changed |= self.mb_field(ui, mb_width, active, &mut export);
             });
         });
-        changed
+        self.commit_export_edit(before, export, changed)
     }
 
     /// The typed size cap in the selected unit: the unit is a suffix, the number
     /// is a clipped text edit, so a long entry can never widen the row.
     /// Focusing it selects everything for an instant overwrite, and only
     /// digits get through.
-    fn mb_field(&mut self, ui: &mut egui::Ui, width: f32, active: bool) -> bool {
+    fn mb_field(
+        &mut self,
+        ui: &mut egui::Ui,
+        width: f32,
+        active: bool,
+        export: &mut ExportSettings,
+    ) -> bool {
         let palette = Palette::get(ui);
         let ink = if active { palette.accent } else { palette.text };
         let id = ui.make_persistent_id("mb_limit_edit");
-        let value = self.settings.export.custom_mb.round() as i64;
-        let unit_label = self.settings.export.size_unit.suffix();
+        let value = export.custom_mb.round() as i64;
+        let unit_label = export.size_unit.suffix();
         let mut text = ui
             .data(|data| data.get_temp::<String>(id))
             .unwrap_or_else(|| value.to_string());
@@ -1729,14 +1793,14 @@ impl CutGutApp {
                         text.retain(|c| c.is_ascii_digit());
                         if let Ok(parsed) = text.parse::<u32>() {
                             let clamped = f64::from(parsed.clamp(1, 2000));
-                            if (self.settings.export.custom_mb - clamped).abs() > 0.01 {
-                                self.settings.export.custom_mb = clamped;
+                            if (export.custom_mb - clamped).abs() > 0.01 {
+                                export.custom_mb = clamped;
                                 changed = true;
                             }
                             // Any typed value is the custom cap, even when it
                             // repeats the number that was already stored.
-                            if self.settings.export.limit != 4 {
-                                self.settings.export.limit = 4;
+                            if export.limit != 4 {
+                                export.limit = 4;
                                 changed = true;
                             }
                         }
@@ -1753,23 +1817,48 @@ impl CutGutApp {
 
     fn codec_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
         let options = ["H.264", "HEVC", "AV1"];
+        let descriptions = [
+            t(self.lang, "codec_desc_h264"),
+            t(self.lang, "codec_desc_hevc"),
+            t(self.lang, "codec_desc_av1"),
+        ];
+        let before = self.settings.export.effective();
+        let mut export = before;
         let mut changed = false;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             field_label(ui, t(self.lang, "codec"));
-            let selected = match self.settings.export.codec {
+            let selected = match export.codec {
                 VideoCodec::H264 => 0,
                 VideoCodec::Hevc => 1,
                 VideoCodec::Av1 => 2,
             };
             let mut value = selected;
+            let palette = Palette::get(ui);
             widgets::combo(ui, "codec_combo", options[selected], width, 30.0, |ui| {
+                // Codec descriptions live only in this popup, never in the
+                // main export panel. A little extra width keeps the Polish
+                // descriptions readable instead of crushing them into the
+                // narrow two-column button.
+                ui.set_min_width(300.0);
                 for (index, label) in options.iter().enumerate() {
-                    select_value(ui, &mut value, index, label);
+                    let response = widgets::choice(ui, label, value == index);
+                    let description = ui.add(
+                        egui::Label::new(
+                            RichText::new(descriptions[index])
+                                .size(10.0)
+                                .color(palette.muted),
+                        )
+                        .sense(egui::Sense::click()),
+                    );
+                    if response.clicked() || description.clicked() {
+                        value = index;
+                        ui.close();
+                    }
                 }
             });
             if value != selected {
-                self.settings.export.codec = match value {
+                export.codec = match value {
                     1 => VideoCodec::Hevc,
                     2 => VideoCodec::Av1,
                     _ => VideoCodec::H264,
@@ -1777,7 +1866,7 @@ impl CutGutApp {
                 changed = true;
             }
         });
-        changed
+        self.commit_export_edit(before, export, changed)
     }
 
     fn engine_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
@@ -1787,6 +1876,8 @@ impl CutGutApp {
             t(self.lang, "cpu_hq"),
             t(self.lang, "cpu_fast"),
         ];
+        let before = self.settings.export.effective();
+        let mut export = before;
         let mut changed = false;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1794,17 +1885,17 @@ impl CutGutApp {
             widgets::combo(
                 ui,
                 "engine_combo",
-                options[self.settings.export.engine],
+                options[export.engine],
                 width,
                 30.0,
                 |ui| {
                     for (index, label) in options.iter().enumerate() {
-                        changed |= select_value(ui, &mut self.settings.export.engine, index, label);
+                        changed |= select_value(ui, &mut export.engine, index, label);
                     }
                 },
             );
         });
-        changed
+        self.commit_export_edit(before, export, changed)
     }
 
     fn format_field(&mut self, ui: &mut egui::Ui, width: f32) -> bool {
@@ -1815,6 +1906,8 @@ impl CutGutApp {
             "Opus (smallest)",
             "MP3",
         ];
+        let before = self.settings.export.effective();
+        let mut export = before;
         let mut changed = false;
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1822,17 +1915,17 @@ impl CutGutApp {
             widgets::combo(
                 ui,
                 "format_combo",
-                labels[self.settings.export.format],
+                labels[export.format],
                 width,
                 30.0,
                 |ui| {
                     for (index, label) in labels.iter().enumerate() {
-                        changed |= select_value(ui, &mut self.settings.export.format, index, label);
+                        changed |= select_value(ui, &mut export.format, index, label);
                     }
                 },
             );
         });
-        changed
+        self.commit_export_edit(before, export, changed)
     }
 
     /// Track ordinals the user picked for the export. `None` keeps the

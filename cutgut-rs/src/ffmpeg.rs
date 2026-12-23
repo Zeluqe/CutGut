@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::i18n;
-use crate::plan::{self, AudioPlan, AudioTrackMode, CropBox, Plan, SizeUnit, VideoCodec};
+use crate::plan::{
+    self, AudioPlan, AudioTrackMode, CropBox, Plan, SizeUnit, VideoCodec, VideoInfo,
+};
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// `BELOW_NORMAL_PRIORITY_CLASS`: the process runs only on scheduler
@@ -745,6 +747,94 @@ pub struct ResolvedEncoder {
     pub fallback_reason: Option<String>,
 }
 
+/// Preset mode used by the Discord export profile. It keeps the public
+/// encoding entry point stable while selecting the Discord-specific resolver.
+pub const DISCORD_PRESET_MODE: &str = "discord";
+
+/// Resolves Discord's hardware-first codec chain. The requested codec is
+/// tried first (NVENC, then AMF), followed by the remaining codecs in
+/// AV1 → HEVC → H.264 order. CPU encoders are probed only after every
+/// hardware candidate has failed.
+fn resolve_discord_encoder_with<F>(codec: VideoCodec, mut supports: F) -> ResolvedEncoder
+where
+    F: FnMut(&str) -> bool,
+{
+    // Keep the user's codec as the first choice, then use the Discord
+    // priority AV1 -> HEVC -> H.264 for hardware fallbacks. In particular,
+    // an unavailable AV1 NVENC/AMF must not make us probe libsvtav1 before
+    // trying the hardware HEVC and H.264 encoders.
+    let mut order = vec![codec];
+    for candidate in [VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264] {
+        if !order.contains(&candidate) {
+            order.push(candidate);
+        }
+    }
+
+    for candidate in &order {
+        for vendor in ["nvenc", "amf"] {
+            let name = match (candidate, vendor) {
+                (VideoCodec::Av1, "nvenc") => "av1_nvenc",
+                (VideoCodec::Av1, "amf") => "av1_amf",
+                (VideoCodec::Hevc, "nvenc") => "hevc_nvenc",
+                (VideoCodec::Hevc, "amf") => "hevc_amf",
+                (VideoCodec::H264, "nvenc") => "h264_nvenc",
+                (VideoCodec::H264, "amf") => "h264_amf",
+                _ => unreachable!(),
+            };
+            if supports(name) {
+                let switched = candidate != &codec;
+                return resolved(
+                    name,
+                    *candidate,
+                    true,
+                    switched,
+                    switched.then(|| {
+                        format!(
+                            "Requested {} hardware encoder unavailable — using {} ({name}).",
+                            codec.upper(),
+                            candidate.upper()
+                        )
+                    }),
+                );
+            }
+        }
+    }
+
+    // CPU encoders are deliberately probed only after every hardware
+    // candidate above has failed. Try the requested codec first, then the
+    // same AV1 -> HEVC -> H.264 priority, so a missing AV1 CPU encoder does
+    // not hide a usable HEVC/H.264 fallback.
+    for candidate in &order {
+        let name = match candidate {
+            VideoCodec::Av1 => "libsvtav1",
+            VideoCodec::Hevc => "libx265",
+            VideoCodec::H264 => "libx264",
+        };
+        if supports(name) {
+            return resolved(
+                name,
+                *candidate,
+                false,
+                true,
+                Some(format!(
+                    "No hardware NVENC/AMF encoder available for Discord — using CPU ({name})."
+                )),
+            );
+        }
+    }
+    resolved(
+        "libx264",
+        VideoCodec::H264,
+        false,
+        true,
+        Some("No hardware NVENC/AMF encoder available for Discord — using CPU H.264.".into()),
+    )
+}
+
+pub fn resolve_discord_encoder(codec: VideoCodec) -> ResolvedEncoder {
+    resolve_discord_encoder_with(codec, test_encoder_support)
+}
+
 pub fn resolve_encoder(codec: VideoCodec, speed: &str, prefer_hardware: bool) -> ResolvedEncoder {
     let _ = speed;
 
@@ -985,6 +1075,11 @@ fn trim_is_exact(path: &Path, expected_s: f64, fps: f64) -> bool {
     start.abs() <= tolerance && (duration - expected_s).abs() <= tolerance
 }
 
+/// Timestamp normalization shared by every AAC/Opus encoding path. It is
+/// deliberately channel-layout neutral: mono stays mono and stereo stays
+/// stereo; only the mix graph requests an explicit stereo downmix.
+const AUDIO_PTS_NORMALIZE: &str = "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS";
+
 pub fn build_audio_stream_args(has_audio: bool, a_kbps: i32) -> Vec<String> {
     if has_audio && a_kbps > 0 {
         vec![
@@ -1001,6 +1096,8 @@ pub fn build_audio_stream_args(has_audio: bool, a_kbps: i32) -> Vec<String> {
             // the stereo bitrate audibly wrecks the sound.
             "-ac".into(),
             "2".into(),
+            "-af".into(),
+            AUDIO_PTS_NORMALIZE.into(),
         ]
     } else {
         vec!["-map".into(), "0:v:0".into(), "-an".into()]
@@ -1008,8 +1105,8 @@ pub fn build_audio_stream_args(has_audio: bool, a_kbps: i32) -> Vec<String> {
 }
 
 /// Whether any aligned gain is off the recorded level (100%), beyond a
-/// whisper of tolerance — at exactly 100% every mapping below stays
-/// byte-identical to the historical no-gains behaviour.
+/// whisper of tolerance. Timestamp normalization is independent of this
+/// decision and is applied even when every gain is exactly 100%.
 fn gains_active(gains: Option<&[f32]>) -> bool {
     gains.is_some_and(|gains| gains.iter().any(|gain| (gain - 100.0).abs() > 0.01))
 }
@@ -1033,17 +1130,53 @@ fn gain_literal(percent: f32) -> String {
     }
 }
 
-/// `[0:a:N]volume=<gain>[agN]` segments for every selected track, joined
-/// by `;`. Every track gets a segment (100% → `volume=1`) so the graph
-/// is uniform whenever any gain is off 100 — a level change can never
-/// stream-copy, the audio always passes through the filter.
+/// Channel counts in output-stream order for a selected set of inputs.
+/// Missing metadata keeps the legacy behaviour instead of guessing a layout.
+fn selected_audio_channels(video_info: &VideoInfo, selected: &[u32]) -> Vec<u32> {
+    selected
+        .iter()
+        .map(|ordinal| {
+            video_info
+                .audio_streams
+                .iter()
+                .find(|stream| stream.ordinal == *ordinal)
+                .map(|stream| stream.channels)
+                .or_else(|| (*ordinal == 0).then_some(video_info.audio_channels))
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+/// AAC/MP4 does not benefit from an arbitrary 7.1 recorder stream. Downmix
+/// only inputs that actually have more than two channels; mono and stereo
+/// selections keep their existing layout. A global `-ac 2` (the single-track
+/// and mixed paths) already covers every output and needs no per-stream option.
+fn downmix_multichannel_outputs(args: &mut Vec<String>, channels: &[u32]) {
+    if args
+        .windows(2)
+        .any(|pair| pair[0] == "-ac" && pair[1] == "2")
+    {
+        return;
+    }
+    for (index, count) in channels.iter().enumerate() {
+        if *count > 2 {
+            args.extend([format!("-ac:a:{index}"), "2".into()]);
+        }
+    }
+}
+
+/// `[0:a:N]<PTS normalization>,volume=<gain>[agN]` segments for every
+/// selected track, joined by `;`. Every track gets a segment (100% →
+/// `volume=1`) so the graph is uniform whenever any gain is off 100 — a
+/// level change can never stream-copy, the audio always passes through the
+/// filter.
 fn audio_gain_chain(selected: &[u32], gains: Option<&[f32]>) -> String {
     selected
         .iter()
         .enumerate()
         .map(|(index, ordinal)| {
             format!(
-                "[0:a:{ordinal}]volume={}[ag{index}]",
+                "[0:a:{ordinal}]{AUDIO_PTS_NORMALIZE},volume={}[ag{index}]",
                 gain_literal(gain_at(gains, index))
             )
         })
@@ -1057,9 +1190,10 @@ fn audio_gain_chain(selected: &[u32], gains: Option<&[f32]>) -> String {
 /// point; this stays the separate-track (and historical) mapping.
 ///
 /// `selected` holds audio stream ordinals (`0:a:N`). A single first track
-/// keeps the exact legacy mapping (stereo downmix); with several tracks each
-/// track keeps its own layout (a mono microphone stays mono) and receives the
-/// full per-track bitrate. An empty selection exports silently.
+/// keeps the legacy stereo mapping, with timestamp normalization before AAC;
+/// with several tracks each track keeps its own layout (a mono microphone
+/// stays mono) and receives the full per-track bitrate. An empty selection
+/// exports silently.
 pub fn build_audio_stream_args_selected(
     selected: &[u32],
     total_kbps: i32,
@@ -1071,10 +1205,17 @@ pub fn build_audio_stream_args_selected(
     if selected == [0] {
         let mut args = build_audio_stream_args(true, total_kbps);
         if gains_active(gains) {
-            args.extend([
-                "-filter:a".into(),
-                format!("volume={}", gain_literal(gain_at(gains, 0))),
-            ]);
+            let filter = format!(
+                "{AUDIO_PTS_NORMALIZE},volume={}",
+                gain_literal(gain_at(gains, 0))
+            );
+            // build_audio_stream_args already supplies the timestamp filter;
+            // replace it rather than adding a second -af option.
+            if let Some(index) = args.iter().position(|arg| arg == "-af") {
+                args[index + 1] = filter;
+            } else {
+                args.extend(["-af".into(), filter]);
+            }
         }
         return args;
     }
@@ -1098,37 +1239,60 @@ pub fn build_audio_stream_args_selected(
         "-b:a".to_string(),
         format!("{per_stream}k"),
     ]);
+    if !gains_active(gains) {
+        // With no per-input graph, -af applies the same normalization to
+        // every selected output stream. Gain graphs normalize each input
+        // inside audio_gain_chain instead.
+        args.extend(["-af".into(), AUDIO_PTS_NORMALIZE.into()]);
+    }
     args
 }
 
+/// Normalize each recorder input before it reaches `amix`. Recorder clips can
+/// contain negative AAC priming timestamps, multichannel process-loopback
+/// streams and gaps between capture sessions. Starting every input at PTS 0
+/// and converting it to stereo keeps those timeline irregularities away from
+/// the mixer and the AAC/MP4 muxer.
+const AUDIO_MIX_INPUT_NORMALIZE: &str =
+    "aresample=async=1:first_pts=0,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo";
+
+/// One normalized input for the mix graph. Gains are applied after the
+/// timeline/layout conversion so a gain change cannot reintroduce bad PTS.
+fn audio_mix_input_chain(selected: &[u32], gains: Option<&[f32]>) -> String {
+    selected
+        .iter()
+        .enumerate()
+        .map(|(index, ordinal)| {
+            format!(
+                "[0:a:{ordinal}]{AUDIO_MIX_INPUT_NORMALIZE},volume={}[am{index}]",
+                gain_literal(gain_at(gains, index))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
 /// Filter graph summing `selected` (`0:a:N`) tracks into `[aout]`.
-/// With any gain off 100%, every track passes through its own `volume`
-/// filter first (see `audio_gain_chain`); otherwise the historical
-/// direct-to-amix graph is kept. `apad` fills a shorter tail with silence and
-/// `atrim` prevents a longer input from outliving the requested video duration.
+/// Every input is normalized and downmixed before `amix`; `normalize=0`
+/// preserves the user's balance and the limiter prevents clipping.
+///
+/// `apad` must have a finite target. Plain `apad` is an infinite source: when
+/// a caller uses input `-to` without an output `-t`, `atrim` can be starved by
+/// the resulting timestamp overflow and FFmpeg writes audio until it runs out
+/// of memory. `whole_dur` makes the padding self-limiting, while the output
+/// `-t` added by the callers is a second, independent bound.
 fn audio_mix_filter(selected: &[u32], gains: Option<&[f32]>, dur_s: f64) -> String {
-    let pad_trim = format!(",apad,atrim=duration={dur_s:.3}");
-    if gains_active(gains) {
-        let labels: String = selected
-            .iter()
-            .enumerate()
-            .map(|(index, _)| format!("[ag{index}]"))
-            .collect();
-        format!(
-            "{};{labels}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.99:level=0{pad_trim}[aout]",
-            audio_gain_chain(selected, gains),
-            selected.len()
-        )
-    } else {
-        let inputs: String = selected
-            .iter()
-            .map(|ordinal| format!("[0:a:{ordinal}]"))
-            .collect();
-        format!(
-            "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.99:level=0{pad_trim}[aout]",
-            selected.len()
-        )
-    }
+    let inputs = audio_mix_input_chain(selected, gains);
+    let labels: String = selected
+        .iter()
+        .enumerate()
+        .map(|(index, _)| format!("[am{index}]"))
+        .collect();
+    let pad_trim = format!(",apad=whole_dur={dur_s:.3},atrim=duration={dur_s:.3}");
+    format!(
+        "{inputs};{labels}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.99:level=0{pad_trim}[aout]",
+        selected.len()
+    )
 }
 
 /// Mode-aware audio mapping for a video export. `Separate` (and a single
@@ -1836,6 +2000,9 @@ pub fn encode_video_with_game(
     )
 }
 
+/// Encodes with the normal resolver. Kept as the stable public entry point;
+/// callers that already have a plan can use
+/// [`encode_video_with_game_mode_and_encoder`] to reuse its exact choice.
 #[allow(clippy::too_many_arguments)]
 pub fn encode_video_with_game_mode(
     input_path: &str,
@@ -1853,6 +2020,49 @@ pub fn encode_video_with_game_mode(
     include_audio: Option<&[u32]>,
     include_audio_gains: Option<&[f32]>,
     audio_mode: AudioTrackMode,
+    progress: &mut dyn FnMut(&ProgressUpdate),
+    cancel: &CancellationToken,
+) -> Result<PathBuf, String> {
+    encode_video_with_game_mode_and_encoder(
+        input_path,
+        output_path,
+        start_s,
+        end_s,
+        target_mb,
+        unit,
+        preset_mode,
+        codec,
+        speed,
+        prefer_hardware,
+        crop_box,
+        game,
+        include_audio,
+        include_audio_gains,
+        audio_mode,
+        None,
+        progress,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn encode_video_with_game_mode_and_encoder(
+    input_path: &str,
+    output_path: &str,
+    start_s: f64,
+    end_s: f64,
+    target_mb: f64,
+    unit: SizeUnit,
+    preset_mode: &str,
+    codec: Option<VideoCodec>,
+    speed: &str,
+    prefer_hardware: Option<bool>,
+    crop_box: Option<&CropBox>,
+    game: Option<&str>,
+    include_audio: Option<&[u32]>,
+    include_audio_gains: Option<&[f32]>,
+    audio_mode: AudioTrackMode,
+    resolved_encoder: Option<&ResolvedEncoder>,
     progress: &mut dyn FnMut(&ProgressUpdate),
     cancel: &CancellationToken,
 ) -> Result<PathBuf, String> {
@@ -1893,24 +2103,29 @@ pub fn encode_video_with_game_mode(
     }
 
     let codec_choice = actual_codec_choice.unwrap_or(VideoCodec::H264);
-    let resolved = resolve_encoder(codec_choice, &speed_choice, prefer_hw);
+    let resolved = if let Some(resolved) = resolved_encoder {
+        // Reuse the plan's exact choice when the caller already calculated it.
+        resolved.clone()
+    } else if preset_mode.eq_ignore_ascii_case(DISCORD_PRESET_MODE) {
+        resolve_discord_encoder(codec_choice)
+    } else {
+        resolve_encoder(codec_choice, &speed_choice, prefer_hw)
+    };
     let encoder_name = resolved.encoder_name.clone();
     let actual_codec = resolved.codec;
 
-    let mut plan: Plan = plan::calculate_plan_with_audio(
+    let mut plan: Plan = plan::calculate_plan_with_audio_and_encoder(
         &video_info,
         start_s,
         end_s,
         target_mb,
         unit,
-        actual_codec,
-        &speed_choice,
-        prefer_hw,
         input_path,
         i18n::lang_code(),
         crop_box,
         include_audio,
         audio_mode,
+        &resolved,
     )?;
     plan.include_audio_gains = include_audio_gains.map(|gains| gains.to_vec());
 
@@ -1976,7 +2191,10 @@ pub fn encode_video_with_game_mode(
                 (Some(selected), AudioTrackMode::Mix) if selected.len() > 1 => Some(selected),
                 _ => None,
             };
-            let codec_args: Vec<String> = if let Some(selected) = mix_selected {
+            let remux_selected = plan.include_audio.clone().unwrap_or_else(|| vec![0]);
+            let remux_channels = selected_audio_channels(&video_info, &remux_selected);
+            let remux_needs_reencode = remux_channels.iter().any(|channels| *channels > 2);
+            let mut codec_args: Vec<String> = if let Some(selected) = mix_selected {
                 vec![
                     "-map".into(),
                     "0:v:0".into(),
@@ -1995,10 +2213,10 @@ pub fn encode_video_with_game_mode(
                 ]
             } else if let Some(selected) = &plan.include_audio {
                 let gains = plan.include_audio_gains.as_deref();
-                if !selected.is_empty() && gains_active(gains) {
-                    // A volume off 100% cannot stream-copy: only the
-                    // audio is re-encoded, through per-track volume
-                    // filters; the video still stays a copy.
+                if !selected.is_empty() && (gains_active(gains) || remux_needs_reencode) {
+                    // A volume change or a multichannel input cannot be
+                    // stream-copied safely: re-encode only the audio through
+                    // per-track filters; the video still stays a copy.
                     let per_stream = a_kbps;
                     let mut args = vec![
                         "-map".to_string(),
@@ -2040,17 +2258,14 @@ pub fn encode_video_with_game_mode(
             } else {
                 vec!["-c".to_string(), "copy".to_string()]
             };
+            downmix_multichannel_outputs(&mut codec_args, &remux_channels);
 
-            let mut args: Vec<String> = vec![
-                "-y".into(),
-                "-hide_banner".into(),
-                "-ss".into(),
-                start_s.to_string(),
-                "-to".into(),
-                end_s.to_string(),
-                "-i".into(),
-                input_path.to_string(),
-            ];
+            let mut args: Vec<String> = vec!["-y".into(), "-hide_banner".into()];
+            // Use an output duration, not input-side `-to`. In particular the
+            // mixed-audio graph contains apad; an unbounded output lets that
+            // filter run away when the input timestamps start at a negative
+            // AAC priming offset.
+            args.extend(video_trim_args(input_path, start_s, dur_s));
             args.extend(codec_args);
             args.extend(mux_args.iter().cloned());
 
@@ -2121,7 +2336,7 @@ pub fn encode_video_with_game_mode(
         } else {
             Vec::new()
         };
-        let audio_args = if has_audio {
+        let mut audio_args = if has_audio {
             build_audio_stream_args_for_mode(
                 plan.include_audio.as_deref().unwrap_or(&[0]),
                 a_kbps,
@@ -2132,6 +2347,11 @@ pub fn encode_video_with_game_mode(
         } else {
             build_audio_stream_args(false, a_kbps)
         };
+        if has_audio {
+            let selected = plan.include_audio.clone().unwrap_or_else(|| vec![0]);
+            let channels = selected_audio_channels(&video_info, &selected);
+            downmix_multichannel_outputs(&mut audio_args, &channels);
+        }
 
         let mut current_vkbps = plan.video_kbps;
         let max_attempts = 3i32;
@@ -2390,6 +2610,7 @@ pub fn encode_audio_mode(
         bitrate_kbps,
     )?;
     plan.include_audio = include_audio.map(|selected| selected.to_vec());
+    plan::validate_audio_stream_selection(&video_info, include_audio)?;
     plan.include_audio_gains = include_audio_gains.map(|gains| gains.to_vec());
     plan.audio_mode = audio_mode;
     if !plan.has_audio {
@@ -2433,7 +2654,7 @@ pub fn encode_audio_mode(
     let single_gain_filter =
         (mix_filter.is_none() && (first_gain - 100.0).abs() > 0.01).then(|| {
             format!(
-                "[0:a:{}]volume={}[aout]",
+                "[0:a:{}]{AUDIO_PTS_NORMALIZE},volume={}[aout]",
                 selected[0],
                 gain_literal(first_gain)
             )
@@ -2452,13 +2673,11 @@ pub fn encode_audio_mode(
                 "-hide_banner".into(),
                 "-progress".into(),
                 "pipe:1".into(),
-                "-ss".into(),
-                start_s.to_string(),
-                "-to".into(),
-                end_s.to_string(),
-                "-i".into(),
-                input_path.to_string(),
             ];
+            // Keep the same output-duration bound as video exports. The mix
+            // filter is finite on its own too, but `-t` also covers single
+            // track exports and protects against future filter changes.
+            args.extend(video_trim_args(input_path, start_s, dur_s));
             if let Some(filter) = &mix_filter {
                 args.extend([
                     "-filter_complex".into(),
@@ -2475,6 +2694,9 @@ pub fn encode_audio_mode(
                 ]);
             } else {
                 args.extend(["-map".into(), audio_map.clone()]);
+                // The plain audio-only mapping has no filter graph yet;
+                // normalize its timestamps before the AAC/Opus encoder.
+                args.extend(["-af".into(), AUDIO_PTS_NORMALIZE.into()]);
             }
             args.extend([
                 "-vn".into(),
@@ -2488,6 +2710,11 @@ pub fn encode_audio_mode(
             if mix_filter.is_some() {
                 args.extend(["-ac".into(), "2".into()]);
             }
+            // Audio-only exports contain one output stream: either the mix
+            // (already stereo) or the first selected track. Downmix that
+            // track when its source is multichannel, without changing mono.
+            let output_channels = selected_audio_channels(&video_info, &selected[..1]);
+            downmix_multichannel_outputs(&mut args, &output_channels);
             if fmt == "opus" {
                 args.extend(["-vbr".into(), "on".into()]);
             }
@@ -2715,6 +2942,62 @@ mod tests {
         // With nothing specific, the trailer or the last line still speaks.
         assert_eq!(probe_failure_reason("something broke\n"), "something broke");
         assert_eq!(probe_failure_reason("  "), "ffmpeg gave no reason");
+    }
+
+    #[test]
+    fn discord_resolver_uses_hardware_before_av1_cpu_fallback() {
+        let mut probed = Vec::new();
+        let resolved = resolve_discord_encoder_with(VideoCodec::Av1, |name| {
+            probed.push(name.to_string());
+            name == "hevc_amf"
+        });
+        assert_eq!(resolved.encoder_name, "hevc_amf");
+        assert_eq!(resolved.codec, VideoCodec::Hevc);
+        assert!(resolved.is_hardware);
+        assert!(resolved.is_fallback);
+        assert_eq!(probed, ["av1_nvenc", "av1_amf", "hevc_nvenc", "hevc_amf"]);
+        assert!(!probed.iter().any(|name| name == "libsvtav1"));
+    }
+
+    #[test]
+    fn discord_resolver_keeps_av1_amf_ahead_of_other_codecs() {
+        let mut probed = Vec::new();
+        let resolved = resolve_discord_encoder_with(VideoCodec::Av1, |name| {
+            probed.push(name.to_string());
+            name == "av1_amf"
+        });
+        assert_eq!(resolved.encoder_name, "av1_amf");
+        assert_eq!(resolved.codec, VideoCodec::Av1);
+        assert!(!resolved.is_fallback);
+        assert_eq!(probed, ["av1_nvenc", "av1_amf"]);
+    }
+
+    #[test]
+    fn discord_resolver_probes_cpu_only_after_all_hardware_candidates() {
+        let mut probed = Vec::new();
+        let resolved = resolve_discord_encoder_with(VideoCodec::Av1, |name| {
+            probed.push(name.to_string());
+            name == "libsvtav1"
+        });
+        assert_eq!(resolved.encoder_name, "libsvtav1");
+        assert!(!resolved.is_hardware);
+        assert!(resolved.is_fallback);
+        assert!(resolved
+            .fallback_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("No hardware NVENC/AMF")));
+        assert_eq!(
+            &probed[..6],
+            [
+                "av1_nvenc",
+                "av1_amf",
+                "hevc_nvenc",
+                "hevc_amf",
+                "h264_nvenc",
+                "h264_amf",
+            ]
+        );
+        assert_eq!(probed[6], "libsvtav1");
     }
 
     #[test]
@@ -3055,6 +3338,7 @@ mod tests {
     #[test]
     fn selected_audio_tracks_keep_the_full_bitrate() {
         let both = build_audio_stream_args_selected(&[0, 1], 256, None).join(" ");
+        assert!(both.contains(AUDIO_PTS_NORMALIZE), "{both}");
         assert!(both.contains("-map 0:a:0"), "{both}");
         assert!(both.contains("-map 0:a:1"), "{both}");
         assert!(both.contains("-b:a 256k"), "{both}");
@@ -3082,11 +3366,12 @@ mod tests {
                 .join(" ");
         assert!(mixed.contains("-map 0:v:0"), "{mixed}");
         assert!(
-            mixed.contains("[0:a:1][0:a:2][0:a:3]amix=inputs=3:duration=longest"),
+            mixed.contains("[am0][am1][am2]amix=inputs=3:duration=longest"),
             "{mixed}"
         );
+        assert!(mixed.contains(AUDIO_MIX_INPUT_NORMALIZE), "{mixed}");
         assert!(
-            mixed.contains(",apad,atrim=duration=10.000[aout]"),
+            mixed.contains(",apad=whole_dur=10.000,atrim=duration=10.000[aout]"),
             "{mixed}"
         );
         assert!(mixed.contains("-map [aout]"), "{mixed}");
@@ -3121,6 +3406,11 @@ mod tests {
                 "{filter}"
             );
             assert!(filter.contains("alimiter=limit=0.99:level=0"), "{filter}");
+            assert!(filter.contains("aresample=async=1:first_pts=0"), "{filter}");
+            assert!(filter.contains("asetpts=PTS-STARTPTS"), "{filter}");
+            assert!(filter.contains("channel_layouts=stereo"), "{filter}");
+            assert!(filter.contains("apad=whole_dur=2.000"), "{filter}");
+            assert!(!filter.contains(",apad,"), "{filter}");
         }
     }
 
@@ -3183,15 +3473,16 @@ mod tests {
             10.0,
         )
         .join(" ");
-        assert!(mixed.contains("[0:a:1]volume=0.5[ag0]"), "{mixed}");
-        assert!(mixed.contains("[0:a:2]volume=1[ag1]"), "{mixed}");
-        assert!(mixed.contains("[0:a:3]volume=1.5[ag2]"), "{mixed}");
+        assert!(mixed.contains("volume=0.5[am0]"), "{mixed}");
+        assert!(mixed.contains("volume=1[am1]"), "{mixed}");
+        assert!(mixed.contains("volume=1.5[am2]"), "{mixed}");
         assert!(
-            mixed.contains("[ag0][ag1][ag2]amix=inputs=3:duration=longest"),
+            mixed.contains("[am0][am1][am2]amix=inputs=3:duration=longest"),
             "{mixed}"
         );
+        assert!(mixed.contains(AUDIO_MIX_INPUT_NORMALIZE), "{mixed}");
         assert!(
-            mixed.contains(",apad,atrim=duration=10.000[aout]"),
+            mixed.contains(",apad=whole_dur=10.000,atrim=duration=10.000[aout]"),
             "{mixed}"
         );
         assert!(mixed.contains("-map [aout]"), "{mixed}");
@@ -3207,22 +3498,25 @@ mod tests {
             10.0,
         )
         .join(" ");
-        assert!(
-            separate.contains("-filter_complex [0:a:1]volume=0.5[ag0];[0:a:2]volume=1[ag1]"),
-            "{separate}"
-        );
+        assert!(separate.contains("volume=0.5[ag0]"), "{separate}");
+        assert!(separate.contains("volume=1[ag1]"), "{separate}");
+        assert!(separate.contains(AUDIO_PTS_NORMALIZE), "{separate}");
         assert!(separate.contains("-map [ag0]"), "{separate}");
         assert!(separate.contains("-map [ag1]"), "{separate}");
         assert!(separate.contains("-b:a 256k"), "{separate}");
         assert!(!separate.contains("-map 0:a:"), "{separate}");
 
-        // A single lowered first track rides the legacy mapping plus
-        // a simple `-filter:a` volume.
+        // A single lowered first track rides the legacy mapping plus a
+        // normalized `-af` gain filter (not a second timestamp filter).
         let single = build_audio_stream_args_selected(&[0], 128, Some(&[50.0])).join(" ");
-        assert!(single.contains("-filter:a volume=0.5"), "{single}");
+        assert!(single.contains("-af"), "{single}");
+        assert!(
+            single.contains("asetpts=PTS-STARTPTS,volume=0.5"),
+            "{single}"
+        );
         assert!(single.contains("-map 0:a:0?"), "{single}");
 
-        // No gains (or all exactly 100%) keep the historical mappings.
+        // No gains (or all exactly 100%) keep the same mapping.
         assert_eq!(
             build_audio_stream_args_for_mode(
                 &[1, 2, 3],
@@ -3244,9 +3538,171 @@ mod tests {
         let args = build_audio_stream_args(true, 128).join(" ");
         assert!(args.contains("-ac 2"), "{args}");
         assert!(args.contains("-c:a aac"));
+        assert!(args.contains(AUDIO_PTS_NORMALIZE), "{args}");
         assert!(!build_audio_stream_args(false, 128)
             .join(" ")
             .contains("-ac"));
+    }
+
+    #[test]
+    fn only_multichannel_separate_outputs_are_downmixed() {
+        let mut args = build_audio_stream_args_selected(&[0, 1, 2], 128, None);
+        downmix_multichannel_outputs(&mut args, &[1, 8, 2]);
+        let joined = args.join(" ");
+        assert!(joined.contains("-ac:a:1 2"), "{joined}");
+        assert!(!joined.contains("-ac:a:0 2"), "{joined}");
+        assert!(!joined.contains("-ac:a:2 2"), "{joined}");
+
+        let mut mono = build_audio_stream_args_selected(&[0], 128, None);
+        downmix_multichannel_outputs(&mut mono, &[1]);
+        assert!(!mono.join(" ").contains("-ac:a:0"));
+
+        // The single-track builder already emits global -ac 2; do not add a
+        // second, conflicting per-stream option.
+        let mut single = build_audio_stream_args(true, 128);
+        let before = single.clone();
+        downmix_multichannel_outputs(&mut single, &[8]);
+        assert_eq!(single, before);
+    }
+
+    #[test]
+    fn mixed_padding_is_bounded_with_irregular_multichannel_input() {
+        if !ffmpeg_ready()
+            || !supports_filter("aresample")
+            || !supports_filter("aformat")
+            || !supports_filter("apad")
+        {
+            eprintln!("ffmpeg filters missing, skipping timestamp regression test");
+            return;
+        }
+        let dir = scratch("mixed-timestamps");
+        let input = dir.join("uneven.mkv");
+        let fixture: Vec<String> = [
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=24:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=0.5",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=channel_layout=7.1:sample_rate=48000",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-map",
+            "2:a:0",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-t",
+            "2",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .chain([input.to_string_lossy().into_owned()])
+        .collect();
+        let built = run_process(&ffmpeg_path(), &fixture).expect("build timestamp fixture");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+
+        // Deliberately omit output -t: this is the old remux/audio-only shape
+        // that turned plain apad into an infinite audio stream. whole_dur must
+        // make the filter finite even without that second line of defence.
+        let out = dir.join("mixed.mp4");
+        let args: Vec<String> = vec![
+            "-y".into(),
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "warning".into(),
+            "-ss".into(),
+            "0".into(),
+            "-to".into(),
+            "2".into(),
+            "-i".into(),
+            input.to_string_lossy().into_owned(),
+            "-map".into(),
+            "0:v:0".into(),
+            "-filter_complex".into(),
+            audio_mix_filter(&[0, 1], None, 2.0),
+            "-map".into(),
+            "[aout]".into(),
+            "-c:v".into(),
+            "copy".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "96k".into(),
+            "-ac".into(),
+            "2".into(),
+            "-movflags".into(),
+            "+faststart".into(),
+            "-f".into(),
+            "mp4".into(),
+            out.to_string_lossy().into_owned(),
+        ];
+        let output = run_process_timeout(&ffmpeg_path(), &args, Duration::from_secs(15))
+            .expect("timestamp regression ffmpeg");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let info = crate::media::probe_video_strict(&out.to_string_lossy()).expect("probe mix");
+        assert_eq!(info.audio_streams.len(), 1);
+        assert_eq!(info.audio_channels, 2, "7.1 input must be downmixed");
+        let (_, duration) = crate::media::content_span(&out.to_string_lossy()).expect("span");
+        assert!((duration - 2.0).abs() < 0.2, "duration {duration}");
+        assert!(
+            std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) < 5_000_000,
+            "audio padding grew without bound"
+        );
+
+        // The same fixture through the application's separate-track path:
+        // mono stays mono, while the 7.1 track is re-encoded as stereo rather
+        // than being copied into MP4 with an incompatible layout.
+        let separate = dir.join("separate.mp4");
+        let mut progress = |_: &ProgressUpdate| {};
+        encode_video_with_game_mode(
+            &input.to_string_lossy(),
+            &separate.to_string_lossy(),
+            0.0,
+            2.0,
+            5.0,
+            SizeUnit::Megabyte,
+            "cpu_balanced",
+            Some(VideoCodec::H264),
+            "balanced",
+            Some(false),
+            None,
+            None,
+            Some(&[0, 1]),
+            None,
+            AudioTrackMode::Separate,
+            &mut progress,
+            &CancellationToken::new(),
+        )
+        .expect("separate multichannel export");
+        let separate_info =
+            crate::media::probe_video_strict(&separate.to_string_lossy()).expect("probe separate");
+        assert_eq!(separate_info.audio_streams.len(), 2);
+        assert_eq!(separate_info.audio_streams[0].channels, 1);
+        assert_eq!(separate_info.audio_streams[1].channels, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// End-to-end checks that need a real ffmpeg: they build a tiny clip and run

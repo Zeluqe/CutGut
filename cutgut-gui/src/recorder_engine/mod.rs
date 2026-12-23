@@ -369,6 +369,13 @@ pub(super) fn unix_micros_now() -> i64 {
 // ---------------------------------------------------------------------------
 // Capture engine state shared between the window thread and workers.
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ForegroundSample {
+    pub at_us: i64,
+    pub pid: u32,
+    pub label: String,
+}
+
 struct Engine {
     config: RecorderConfig,
     codec: String,
@@ -451,6 +458,10 @@ struct Shared {
     /// window to the last bundle (which shifted audio forward by every
     /// gap inside the clip).
     segment_timings: Mutex<Vec<clipcap::SegmentTiming>>,
+    /// Foreground observations used to label a clip by its longest-lived
+    /// application rather than by whichever window happens to be active at
+    /// assembly time. Samples are change points, not per-frame work.
+    foreground_samples: Mutex<Vec<ForegroundSample>>,
     /// In-RAM replay buffer of sealed video bundles, ascending by
     /// index (front = oldest). The reader thread appends and prunes;
     /// assembly snapshots the `Arc` payloads it needs. Nothing here
@@ -475,6 +486,38 @@ struct Shared {
 
 fn engine_log(message: &str) {
     crate::log::write("recorder", message);
+}
+
+/// Records a foreground change point for clip labeling. CutGut's own window
+/// and empty process names are ignored: returning to the editor must not
+/// replace the application that was actually being recorded. Only changes
+/// are stored; the last observation remains valid until the next one.
+fn record_foreground_sample(shared: &Shared, at_us: i64, keep_us: i64) {
+    let (pid, label) = foreground_label();
+    if pid == std::process::id() || label.trim().is_empty() {
+        return;
+    }
+    let mut samples = shared.foreground_samples.lock().unwrap();
+    if samples
+        .last()
+        .is_some_and(|last| last.pid == pid && last.label == label)
+    {
+        return;
+    }
+    samples.push(ForegroundSample { at_us, pid, label });
+    samples.sort_by_key(|sample| sample.at_us);
+
+    // Keep one sample before the retention boundary so an interval that
+    // starts before the oldest retained sample still has a label.
+    let cutoff = at_us.saturating_sub(keep_us.max(0));
+    let first_retained = samples
+        .iter()
+        .position(|sample| sample.at_us >= cutoff)
+        .unwrap_or(samples.len());
+    let keep_from = first_retained.saturating_sub(1);
+    if keep_from > 0 {
+        samples.drain(..keep_from);
+    }
 }
 
 fn unix_now() -> i64 {
@@ -593,6 +636,7 @@ fn start_engine_inner(shared: Arc<Shared>) {
             shared.failed_session_starts.lock().unwrap().clear();
             *shared.buffer_target_resolution.lock().unwrap() = None;
             shared.segment_timings.lock().unwrap().clear();
+            shared.foreground_samples.lock().unwrap().clear();
             shared.video_bundles.lock().unwrap().clear();
             shared.next_video_index.store(0, Ordering::SeqCst);
         }
@@ -868,6 +912,11 @@ fn start_engine_inner(shared: Arc<Shared>) {
             engine.session_stop = session_stop;
         }
     }
+    record_foreground_sample(
+        &shared,
+        unix_micros_now(),
+        (config.effective_clip_seconds() as i64 + 5) * 1_000_000,
+    );
     shared.last_max_index.store(0, Ordering::SeqCst);
     shared.last_growth_unix.store(unix_now(), Ordering::SeqCst);
     emit(serde_json::json!({
@@ -985,6 +1034,7 @@ fn stop_engine(shared: &Shared) {
     shared.failed_session_starts.lock().unwrap().clear();
     *shared.buffer_target_resolution.lock().unwrap() = None;
     shared.segment_timings.lock().unwrap().clear();
+    shared.foreground_samples.lock().unwrap().clear();
     shared.video_bundles.lock().unwrap().clear();
     shared.next_video_index.store(0, Ordering::SeqCst);
 }
@@ -1051,6 +1101,7 @@ pub fn run(config_path: &Path) -> i32 {
         failed_session_starts: Mutex::new(Vec::new()),
         buffer_target_resolution: Mutex::new(None),
         segment_timings: Mutex::new(Vec::new()),
+        foreground_samples: Mutex::new(Vec::new()),
         video_bundles: Mutex::new(VecDeque::new()),
         next_video_index: AtomicU64::new(0),
         respawn_delay_ms: AtomicU64::new(3_000),

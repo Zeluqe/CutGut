@@ -68,24 +68,29 @@ pub(super) enum Cleanup {
 impl CutGutApp {
     /// Numeric target in the selected size unit (legacy method name).
     pub(super) fn target_mb(&self) -> f64 {
+        Self::target_for_export(&self.settings.export.effective())
+    }
+
+    pub(super) fn target_for_export(export: &ExportSettings) -> f64 {
         // Index 5 is the quick-bar's `No limit`: an infinite target,
         // which the plan caps at the source's own quality ceiling.
-        if self.settings.export.limit == 5 {
+        if export.limit == 5 {
             return f64::INFINITY;
         }
-        if self.settings.export.limit >= LIMIT_VALUES.len() || self.settings.export.limit == 4 {
-            self.settings.export.custom_mb
+        if export.limit >= LIMIT_VALUES.len() || export.limit == 4 {
+            export.custom_mb
         } else {
-            LIMIT_VALUES[self.settings.export.limit]
+            LIMIT_VALUES[export.limit]
         }
     }
 
     pub(super) fn crop_box(&self) -> Option<CropBox> {
         let video = self.video.as_ref()?;
-        if self.settings.export.crop == 0 {
+        let crop = self.settings.export.effective().crop;
+        if crop == 0 {
             return None;
         }
-        let ratio = match self.settings.export.crop {
+        let ratio = match crop {
             1 => "9:16",
             2 => "1:1",
             _ => "16:9",
@@ -102,7 +107,7 @@ impl CutGutApp {
     }
 
     fn speed_hw(&self) -> (&'static str, bool) {
-        match self.settings.export.engine {
+        match self.settings.export.effective().engine {
             0 => ("hq", true),
             1 => ("fast", true),
             2 => ("hq", false),
@@ -111,7 +116,7 @@ impl CutGutApp {
     }
 
     pub(super) fn is_audio_export(&self) -> bool {
-        self.settings.export.format >= 2
+        self.settings.export.effective().format >= 2
     }
 
     pub(super) fn request_plan(&mut self) {
@@ -130,10 +135,11 @@ impl CutGutApp {
             return;
         };
 
+        let export = self.settings.export.effective();
         let target = self.target_mb();
-        let unit = self.settings.export.size_unit;
+        let unit = export.size_unit;
         let crop = self.crop_box();
-        let format = FORMATS[self.settings.export.format];
+        let format = FORMATS[export.format];
 
         if self.is_audio_export() {
             self.plan_dirty = false;
@@ -168,7 +174,8 @@ impl CutGutApp {
         let path = video.path.clone();
         let start = self.in_s;
         let end = self.out_s;
-        let codec = self.settings.export.codec;
+        let codec = export.codec;
+        let discord = export.is_discord_profile();
         let (speed, hw) = self.speed_hw();
         let speed = speed.to_string();
         let include_audio = self.selected_audio_streams();
@@ -179,20 +186,23 @@ impl CutGutApp {
         let ctx = self.ctx.clone();
         let lang_code = self.lang.code().to_string();
         std::thread::spawn(move || {
-            let result = plan::calculate_plan_with_audio(
+            let resolved = if discord {
+                ffmpeg::resolve_discord_encoder(codec)
+            } else {
+                ffmpeg::resolve_encoder(codec, &speed, hw)
+            };
+            let result = plan::calculate_plan_with_audio_and_encoder(
                 &info,
                 start,
                 end,
                 target,
                 unit,
-                codec,
-                &speed,
-                hw,
                 &path,
                 &lang_code,
                 crop.as_ref(),
                 include_audio.as_deref(),
                 audio_mode,
+                &resolved,
             )
             .map(|mut plan| {
                 plan.include_audio_gains = include_audio_gains.clone();
@@ -258,7 +268,8 @@ impl CutGutApp {
             return;
         };
 
-        let format = FORMATS[self.settings.export.format];
+        let export = self.settings.export.effective();
+        let format = FORMATS[export.format];
         let extension = plan::get_export_extension(format);
         let base = Path::new(&video.name)
             .file_stem()
@@ -275,12 +286,20 @@ impl CutGutApp {
         let start = self.in_s;
         let end = self.out_s;
         let target = self.target_mb();
-        let unit = self.settings.export.size_unit;
-        let codec = self.settings.export.codec;
+        let unit = export.size_unit;
+        let codec = export.codec;
+        let discord = export.is_discord_profile();
         let (speed, hw) = self.speed_hw();
         let speed = speed.to_string();
         let crop = self.crop_box();
         let audio_only = self.is_audio_export();
+        // If the visible Discord plan is current, carry its exact encoder
+        // choice into the encoder instead of resolving hardware a second time.
+        let planned_encoder = if discord && !self.plan_dirty && self.plan_rx.is_none() {
+            self.plan.as_ref().map(Plan::resolved_encoder)
+        } else {
+            None
+        };
         let original = if !audio_only {
             OriginalFile::read(&path)
         } else {
@@ -340,14 +359,18 @@ impl CutGutApp {
                 )
             } else {
                 let game = media::read_cutgut_game(Path::new(&path)).or(game_for_thread);
-                ffmpeg::encode_video_with_game_mode(
+                ffmpeg::encode_video_with_game_mode_and_encoder(
                     &path,
                     &output_for_thread.to_string_lossy(),
                     start,
                     end,
                     target,
                     unit,
-                    "auto",
+                    if discord {
+                        ffmpeg::DISCORD_PRESET_MODE
+                    } else {
+                        "auto"
+                    },
                     Some(codec),
                     &speed,
                     Some(hw),
@@ -356,6 +379,7 @@ impl CutGutApp {
                     include_audio_for_thread.as_deref(),
                     include_audio_gains_for_thread.as_deref(),
                     audio_mode_for_thread,
+                    planned_encoder.as_ref(),
                     &mut progress,
                     &cancel_thread,
                 )

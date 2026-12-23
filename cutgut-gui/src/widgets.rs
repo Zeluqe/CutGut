@@ -2945,7 +2945,9 @@ pub fn combo(
             Stroke::new(1.4_f32, palette.muted),
         ));
         glass_menu_padded(popup, 4, |ui| {
-            ui.set_width((width - 8.0).max(1.0));
+            // Keep the button-width default, but let a menu with descriptive
+            // rows grow when its contents need more room (the codec picker).
+            ui.set_min_width((width - 8.0).max(1.0));
             animate_menu(ui);
             menu(ui);
         });

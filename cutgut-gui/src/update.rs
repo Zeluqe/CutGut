@@ -577,6 +577,30 @@ fn download_checksum(url: &str, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Stops and joins the partial-file watcher on every exit path.
+///
+/// `curl` is spawned with `?`, so a spawn error would otherwise skip the
+/// explicit stop/join below and leave the watcher alive until the process ends.
+struct DownloadWatcherGuard {
+    finished: Arc<AtomicBool>,
+    watcher: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DownloadWatcherGuard {
+    fn stop(&mut self) {
+        self.finished.store(true, Ordering::Relaxed);
+        if let Some(watcher) = self.watcher.take() {
+            let _ = watcher.join();
+        }
+    }
+}
+
+impl Drop for DownloadWatcherGuard {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 fn download_asset(
     release: &Release,
     bytes: &Arc<AtomicU64>,
@@ -619,6 +643,10 @@ fn download_asset(
             std::thread::sleep(Duration::from_millis(120));
         }
     });
+    let mut watcher_guard = DownloadWatcherGuard {
+        finished,
+        watcher: Some(watcher),
+    };
     let max_filesize = download_max_filesize(release.asset_size).to_string();
     let status = cutgut::ffmpeg::curl_command()
         .args([
@@ -640,8 +668,7 @@ fn download_asset(
         .arg(url)
         .status()
         .map_err(|error| format!("Could not run curl: {error}"))?;
-    finished.store(true, Ordering::Relaxed);
-    let _ = watcher.join();
+    watcher_guard.stop();
     if !status.success() || !partial.is_file() {
         let _ = std::fs::remove_file(&partial);
         return Err("Check the connection and try again.".to_owned());
@@ -1265,6 +1292,53 @@ mod tests {
     }
 
     #[test]
+    fn release_packages_include_license_notices() {
+        let installer = include_str!("../../installer/CutGut.iss");
+        for source in [
+            "..\\LICENSE",
+            "..\\cutgut-gui\\assets\\Geist-OFL.txt",
+            "..\\licenses\\keyline-icons-MIT.txt",
+            "..\\cutgut-gui\\assets\\games\\SOURCES.md",
+        ] {
+            assert!(
+                installer.contains(&format!("Source: \"{source}\"")),
+                "missing installer license source {source}"
+            );
+        }
+        assert_eq!(installer.matches("DestDir: \"{app}\\licenses\"").count(), 4);
+
+        let workflow = include_str!("../../.github/workflows/ci.yml");
+        for notice in [
+            "licenses\\LICENSE",
+            "licenses\\Geist-OFL.txt",
+            "licenses\\keyline-icons-MIT.txt",
+            "licenses\\SOURCES.md",
+        ] {
+            assert!(
+                workflow.contains(notice),
+                "missing CI license notice {notice}"
+            );
+        }
+        for notice in [
+            "linux-package/licenses/LICENSE",
+            "linux-package/licenses/Geist-OFL.txt",
+            "linux-package/licenses/keyline-icons-MIT.txt",
+            "linux-package/licenses/SOURCES.md",
+        ] {
+            assert!(
+                workflow.contains(notice),
+                "missing Linux package license notice {notice}"
+            );
+        }
+        assert!(workflow.contains("cutgut-gui cutgut assets licenses"));
+        assert!(workflow.contains("assets, licenses"));
+        assert!(workflow.contains("CutGut-licenses.zip"));
+
+        let build = include_str!("../../installer/build.ps1");
+        assert!(build.contains("%LOCALAPPDATA%\\Programs\\CutGut"));
+    }
+
+    #[test]
     fn sha256_parser_accepts_release_sidecars_and_certutil_output() {
         let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         assert_eq!(
@@ -1326,5 +1400,26 @@ mod tests {
             bullet("- `CutGut.exe` — editor"),
             Some("`CutGut.exe` — editor")
         );
+    }
+
+    #[test]
+    fn download_watcher_guard_stops_and_joins_on_drop() {
+        let finished = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
+        let watch_stop = finished.clone();
+        let watch_stopped = stopped.clone();
+        let watcher = std::thread::spawn(move || {
+            while !watch_stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            watch_stopped.store(true, Ordering::Relaxed);
+        });
+
+        drop(DownloadWatcherGuard {
+            finished,
+            watcher: Some(watcher),
+        });
+
+        assert!(stopped.load(Ordering::Relaxed));
     }
 }

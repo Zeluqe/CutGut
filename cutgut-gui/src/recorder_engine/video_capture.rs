@@ -749,6 +749,7 @@ fn seal_bundle(
     data: Vec<u8>,
 ) {
     let end_us = unix_micros_now();
+    record_foreground_sample(shared, end_us, keep_us);
     let index = shared.next_video_index.fetch_add(1, Ordering::SeqCst);
     let start_of_session = *session_start.get_or_insert(index);
     let start_us = prev_end_us.unwrap_or(end_us - clipcap::SEGMENT_US);

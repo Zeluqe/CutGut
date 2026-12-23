@@ -13,7 +13,6 @@
 
 use std::io::{BufWriter, Read};
 
-use super::video_capture::process_name;
 use super::*;
 
 /// Picks the bundles for a clip of `seconds` seconds: drops the
@@ -570,6 +569,70 @@ fn write_manifest_atomic(path: &Path, text: &str) -> std::io::Result<()> {
         .map_err(|error| error.error)
 }
 
+/// Chooses the application with the longest total foreground time inside
+/// the actual clip windows. A sample remains active until the next sample;
+/// the fallback covers time before the first observation and clips with no
+/// usable history. Restart gaps are not windows, so they never earn time.
+fn clip_label_from_samples(
+    samples: &[ForegroundSample],
+    windows: &[(i64, i64)],
+    fallback: &str,
+) -> String {
+    fn add_duration(totals: &mut Vec<(String, i64)>, label: &str, duration: i64) {
+        if duration <= 0 || label.is_empty() {
+            return;
+        }
+        if let Some((_, total)) = totals.iter_mut().find(|(candidate, _)| candidate == label) {
+            *total += duration;
+        } else {
+            totals.push((label.to_string(), duration));
+        }
+    }
+
+    let mut ordered: Vec<&ForegroundSample> = samples
+        .iter()
+        .filter(|sample| !sample.label.trim().is_empty())
+        .collect();
+    ordered.sort_by_key(|sample| sample.at_us);
+    let mut totals: Vec<(String, i64)> = Vec::new();
+    for &(window_start, window_end) in windows {
+        if window_end <= window_start {
+            continue;
+        }
+        let mut cursor = window_start;
+        let mut current_label = fallback;
+        for sample in &ordered {
+            if sample.at_us <= cursor {
+                current_label = &sample.label;
+            } else {
+                break;
+            }
+        }
+        for sample in &ordered {
+            if sample.at_us <= cursor {
+                continue;
+            }
+            if sample.at_us >= window_end {
+                break;
+            }
+            add_duration(&mut totals, current_label, sample.at_us - cursor);
+            cursor = sample.at_us;
+            current_label = &sample.label;
+        }
+        add_duration(&mut totals, current_label, window_end - cursor);
+    }
+
+    let mut best_label = fallback.to_string();
+    let mut best_duration = 0;
+    for (label, duration) in totals {
+        if duration > best_duration {
+            best_duration = duration;
+            best_label = label;
+        }
+    }
+    best_label
+}
+
 pub(super) fn assemble_clip(shared: Arc<Shared>) {
     // Track (role, label) pairs come from the audio manager registry:
     // it also remembers tracks that stopped recently, whose blocks are
@@ -591,6 +654,13 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
         warn("clip requested before the recorder was ready");
         return;
     };
+    // Close the foreground history at the press, before waiting for the
+    // final bundle. A later Alt-Tab during assembly must not relabel it.
+    record_foreground_sample(
+        &shared,
+        unix_micros_now(),
+        (config.effective_clip_seconds() as i64 + 5) * 1_000_000,
+    );
     // Let the bundle containing the press moment seal (at most ~0.5 s),
     // so the clip really ends at the press instead of up to a bundle
     // early. Bundles only enter the buffer sealed; wait until a newer
@@ -663,21 +733,19 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
     let union_start_us = windows.first().map(|w| w.0).unwrap_or(fallback_start_us);
     let union_end_us = windows.last().map(|w| w.1).unwrap_or(end_us);
 
-    let (fg_pid, fg_name) = foreground_label();
-    let own_name = process_name(std::process::id()).unwrap_or_default();
-    let own_stem = own_name
-        .strip_suffix(".exe")
-        .unwrap_or(&own_name)
-        .to_string();
-    let label_raw = if fg_pid == std::process::id()
-        || fg_name.is_empty()
-        || fg_name.eq_ignore_ascii_case(&own_stem)
-    {
-        start_label.clone()
-    } else if fg_name.eq_ignore_ascii_case("explorer") {
+    let foreground_samples = shared.foreground_samples.lock().unwrap().clone();
+    let fallback_label = if start_label.trim().is_empty() {
+        "Desktop"
+    } else {
+        start_label.as_str()
+    };
+    let label_raw = clip_label_from_samples(&foreground_samples, &windows, fallback_label);
+    let label_raw = if label_raw.is_empty() {
+        fallback_label.to_string()
+    } else if label_raw.eq_ignore_ascii_case("explorer") {
         "Desktop".to_string()
     } else {
-        fg_name
+        label_raw
     };
     let label = clipcap::sanitize_label(&label_raw);
     let source_kind = if label == "Desktop" {
@@ -823,7 +891,10 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
     let mut raw_tracks: Vec<RawAudioTrack> = Vec::new();
     let mut rendered_roles: Vec<(String, String)> = Vec::new();
     for (role, track_label) in &tracks {
-        let all_blocks = shared.audio.lock().unwrap().blocks_snapshot(role);
+        // Keep only Arc handles while holding the manager/deque locks. The
+        // owned PCM copy is made after the guard is released, so assembly
+        // cannot stall a WASAPI writer and turn that stall into silence.
+        let all_blocks = { shared.audio.lock().unwrap().blocks_snapshot(role) };
         let blocks = clipcap::pcm_track_blocks(&all_blocks, union_start_us, union_end_us);
         let Some(first) = blocks.first() else {
             continue;
@@ -1102,6 +1173,34 @@ mod tests {
         // Single session: no final-bundle drop, and H.264 bundles
         // need no session header to be picked.
         assert_eq!(indices, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn clip_label_uses_longest_total_foreground_time() {
+        let samples = vec![
+            ForegroundSample {
+                at_us: 0,
+                pid: 10,
+                label: "javaw".into(),
+            },
+            ForegroundSample {
+                at_us: 55_000_000,
+                pid: 20,
+                label: "Gemini".into(),
+            },
+            ForegroundSample {
+                at_us: 60_000_000,
+                pid: 20,
+                label: "Gemini".into(),
+            },
+        ];
+        let windows = [(0, 60_000_000)];
+        // The last foreground window is Gemini, but Minecraft owns 55 of
+        // the 60 seconds and therefore must win the clip label.
+        assert_eq!(
+            clip_label_from_samples(&samples, &windows, "Gemini"),
+            "javaw"
+        );
     }
 
     #[test]

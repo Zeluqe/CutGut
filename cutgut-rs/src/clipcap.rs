@@ -904,9 +904,14 @@ impl PcmBlock {
 /// deque per track). When a device switch changed the format
 /// mid-window, the newest format wins and older-format blocks are
 /// dropped rather than mixed into one track.
-pub fn pcm_track_blocks(blocks: &[PcmBlock], start_us: i64, end_us: i64) -> Vec<PcmBlock> {
+pub fn pcm_track_blocks<B: std::borrow::Borrow<PcmBlock>>(
+    blocks: &[B],
+    start_us: i64,
+    end_us: i64,
+) -> Vec<PcmBlock> {
     let overlapping: Vec<&PcmBlock> = blocks
         .iter()
+        .map(B::borrow)
         .filter(|block| block.start_us < end_us && block.end_us() > start_us)
         .collect();
     let Some(newest) = overlapping.iter().max_by_key(|block| block.start_us) else {
@@ -914,9 +919,9 @@ pub fn pcm_track_blocks(blocks: &[PcmBlock], start_us: i64, end_us: i64) -> Vec<
     };
     let (rate, channels) = (newest.sample_rate, newest.channels);
     let mut picked: Vec<PcmBlock> = overlapping
-        .iter()
+        .into_iter()
         .filter(|block| block.sample_rate == rate && block.channels == channels)
-        .map(|block| (*block).clone())
+        .cloned()
         .collect();
     picked.sort_by_key(|block| block.start_us);
     picked
@@ -2009,6 +2014,36 @@ mod tests {
             segment_windows(&[5, 6], &bunched, 0),
             vec![(0, SEGMENT_US), (SEGMENT_US, 2 * SEGMENT_US)]
         );
+    }
+
+    #[test]
+    fn delayed_video_start_and_ring_gap_keep_pcm_aligned() {
+        // The first picked video window starts at 1 s, not at the beginning
+        // of the audio ring. The second window follows a capture gap. Each
+        // window must select its own PCM samples; missing wall-clock time
+        // must not turn into a shifted track or an artificial tail of zeros.
+        let blocks: Vec<PcmBlock> = (0..15_i64)
+            .map(|second| PcmBlock {
+                start_us: second * 1_000_000,
+                sample_rate: 10,
+                channels: 1,
+                data: (second as i16).to_le_bytes().repeat(10),
+            })
+            .collect();
+        let windows = [(1_000_000, 1_500_000), (12_000_000, 12_500_000)];
+        let mut out = Vec::new();
+        render_pcm_blocks_windows(&blocks, &windows, 10, 1, &mut out).unwrap();
+        let samples: Vec<i16> = out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]))
+            .collect();
+        let mut expected = Vec::new();
+        expected.extend(std::iter::repeat_n(1, 5));
+        expected.extend(std::iter::repeat_n(12, 5));
+        assert_eq!(samples, expected);
+        assert!(!samples.contains(&0));
     }
 
     #[test]

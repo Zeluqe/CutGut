@@ -316,6 +316,21 @@ pub struct Plan {
     pub audio_mode: AudioTrackMode,
 }
 
+impl Plan {
+    /// The exact encoder choice used to build this plan. Export can pass it
+    /// back to FFmpeg so planning and encoding cannot make different choices
+    /// when hardware support changes between the two operations.
+    pub fn resolved_encoder(&self) -> ffmpeg::ResolvedEncoder {
+        ffmpeg::ResolvedEncoder {
+            encoder_name: self.encoder_name.clone(),
+            codec: self.codec,
+            is_hardware: self.is_hardware,
+            is_fallback: self.is_fallback,
+            fallback_reason: self.fallback_reason.clone(),
+        }
+    }
+}
+
 /// How several selected audio tracks land in the exported file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AudioTrackMode {
@@ -504,6 +519,128 @@ pub fn assess_quality(
     q
 }
 
+fn validate_media_duration(video_info: &VideoInfo) -> Result<(), String> {
+    if !video_info.duration.is_finite() || video_info.duration <= 0.0 {
+        return Err("invalid media duration: expected a finite value greater than zero".into());
+    }
+    Ok(())
+}
+
+fn validate_video_frame(video_info: &VideoInfo) -> Result<(), String> {
+    // Reject incomplete metadata before `display_size()` can hide zero
+    // dimensions with `max(1)`.
+    if video_info.width == 0 || video_info.height == 0 {
+        return Err("invalid video dimensions: width and height must be greater than zero".into());
+    }
+    if !video_info.fps.is_finite() || video_info.fps <= 0.0 {
+        return Err("invalid video frame rate: expected a finite value greater than zero".into());
+    }
+    Ok(())
+}
+
+fn validate_video_info(video_info: &VideoInfo) -> Result<(), String> {
+    validate_media_duration(video_info)?;
+    validate_video_frame(video_info)
+}
+
+fn validate_audio_info(video_info: &VideoInfo) -> Result<(), String> {
+    validate_media_duration(video_info)?;
+    // Audio-only gallery probes use (0, 0, 0) as an explicit sentinel: there
+    // is no picture to validate. Any partial or invalid video metadata is
+    // still rejected instead of being silently accepted.
+    if video_info.width == 0 && video_info.height == 0 && video_info.fps == 0.0 {
+        return Ok(());
+    }
+    validate_video_frame(video_info)
+}
+
+fn validate_time_range(video_info: &VideoInfo, start_s: f64, end_s: f64) -> Result<f64, String> {
+    if !start_s.is_finite() || !end_s.is_finite() {
+        return Err("invalid trim range: start and end must be finite".into());
+    }
+    if start_s < 0.0 || end_s < 0.0 {
+        return Err("invalid trim range: start and end must be non-negative".into());
+    }
+    if end_s <= start_s {
+        return Err("invalid trim range: end must be greater than start".into());
+    }
+    if start_s > video_info.duration || end_s > video_info.duration {
+        return Err(format!(
+            "trim range {start_s:.3}-{end_s:.3}s exceeds the source duration {:.3}s",
+            video_info.duration
+        ));
+    }
+    Ok(end_s - start_s)
+}
+
+fn validate_target(target_mb: f64, unit: SizeUnit) -> Result<(), String> {
+    // Positive infinity is the public `No limit` representation. NaN and all
+    // non-positive values, including negative infinity, are invalid.
+    if target_mb.is_nan() || target_mb <= 0.0 {
+        return Err(
+            "invalid size limit: expected a positive value or +infinity for no limit".into(),
+        );
+    }
+    if target_mb.is_finite() {
+        let bytes = target_mb * unit.bytes_per_unit();
+        if !bytes.is_finite() || bytes > i64::MAX as f64 {
+            return Err("invalid size limit: value is out of range".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_crop(video_info: &VideoInfo, crop_box: Option<&CropBox>) -> Result<(), String> {
+    let Some(crop) = crop_box else {
+        return Ok(());
+    };
+    // `original` is a sentinel for "do not crop", not a rectangle to validate.
+    if crop.ratio_type == "original" {
+        return Ok(());
+    }
+    let (width, height) = video_info.display_size();
+    let right = i64::from(crop.x) + i64::from(crop.w);
+    let bottom = i64::from(crop.y) + i64::from(crop.h);
+    if crop.x < 0
+        || crop.y < 0
+        || crop.w <= 0
+        || crop.h <= 0
+        || right > i64::from(width)
+        || bottom > i64::from(height)
+    {
+        return Err("crop rectangle is outside the source frame".into());
+    }
+    Ok(())
+}
+
+/// Validates explicit `0:a:N` selections when stream metadata is available.
+/// Empty selections are the intentional "mute all audio" case. The legacy
+/// fallback probe does not enumerate streams; with no metadata there is no
+/// sound way to prove an ordinal invalid, so that compatibility path stays
+/// unchanged. Strict probes and the GUI supply `audio_streams` whenever a
+/// selection is offered.
+pub(crate) fn validate_audio_stream_selection(
+    video_info: &VideoInfo,
+    include_audio: Option<&[u32]>,
+) -> Result<(), String> {
+    let Some(selected) = include_audio else {
+        return Ok(());
+    };
+    if selected.is_empty() || video_info.audio_streams.is_empty() {
+        return Ok(());
+    }
+    for ordinal in selected {
+        if !video_info
+            .audio_streams
+            .iter()
+            .any(|stream| stream.ordinal == *ordinal)
+        {
+            return Err(format!("audio stream index {ordinal} does not exist"));
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn calculate_plan(
     video_info: &VideoInfo,
@@ -555,9 +692,46 @@ pub fn calculate_plan_with_audio(
     audio_mode: AudioTrackMode,
 ) -> Result<Plan, String> {
     let resolved = ffmpeg::resolve_encoder(codec, speed, prefer_hardware);
+    calculate_plan_with_audio_and_encoder(
+        video_info,
+        start_s,
+        end_s,
+        target_mb,
+        unit,
+        input_path,
+        lang,
+        crop_box,
+        include_audio,
+        audio_mode,
+        &resolved,
+    )
+}
+
+/// Variant used when the caller has already selected an encoder (notably the
+/// Discord hardware-first profile). Planning and encoding then cannot choose
+/// different codecs through two independent resolver calls.
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_plan_with_audio_and_encoder(
+    video_info: &VideoInfo,
+    start_s: f64,
+    end_s: f64,
+    target_mb: f64,
+    unit: SizeUnit,
+    input_path: &str,
+    lang: &str,
+    crop_box: Option<&CropBox>,
+    include_audio: Option<&[u32]>,
+    audio_mode: AudioTrackMode,
+    resolved: &ffmpeg::ResolvedEncoder,
+) -> Result<Plan, String> {
+    validate_video_info(video_info)?;
+    let dur_s = validate_time_range(video_info, start_s, end_s)?;
+    validate_target(target_mb, unit)?;
+    validate_crop(video_info, crop_box)?;
+    validate_audio_stream_selection(video_info, include_audio)?;
+
     let actual_codec = resolved.codec;
 
-    let dur_s = (end_s - start_s).max(0.1);
     let hard_limit_bytes = get_hard_limit_bytes(target_mb, unit);
     let target_bytes = calculate_target_bytes(target_mb, actual_codec, unit);
     let (source_w, source_h) = video_info.display_size();
@@ -730,10 +904,10 @@ pub fn calculate_plan_with_audio(
         overhead_bytes,
         has_audio,
         codec: actual_codec,
-        encoder_name: resolved.encoder_name,
+        encoder_name: resolved.encoder_name.clone(),
         is_hardware: resolved.is_hardware,
         is_fallback: resolved.is_fallback,
-        fallback_reason: resolved.fallback_reason,
+        fallback_reason: resolved.fallback_reason.clone(),
         filter_str,
         is_remux,
         out_width: out_w,
@@ -815,9 +989,14 @@ pub fn calculate_audio_plan(
     audio_format: &str,
     bitrate_kbps: Option<i32>,
 ) -> Result<AudioPlan, String> {
+    validate_audio_info(video_info)?;
+    let dur_s = validate_time_range(video_info, start_s, end_s)?;
+    if let Some(target) = target_mb {
+        validate_target(target, unit)?;
+    }
+
     let fmt = normalize_export_format(audio_format);
     let (codec, extension, default_kbps, max_kbps) = audio_spec(&fmt);
-    let dur_s = (end_s - start_s).max(0.1);
 
     let has_audio = video_info.has_audio();
     let overhead_bytes = 4096 + (dur_s * 64.0) as i64;
@@ -1038,12 +1217,43 @@ mod tests {
     }
 
     #[test]
+    fn plan_preserves_the_exact_encoder_for_export_reuse() {
+        let resolved = ffmpeg::ResolvedEncoder {
+            encoder_name: "hevc_nvenc".into(),
+            codec: VideoCodec::Hevc,
+            is_hardware: true,
+            is_fallback: true,
+            fallback_reason: Some("AV1 hardware unavailable".into()),
+        };
+        let plan = calculate_plan_with_audio_and_encoder(
+            &sample_info(),
+            0.0,
+            10.0,
+            20.0,
+            SizeUnit::Megabyte,
+            "",
+            "en",
+            None,
+            None,
+            AudioTrackMode::Mix,
+            &resolved,
+        )
+        .expect("plan with an explicit encoder");
+        assert_eq!(plan.encoder_name, "hevc_nvenc");
+        assert_eq!(plan.codec, VideoCodec::Hevc);
+        let reused = plan.resolved_encoder();
+        assert_eq!(reused.encoder_name, resolved.encoder_name);
+        assert_eq!(reused.codec, resolved.codec);
+        assert_eq!(reused.fallback_reason, resolved.fallback_reason);
+    }
+
+    #[test]
     fn tiny_target_is_rejected() {
         let err = calculate_plan(
             &info(1920, 1080, 60.0, 60.0, true),
             0.0,
-            3600.0,
-            20.0,
+            60.0,
+            0.000001,
             SizeUnit::Megabyte,
             VideoCodec::H264,
             "hq",
@@ -1069,7 +1279,20 @@ mod tests {
             pix_fmt: "yuv420p".into(),
             color_transfer: "bt709".into(),
             audio_channels: 2,
-            audio_streams: Vec::new(),
+            audio_streams: vec![
+                AudioStreamInfo {
+                    ordinal: 0,
+                    codec: "aac".into(),
+                    channels: 2,
+                    title: "System".into(),
+                },
+                AudioStreamInfo {
+                    ordinal: 1,
+                    codec: "aac".into(),
+                    channels: 2,
+                    title: "Microphone".into(),
+                },
+            ],
         }
     }
 
@@ -1235,5 +1458,354 @@ mod tests {
         assert_ne!(pl.quality.label, en.quality.label);
         assert!(!pl.quality.description.is_empty());
         assert!(!en.quality.description.is_empty());
+    }
+
+    #[test]
+    fn planners_reject_invalid_ranges_and_video_metadata() {
+        let valid = sample_info();
+        for (start, end) in [
+            (f64::NAN, 1.0),
+            (0.0, f64::NAN),
+            (f64::INFINITY, 2.0),
+            (0.0, f64::INFINITY),
+            (-1.0, 1.0),
+            (0.0, -1.0),
+            (1.0, 1.0),
+            (2.0, 1.0),
+            (0.0, valid.duration + 1.0),
+        ] {
+            assert!(
+                calculate_plan(
+                    &valid,
+                    start,
+                    end,
+                    20.0,
+                    SizeUnit::Megabyte,
+                    VideoCodec::H264,
+                    "hq",
+                    false,
+                    "",
+                    "en",
+                    None,
+                )
+                .is_err(),
+                "video range {start}-{end} was accepted"
+            );
+            assert!(
+                calculate_audio_plan(
+                    &valid,
+                    start,
+                    end,
+                    Some(20.0),
+                    SizeUnit::Megabyte,
+                    "m4a",
+                    None,
+                )
+                .is_err(),
+                "audio range {start}-{end} was accepted"
+            );
+        }
+
+        for (width, height, fps) in [
+            (0, 1080, 60.0),
+            (1920, 0, 60.0),
+            (1920, 1080, 0.0),
+            (1920, 1080, f64::NAN),
+            (1920, 1080, f64::INFINITY),
+        ] {
+            let mut invalid = valid.clone();
+            invalid.width = width;
+            invalid.height = height;
+            invalid.fps = fps;
+            assert!(calculate_plan(
+                &invalid,
+                0.0,
+                10.0,
+                20.0,
+                SizeUnit::Megabyte,
+                VideoCodec::H264,
+                "hq",
+                false,
+                "",
+                "en",
+                None,
+            )
+            .is_err());
+            assert!(calculate_audio_plan(
+                &invalid,
+                0.0,
+                10.0,
+                Some(20.0),
+                SizeUnit::Megabyte,
+                "m4a",
+                None,
+            )
+            .is_err());
+        }
+
+        for duration in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let mut invalid = valid.clone();
+            invalid.duration = duration;
+            assert!(calculate_plan(
+                &invalid,
+                0.0,
+                10.0,
+                20.0,
+                SizeUnit::Megabyte,
+                VideoCodec::H264,
+                "hq",
+                false,
+                "",
+                "en",
+                None,
+            )
+            .is_err());
+            assert!(calculate_audio_plan(
+                &invalid,
+                0.0,
+                10.0,
+                Some(20.0),
+                SizeUnit::Megabyte,
+                "m4a",
+                None,
+            )
+            .is_err());
+        }
+    }
+
+    #[test]
+    fn audio_plan_allows_the_audio_only_probe_sentinel() {
+        let mut info = sample_info();
+        info.width = 0;
+        info.height = 0;
+        info.fps = 0.0;
+        assert!(calculate_audio_plan(
+            &info,
+            0.0,
+            10.0,
+            Some(20.0),
+            SizeUnit::Megabyte,
+            "m4a",
+            None,
+        )
+        .is_ok());
+        assert!(calculate_plan(
+            &info,
+            0.0,
+            10.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            None,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn planners_reject_invalid_limits_and_preserve_no_limit() {
+        let info = sample_info();
+        for target in [f64::NAN, f64::NEG_INFINITY, 0.0, -1.0, f64::MAX] {
+            assert!(calculate_plan(
+                &info,
+                0.0,
+                10.0,
+                target,
+                SizeUnit::Megabyte,
+                VideoCodec::H264,
+                "hq",
+                false,
+                "",
+                "en",
+                None,
+            )
+            .is_err());
+            assert!(calculate_audio_plan(
+                &info,
+                0.0,
+                10.0,
+                Some(target),
+                SizeUnit::Megabyte,
+                "m4a",
+                None,
+            )
+            .is_err());
+        }
+
+        assert!(calculate_plan(
+            &info,
+            0.0,
+            10.0,
+            f64::INFINITY,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            None,
+        )
+        .is_ok());
+        assert!(calculate_audio_plan(
+            &info,
+            0.0,
+            10.0,
+            Some(f64::INFINITY),
+            SizeUnit::Megabyte,
+            "m4a",
+            None,
+        )
+        .is_ok());
+        assert!(
+            calculate_audio_plan(&info, 0.0, 10.0, None, SizeUnit::Megabyte, "m4a", None,).is_ok()
+        );
+    }
+
+    #[test]
+    fn plan_rejects_crop_outside_the_display_frame() {
+        let info = sample_info();
+        let outside = CropBox {
+            x: 1900,
+            y: 0,
+            w: 100,
+            h: 100,
+            ratio_type: "16:9".into(),
+        };
+        assert!(calculate_plan(
+            &info,
+            0.0,
+            10.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            Some(&outside),
+        )
+        .is_err());
+
+        let negative = CropBox {
+            x: -1,
+            y: 0,
+            w: 100,
+            h: 100,
+            ratio_type: "16:9".into(),
+        };
+        assert!(calculate_plan(
+            &info,
+            0.0,
+            10.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            Some(&negative),
+        )
+        .is_err());
+
+        let mut rotated = info.clone();
+        rotated.rotation = -90;
+        let outside_after_rotation = CropBox {
+            x: 1000,
+            y: 0,
+            w: 100,
+            h: 100,
+            ratio_type: "16:9".into(),
+        };
+        assert!(calculate_plan(
+            &rotated,
+            0.0,
+            10.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            Some(&outside_after_rotation),
+        )
+        .is_err());
+
+        let original = CropBox::original(1920, 1080);
+        assert!(calculate_plan(
+            &info,
+            0.0,
+            10.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            Some(&original),
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn plan_rejects_unknown_audio_stream_indices() {
+        let info = sample_info();
+        let error = calculate_plan_with_audio(
+            &info,
+            0.0,
+            10.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            None,
+            Some(&[2]),
+            AudioTrackMode::Separate,
+        )
+        .unwrap_err();
+        assert!(error.contains("index 2"), "{error}");
+
+        let mut without_metadata = info;
+        without_metadata.audio_streams.clear();
+        assert!(calculate_plan_with_audio(
+            &without_metadata,
+            0.0,
+            10.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            None,
+            Some(&[0]),
+            AudioTrackMode::Separate,
+        )
+        .is_ok());
+        assert!(calculate_plan_with_audio(
+            &without_metadata,
+            0.0,
+            10.0,
+            20.0,
+            SizeUnit::Megabyte,
+            VideoCodec::H264,
+            "hq",
+            false,
+            "",
+            "en",
+            None,
+            Some(&[]),
+            AudioTrackMode::Separate,
+        )
+        .is_ok());
     }
 }
