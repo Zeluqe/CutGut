@@ -607,8 +607,7 @@ fn start_engine_inner(shared: Arc<Shared>) {
     let requested_monitor = config.monitor_idx;
     if requested_monitor == u32::MAX {
         let locked_game_monitor = shared.monitor_follow.lock().unwrap().locked_game_monitor();
-        let game_monitor =
-            locked_game_monitor.or_else(|| foreground_game_monitor(&config.audio_include_apps));
+        let game_monitor = locked_game_monitor.or_else(foreground_game_monitor);
         if has_previous_session && !config.monitor_follow_focus {
             config.monitor_idx = game_monitor.unwrap_or(previous_monitor);
         } else if let Some(monitor) = game_monitor {

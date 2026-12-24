@@ -94,7 +94,10 @@ pub struct RecorderSettings {
     pub monitor: i32,
     /// Auto mode only: keep following the focused window's monitor as
     /// the user switches apps/displays (default off). Off: auto resolves
-    /// once when the recorder starts and stays on that monitor.
+    /// once when the recorder starts and stays on that monitor, except
+    /// game-aware locking and the native DXGI temporary ~2 s switch to a
+    /// clicked window on another monitor (which returns to the game after
+    /// 400 ms). On: legacy ddagrab also follows non-game focus after 3 s.
     pub monitor_follow_focus: bool,
     /// Games-only mode (default off): the capture session does not
     /// start while the bare desktop is in the foreground; it begins

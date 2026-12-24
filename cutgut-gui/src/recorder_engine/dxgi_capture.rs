@@ -53,6 +53,13 @@ pub(super) const CAPTURE_BACKEND_ENV: &str = "CUTGUT_CAPTURE_BACKEND";
 /// failures (50, 100, 200, 500, 500, ... ms).
 pub(super) const RECOVERY_BACKOFF_MS: [u64; 4] = [50, 100, 200, 500];
 
+/// Maximum attempts to install a hot-switched output before rolling back
+/// to the previous output (keeps the session from freezing on the last
+/// frame forever when `DuplicateOutput` keeps failing).
+pub(super) const SWITCH_MAX_ATTEMPTS: usize = 3;
+/// Short backoff between hot-switch installation attempts.
+pub(super) const SWITCH_RETRY_BACKOFF_MS: [u64; 3] = [50, 100, 200];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CaptureBackend {
     Ddagrabb,
@@ -198,11 +205,81 @@ impl LetterboxMap {
     }
 }
 
-/// Takes a pending output index from the capture control slot, ignoring
-/// the empty sentinel and requests for the output already being captured.
-fn take_switch_request(control: &AtomicU32, current_output: u32) -> Option<u32> {
+/// Result of consuming the capture control slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwitchRequest {
+    /// Start (or retarget) a switch to another output.
+    Start(u32),
+    /// Requested the output currently being captured while another
+    /// switch is pending: clear the pending switch instead of jumping.
+    Cancel,
+}
+
+/// Takes a pending output index from the capture control slot.
+///
+/// A request equal to `current_output` normally is a no-op, but when a
+/// switch to another monitor is still pending it cancels that pending
+/// switch (the DXGI thread then restores the current output). Requests
+/// equal to the pending target are ignored so a polling caller does not
+/// restart the attempt counter.
+fn take_switch_request(
+    control: &AtomicU32,
+    current_output: u32,
+    pending_target: Option<u32>,
+) -> Option<SwitchRequest> {
     let requested = control.swap(u32::MAX, Ordering::SeqCst);
-    (requested != u32::MAX && requested != current_output).then_some(requested)
+    if requested == u32::MAX {
+        return None;
+    }
+    if let Some(pending) = pending_target {
+        if requested == current_output {
+            return Some(SwitchRequest::Cancel);
+        }
+        if requested == pending {
+            return None;
+        }
+        return Some(SwitchRequest::Start(requested));
+    }
+    (requested != current_output).then_some(SwitchRequest::Start(requested))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwitchFailureAction {
+    Retry { delay_ms: u64 },
+    Rollback { previous_output: u32 },
+}
+
+/// Per-request hot-switch attempt tracker. After
+/// `SWITCH_MAX_ATTEMPTS` failures it tells the caller to roll back to
+/// the previous output instead of repeating the last frame forever.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingSwitch {
+    previous_output: u32,
+    target_output: u32,
+    failed_attempts: usize,
+}
+
+impl PendingSwitch {
+    fn new(previous_output: u32, target_output: u32) -> Self {
+        Self {
+            previous_output,
+            target_output,
+            failed_attempts: 0,
+        }
+    }
+
+    fn on_failure(&mut self) -> SwitchFailureAction {
+        let index = self.failed_attempts.min(SWITCH_RETRY_BACKOFF_MS.len() - 1);
+        let delay_ms = SWITCH_RETRY_BACKOFF_MS[index];
+        self.failed_attempts += 1;
+        if self.failed_attempts >= SWITCH_MAX_ATTEMPTS {
+            SwitchFailureAction::Rollback {
+                previous_output: self.previous_output,
+            }
+        } else {
+            SwitchFailureAction::Retry { delay_ms }
+        }
+    }
 }
 
 /// Native Desktop Duplication capture state. The D3D11 device, immediate
@@ -445,6 +522,7 @@ impl DxgiCapture {
         fps: u32,
         stop: Arc<AtomicBool>,
         target_output: Arc<AtomicU32>,
+        active_output: Arc<AtomicU32>,
     ) {
         let _timer = crate::player::TimerResolution::raise();
         let frequency = qpc_frequency();
@@ -454,8 +532,7 @@ impl DxgiCapture {
         let mut recovery_backoff_index: usize = 0;
         let mut next_retry_qpc = 0i64;
         let mut in_recovery = false;
-        let mut pending_switch: Option<u32> = None;
-        let mut switch_backoff_index: usize = 0;
+        let mut pending_switch: Option<PendingSwitch> = None;
         let mut switch_next_retry_qpc = 0i64;
 
         loop {
@@ -470,41 +547,89 @@ impl DxgiCapture {
 
             // Control channel: hot-switch output without restarting FFmpeg
             // or resetting the QPC frame timeline.
-            if let Some(target) = take_switch_request(&target_output, self.output_idx) {
-                engine_log(&format!(
-                    "DXGI: switching output {} -> {target}",
-                    self.output_idx
-                ));
-                // Release only the old duplication; the D3D11 device,
-                // context, fixed frame buffer and QPC clock stay alive.
-                self.duplication = None;
-                pending_switch = Some(target);
-                switch_backoff_index = 0;
-                switch_next_retry_qpc = now;
-                in_recovery = false;
-                recovery_backoff_index = 0;
+            if let Some(request) = take_switch_request(
+                &target_output,
+                self.output_idx,
+                pending_switch.map(|pending| pending.target_output),
+            ) {
+                match request {
+                    SwitchRequest::Start(target) => {
+                        engine_log(&format!(
+                            "DXGI: switching output {} -> {target}",
+                            self.output_idx
+                        ));
+                        // Release only the old duplication; the D3D11 device,
+                        // context, fixed frame buffer and QPC clock stay alive.
+                        self.duplication = None;
+                        pending_switch = Some(PendingSwitch::new(self.output_idx, target));
+                        switch_next_retry_qpc = now;
+                        in_recovery = false;
+                        recovery_backoff_index = 0;
+                    }
+                    SwitchRequest::Cancel => {
+                        engine_log(&format!(
+                            "DXGI: output switch cancelled; staying on output {}",
+                            self.output_idx
+                        ));
+                        pending_switch = None;
+                        // The old duplication was released when the switch
+                        // started; restore it immediately through recovery.
+                        in_recovery = true;
+                        recovery_backoff_index = 0;
+                        next_retry_qpc = now;
+                    }
+                }
             }
 
-            if let Some(target) = pending_switch {
+            if let Some(mut pending) = pending_switch {
                 if now >= switch_next_retry_qpc {
-                    match self.try_switch_output(target) {
+                    match self.try_switch_output(pending.target_output) {
                         Ok(()) => {
                             engine_log("DXGI: output switch recovered");
+                            active_output.store(self.output_idx, Ordering::SeqCst);
                             pending_switch = None;
-                            switch_backoff_index = 0;
                             in_recovery = false;
                             recovery_backoff_index = 0;
                         }
                         Err(error) => {
-                            if switch_backoff_index == 0 {
+                            if pending.failed_attempts == 0 {
                                 engine_log(&format!(
                                     "DXGI: output switch pending ({error}); repeating last frame"
                                 ));
                             }
-                            switch_backoff_index =
-                                (switch_backoff_index + 1).min(RECOVERY_BACKOFF_MS.len() - 1);
-                            switch_next_retry_qpc = now
-                                + ms_to_ticks(RECOVERY_BACKOFF_MS[switch_backoff_index], frequency);
+                            match pending.on_failure() {
+                                SwitchFailureAction::Retry { delay_ms } => {
+                                    switch_next_retry_qpc = now + ms_to_ticks(delay_ms, frequency);
+                                    pending_switch = Some(pending);
+                                }
+                                SwitchFailureAction::Rollback { previous_output } => {
+                                    engine_log(&format!(
+                                        "DXGI: warning: output switch to {} failed after {} attempts ({error}); rolling back to output {previous_output}",
+                                        pending.target_output, SWITCH_MAX_ATTEMPTS
+                                    ));
+                                    match self.install_output(previous_output) {
+                                        Ok(()) => {
+                                            active_output.store(previous_output, Ordering::SeqCst);
+                                            pending_switch = None;
+                                            in_recovery = false;
+                                            recovery_backoff_index = 0;
+                                            engine_log(&format!(
+                                                "DXGI: output switch rolled back to output {previous_output}"
+                                            ));
+                                        }
+                                        Err(rollback_error) => {
+                                            engine_log(&format!(
+                                                "DXGI: rollback to output {previous_output} failed ({rollback_error}); recovering previous output"
+                                            ));
+                                            pending_switch = None;
+                                            in_recovery = true;
+                                            recovery_backoff_index = 0;
+                                            next_retry_qpc = now
+                                                + ms_to_ticks(RECOVERY_BACKOFF_MS[0], frequency);
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -519,6 +644,7 @@ impl DxgiCapture {
                     match self.try_recover() {
                         Ok(()) => {
                             engine_log("DXGI: duplication recovered");
+                            active_output.store(self.output_idx, Ordering::SeqCst);
                             in_recovery = false;
                             recovery_backoff_index = 0;
                         }
@@ -646,6 +772,7 @@ fn create_staging_texture(
 pub(super) struct CaptureThread {
     stop: Arc<AtomicBool>,
     target_output: Arc<AtomicU32>,
+    active_output: Arc<AtomicU32>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -653,20 +780,23 @@ impl CaptureThread {
     pub(super) fn start(capture: DxgiCapture, stdin: ChildStdin, fps: u32) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let target_output = Arc::new(AtomicU32::new(u32::MAX));
+        let active_output = Arc::new(AtomicU32::new(capture.output_idx));
         let thread_stop = Arc::clone(&stop);
         let thread_target = Arc::clone(&target_output);
+        let thread_active = Arc::clone(&active_output);
         let handle = std::thread::Builder::new()
             .name("cutgut-dxgi-capture".into())
             .spawn(move || {
                 // D3D11/DXGI calls on this thread; the COM apartment is
                 // MTA and balances with CoUninitialize on exit.
                 let _com = super::ComApartment::init("dxgi capture");
-                capture.stream(stdin, fps, thread_stop, thread_target);
+                capture.stream(stdin, fps, thread_stop, thread_target, thread_active);
             })
             .map_err(|error| format!("could not spawn DXGI capture thread: {error}"))?;
         Ok(Self {
             stop,
             target_output,
+            active_output,
             handle: Some(handle),
         })
     }
@@ -676,6 +806,12 @@ impl CaptureThread {
     /// alive, and repeats the last valid frame while switching.
     pub(super) fn request_output_switch(&self, output_idx: u32) {
         self.target_output.store(output_idx, Ordering::SeqCst);
+    }
+
+    /// Output confirmed installed by the capture thread (updated only
+    /// after `install_output` succeeds, or after a rollback).
+    pub(super) fn active_output_idx(&self) -> u32 {
+        self.active_output.load(Ordering::SeqCst)
     }
 
     pub(super) fn signal_stop(&self) {
@@ -736,14 +872,87 @@ mod tests {
     #[test]
     fn hot_switch_control_slot_takes_pending_target_once() {
         let control = AtomicU32::new(u32::MAX);
-        assert_eq!(take_switch_request(&control, 0), None);
+        assert_eq!(take_switch_request(&control, 0, None), None);
         control.store(1, Ordering::SeqCst);
-        assert_eq!(take_switch_request(&control, 0), Some(1));
+        assert_eq!(
+            take_switch_request(&control, 0, None),
+            Some(SwitchRequest::Start(1))
+        );
         // Consumed: the next loop tick sees no pending request.
-        assert_eq!(take_switch_request(&control, 0), None);
-        // Requesting the already captured output is a no-op.
+        assert_eq!(take_switch_request(&control, 0, None), None);
+        // Requesting the already captured output is a no-op without a
+        // pending switch.
         control.store(0, Ordering::SeqCst);
-        assert_eq!(take_switch_request(&control, 0), None);
+        assert_eq!(take_switch_request(&control, 0, None), None);
+        // With a pending switch, the same target is ignored (does not
+        // reset attempts) while a request for the active output cancels.
+        control.store(1, Ordering::SeqCst);
+        assert_eq!(take_switch_request(&control, 0, Some(1)), None);
+        control.store(0, Ordering::SeqCst);
+        assert_eq!(
+            take_switch_request(&control, 0, Some(1)),
+            Some(SwitchRequest::Cancel)
+        );
+    }
+
+    #[test]
+    fn failed_duplicate_output_rolls_back_to_previous_output() {
+        let mut pending = PendingSwitch::new(1, 2);
+        let duplicate_output = |target: u32| -> Result<(), &'static str> {
+            if target == 2 {
+                Err("DuplicateOutput failed")
+            } else {
+                Ok(())
+            }
+        };
+        let mut attempts = Vec::new();
+        let mut rolled_back_to = None;
+        loop {
+            attempts.push(pending.target_output);
+            match duplicate_output(pending.target_output) {
+                Ok(()) => break,
+                Err(_) => match pending.on_failure() {
+                    SwitchFailureAction::Retry { delay_ms } => assert!(delay_ms > 0),
+                    SwitchFailureAction::Rollback { previous_output } => {
+                        rolled_back_to = Some(previous_output);
+                        duplicate_output(previous_output).expect("rollback output must install");
+                        break;
+                    }
+                },
+            }
+        }
+        assert_eq!(attempts, vec![2, 2, 2]);
+        assert_eq!(rolled_back_to, Some(1));
+    }
+
+    #[test]
+    fn cancelling_pending_switch_prevents_later_jump_to_failed_monitor() {
+        let control = AtomicU32::new(u32::MAX);
+        let mut pending = PendingSwitch::new(1, 2);
+        // Pending switch 1 -> 2 has already failed twice.
+        assert_eq!(
+            pending.on_failure(),
+            SwitchFailureAction::Retry { delay_ms: 50 }
+        );
+        assert_eq!(
+            pending.on_failure(),
+            SwitchFailureAction::Retry { delay_ms: 100 }
+        );
+        // User clicks back to monitor 1 while 2 is still pending.
+        control.store(1, Ordering::SeqCst);
+        let request = take_switch_request(&control, 1, Some(pending.target_output));
+        assert_eq!(request, Some(SwitchRequest::Cancel));
+        // Cancel clears pending; the slot is consumed and active stays 1,
+        // so no later jump to monitor 2 can occur.
+        let pending = match request {
+            Some(SwitchRequest::Cancel) => None,
+            _ => Some(pending),
+        };
+        assert!(pending.is_none());
+        assert_eq!(
+            take_switch_request(&control, 1, pending.map(|p| p.target_output)),
+            None
+        );
     }
 
     #[test]

@@ -433,6 +433,7 @@ const NON_GAME_PROCESSES: &[&str] = &[
     "discordptb",
     "discordcanary",
     "gemini",
+    "spotify",
     // CutGut's own windows/processes.
     "cutgut-gui",
     "cutgut_gui",
@@ -509,12 +510,14 @@ fn is_non_game_process(key: &str) -> bool {
 
 /// Whether a foreground window belongs to a game for monitor locking.
 ///
-/// A process from the known-game table or the user's `include` list
-/// counts as a game; so does a window covering its monitor (fullscreen
-/// or borderless). Browsers, Discord, Gemini, CutGut's own window and
-/// launchers are explicitly excluded even if they are fullscreen or
-/// listed in `include`. Pure, so the rules are unit-testable.
-fn foreground_process_is_game(stem: &str, covers_monitor: bool, include_apps: &[String]) -> bool {
+/// A process from the known-game table counts as a game; so does a
+/// window covering its monitor (fullscreen or borderless). Browsers,
+/// Discord, Gemini, Spotify, CutGut's own window and launchers are
+/// explicitly excluded even if they are fullscreen. The per-app audio
+/// include list (`audio_include_apps`) is deliberately NOT consulted
+/// here: adding Spotify to audio capture must not make it a game that
+/// blocks monitor switching. Pure, so the rules are unit-testable.
+fn foreground_process_is_game(stem: &str, covers_monitor: bool) -> bool {
     let key = normalized_process_key(stem);
     if key.is_empty() {
         // Unknown/protected process name: only a full-monitor window is
@@ -525,12 +528,6 @@ fn foreground_process_is_game(stem: &str, covers_monitor: bool, include_apps: &[
         return false;
     }
     if KNOWN_GAME_PROCESSES.contains(&key.as_str()) {
-        return true;
-    }
-    if include_apps
-        .iter()
-        .any(|entry| normalized_process_key(entry) == key)
-    {
         return true;
     }
     covers_monitor
@@ -662,7 +659,7 @@ fn foreground_is_own_process(pid: u32, stem_lower: &str, own_stem: &str) -> bool
 /// foreground window currently is a game. Used at session start so a
 /// game already in front (or released from games-only gating) anchors
 /// capture on its own monitor without waiting for a restart cycle.
-pub(super) fn foreground_game_monitor(include_apps: &[String]) -> Option<u32> {
+pub(super) fn foreground_game_monitor() -> Option<u32> {
     let pid = foreground_pid();
     if pid == 0 {
         return None;
@@ -673,7 +670,7 @@ pub(super) fn foreground_game_monitor(include_apps: &[String]) -> Option<u32> {
         return None;
     }
     let covers_monitor = foreground_window_covers_monitor();
-    if !foreground_process_is_game(&stem, covers_monitor, include_apps) {
+    if !foreground_process_is_game(&stem, covers_monitor) {
         return None;
     }
     foreground_monitor_idx()
@@ -1736,17 +1733,27 @@ fn monitor_lock_decision(
 }
 
 pub(super) fn maybe_follow_monitor(shared: &Shared) {
-    let (auto, follow_focus, native_hot_switch, current, has_child, include_apps) = {
-        let guard = shared.engine.lock().unwrap();
-        match &*guard {
-            Some(engine) => (
-                engine.config.monitor_idx == u32::MAX,
-                engine.config.monitor_follow_focus,
-                engine.native_capture.is_some(),
-                engine.monitor_idx,
-                engine.ffmpeg_child.is_some(),
-                engine.config.audio_include_apps.clone(),
-            ),
+    let (auto, follow_focus, native_hot_switch, current, has_child) = {
+        let mut guard = shared.engine.lock().unwrap();
+        match guard.as_mut() {
+            Some(engine) => {
+                let native_hot_switch = engine.native_capture.is_some();
+                // Only the DXGI thread's confirmed active output counts;
+                // a requested switch is not treated as complete early.
+                if let Some(native) = engine.native_capture.as_ref() {
+                    let active = native.active_output_idx();
+                    if active != engine.monitor_idx {
+                        engine.monitor_idx = active;
+                    }
+                }
+                (
+                    engine.config.monitor_idx == u32::MAX,
+                    engine.config.monitor_follow_focus,
+                    native_hot_switch,
+                    engine.monitor_idx,
+                    engine.ffmpeg_child.is_some(),
+                )
+            }
             None => return,
         }
     };
@@ -1766,7 +1773,7 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
     let foreground_is_own_window = foreground_is_own_process(fg_pid, &fg_stem, &own_stem);
     let fg_monitor = foreground_monitor_idx();
     let foreground_is_game = !foreground_is_own_window
-        && foreground_process_is_game(&fg_stem, foreground_window_covers_monitor(), &include_apps);
+        && foreground_process_is_game(&fg_stem, foreground_window_covers_monitor());
     let now_us = unix_micros_now();
     let target = {
         let mut state = shared.monitor_follow.lock().unwrap();
@@ -1803,7 +1810,9 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
             Some(engine) => {
                 if let Some(native) = engine.native_capture.as_ref() {
                     native.request_output_switch(fg_monitor);
-                    engine.monitor_idx = fg_monitor;
+                    // Do NOT overwrite engine.monitor_idx here: the DXGI
+                    // thread publishes active_output_idx only after the
+                    // new duplication is actually installed (or rolled back).
                     true
                 } else {
                     false
@@ -1814,7 +1823,7 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
     };
     if hot_switched {
         engine_log(&format!(
-            "auto monitor: {reason} is on output {fg_monitor}, capture was on {current}; hot-switching native DXGI capture"
+            "auto monitor: {reason} is on output {fg_monitor}, capture was on {current}; requesting native DXGI hot-switch"
         ));
         return;
     }
@@ -2136,26 +2145,25 @@ mod tests {
 
     #[test]
     fn game_detection_excludes_browsers_discord_gemini_and_cutdown() {
-        let include = vec![
-            "cutgut-gui".to_string(),
-            "Chrome.exe".to_string(),
-            "MyGame".to_string(),
-        ];
         // Fullscreen browsers/chat/own window are never games, even when
-        // they are in the user's include list.
-        assert!(!foreground_process_is_game("Chrome.exe", true, &include));
-        assert!(!foreground_process_is_game("msedge", true, &[]));
-        assert!(!foreground_process_is_game("firefox", true, &[]));
-        assert!(!foreground_process_is_game("discord", true, &[]));
-        assert!(!foreground_process_is_game("Gemini", true, &[]));
-        assert!(!foreground_process_is_game("cutgut-gui", true, &include));
-        assert!(!foreground_process_is_game("cutgut_game", true, &[]));
-        // Known games count even without fullscreen; include entries
-        // count unless they are one of the non-game exclusions above.
-        assert!(foreground_process_is_game("Overwatch.exe", false, &[]));
-        assert!(foreground_process_is_game("MyGame", false, &include));
-        assert!(foreground_process_is_game("UnknownGame", true, &[]));
-        assert!(!foreground_process_is_game("UnknownApp", false, &[]));
+        // listed in the audio include list (that list is deliberately not
+        // part of game detection).
+        assert!(!foreground_process_is_game("Chrome.exe", true));
+        assert!(!foreground_process_is_game("msedge", true));
+        assert!(!foreground_process_is_game("firefox", true));
+        assert!(!foreground_process_is_game("discord", true));
+        assert!(!foreground_process_is_game("Gemini", true));
+        assert!(!foreground_process_is_game("cutgut-gui", true));
+        assert!(!foreground_process_is_game("cutgut_game", true));
+        // Spotify in audio include must not block the monitor as a game,
+        // whether windowed or maximized/fullscreen.
+        assert!(!foreground_process_is_game("Spotify.exe", false));
+        assert!(!foreground_process_is_game("Spotify", true));
+        // Known games count even without fullscreen; a full-monitor
+        // unknown app counts via the fullscreen heuristic.
+        assert!(foreground_process_is_game("Overwatch.exe", false));
+        assert!(foreground_process_is_game("UnknownGame", true));
+        assert!(!foreground_process_is_game("UnknownApp", false));
     }
 
     #[test]

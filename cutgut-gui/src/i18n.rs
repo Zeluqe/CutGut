@@ -3173,9 +3173,9 @@ pub fn t(lang: Lang, key: &str) -> &str {
         }
         "recorder_monitor_auto_hint" => {
             if pl {
-                "Domyślnie auto blokuje monitor startowego bufora. Po włączeniu follow przełącza się dopiero po 3 s nieprzerwanego pobytu okna na innym monitorze."
+                "Natywny DXGI i tak tymczasowo przełącza się po ~2 s na kliknięte okno z innego monitora (i wraca do gry po 400 ms), nawet przy wyłączonym klasycznym Follow. Ten przełącznik dodatkowo podąża za oknem nie-gry po 3 s nieprzerwanego pobytu na innym monitorze (tylko legacy ddagrab)."
             } else {
-                "By default auto locks the initial buffer monitor. With follow enabled, capture switches only after a window stays on another monitor continuously for 3 seconds."
+                "Native DXGI still temporarily switches after ~2 s to a clicked window on another monitor (and returns to the game after 400 ms), even with classic Follow off. This switch additionally tracks non-game focus after 3 s continuously on another monitor (legacy ddagrab only)."
             }
         }
         "recorder_only_in_games" => {

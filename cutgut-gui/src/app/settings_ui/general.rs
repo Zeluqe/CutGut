@@ -935,10 +935,10 @@ impl CutGutApp {
                     });
                 });
                 if cfg!(windows) && self.settings.recorder.monitor < 0 {
-                    // Auto is an option, not a fixed behaviour: with the
-                    // follow switch off, auto resolves once at recorder
-                    // start; on, capture moves to the focused window's
-                    // monitor (see the hint).
+                    // Auto is an option, not a fixed behaviour: game-aware
+                    // lock and the native DXGI temporary ~2 s switch work
+                    // even with classic Follow off; this switch adds the
+                    // legacy 3 s non-game follow (see the hint).
                     let mut follow = self.settings.recorder.monitor_follow_focus;
                     if widgets::switch_row_info(
                         ui,

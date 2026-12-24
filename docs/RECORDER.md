@@ -62,7 +62,8 @@ boundary). Clips are filed under the game/app that was in the foreground
   from temporary moves: with the native DXGI backend, clicking/focusing
   a non-game window on another monitor (Discord/browser/etc.) temporarily
   hot-switches the DXGI output after 2 s of uninterrupted foreground
-  focus without touching `game_lock_monitor` or restarting FFmpeg; going
+  focus — even with classic Follow off — without touching
+  `game_lock_monitor` or restarting FFmpeg; going
   back to the game on its locked monitor switches back after 400 ms. The
   hot-switch releases only `IDXGIOutputDuplication`, keeps the same D3D11
   device, QPC frame clock and FFmpeg `pipe:0` `-video_size` (a different
