@@ -1579,22 +1579,27 @@ impl MonitorFollowState {
 
 /// Game-aware auto-monitor decision.
 ///
-/// * A foreground game on another monitor switches after the short
-///   `GAME_MONITOR_DEBOUNCE_US` (400 ms), bypassing the 15 s non-game
-///   throttle, and locks capture on the game's monitor.
-/// * A foreground game on the current monitor simply (re)establishes the
-///   lock — this also re-locks after a session restart.
-/// * With a game lock set, a non-game foreground window (browser on
-///   YouTube, Discord, Gemini, CutGut's editor) on any monitor never
-///   moves capture.
-/// * Without a game lock, `follow_focus` keeps the old opt-in non-game
-///   follow: 3 s continuous debounce plus the 15 s throttle.
+/// Two independent states:
+/// * `game_lock_monitor` remembers where the game lives and is only set
+///   by a foreground game — a Discord/browser visit never overwrites it.
+/// * the transient `candidate` debounce can temporarily move capture to
+///   another **clicked/focused** foreground window (never pointer hover;
+///   this function only sees foreground-window changes) when the native
+///   DXGI backend is active (`native_hot_switch`), after 2 s of
+///   uninterrupted focus. Returning to the game on `game_lock_monitor`
+///   switches back after the short 400 ms game debounce.
+///
+/// In legacy `ddagrab` mode (`native_hot_switch == false`) a game lock
+/// still prevents non-game moves, and without a lock the opt-in
+/// `follow_focus` keeps the old 3 s debounce + 15 s throttle — no extra
+/// restart gaps on clicks into Discord.
 /// * CutGut's own window is always ignored.
 #[allow(clippy::too_many_arguments)]
 fn monitor_lock_decision(
     state: &mut MonitorFollowState,
     auto: bool,
     follow_focus: bool,
+    native_hot_switch: bool,
     foreground_is_own_window: bool,
     foreground_is_game: bool,
     foreground_monitor: Option<u32>,
@@ -1650,8 +1655,43 @@ fn monitor_lock_decision(
         return None;
     }
 
-    // Non-game foreground while a game monitor is locked: stay on the
-    // game's monitor (Alt-Tab to browser/Discord/Gemini/editor elsewhere).
+    // Non-game foreground. Native DXGI mode can temporarily follow the
+    // clicked window to another monitor without touching the game lock;
+    // legacy ddagrab keeps the previous game-lock stay / opt-in follow.
+    if native_hot_switch {
+        if fg_monitor == current_monitor {
+            state.clear();
+            return None;
+        }
+        let candidate_matches = state.candidate.as_ref().is_some_and(|candidate| {
+            candidate.current_monitor == current_monitor
+                && candidate.target_monitor == fg_monitor
+                && !candidate.is_game
+                && now_us >= candidate.since_us
+        });
+        if !candidate_matches {
+            state.candidate = Some(MonitorFollowCandidate {
+                current_monitor,
+                target_monitor: fg_monitor,
+                since_us: now_us,
+                is_game: false,
+            });
+            return None;
+        }
+        let since_us = state
+            .candidate
+            .as_ref()
+            .map(|candidate| candidate.since_us)
+            .unwrap_or(now_us);
+        if now_us.saturating_sub(since_us) >= TEMP_MONITOR_DEBOUNCE_US {
+            state.clear();
+            // Deliberately do not modify `game_lock_monitor`.
+            return Some(fg_monitor);
+        }
+        return None;
+    }
+
+    // Legacy ddagrab: a game lock keeps capture on the game's monitor.
     if state.game_lock_monitor.is_some() {
         state.clear();
         return None;
@@ -1696,12 +1736,13 @@ fn monitor_lock_decision(
 }
 
 pub(super) fn maybe_follow_monitor(shared: &Shared) {
-    let (auto, follow_focus, current, has_child, include_apps) = {
+    let (auto, follow_focus, native_hot_switch, current, has_child, include_apps) = {
         let guard = shared.engine.lock().unwrap();
         match &*guard {
             Some(engine) => (
                 engine.config.monitor_idx == u32::MAX,
                 engine.config.monitor_follow_focus,
+                engine.native_capture.is_some(),
                 engine.monitor_idx,
                 engine.ffmpeg_child.is_some(),
                 engine.config.audio_include_apps.clone(),
@@ -1733,6 +1774,7 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
             &mut state,
             auto,
             follow_focus,
+            native_hot_switch,
             foreground_is_own_window,
             foreground_is_game,
             fg_monitor,
@@ -1750,8 +1792,34 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
     let reason = if foreground_is_game {
         "game"
     } else {
-        "foreground"
+        "temporary window"
     };
+    // Native DXGI capture hot-switches its output_idx in place: FFmpeg
+    // keeps running, the QPC timeline stays anchored and the last frame
+    // is repeated while the new duplication is created.
+    let hot_switched = {
+        let mut guard = shared.engine.lock().unwrap();
+        match guard.as_mut() {
+            Some(engine) => {
+                if let Some(native) = engine.native_capture.as_ref() {
+                    native.request_output_switch(fg_monitor);
+                    engine.monitor_idx = fg_monitor;
+                    true
+                } else {
+                    false
+                }
+            }
+            None => false,
+        }
+    };
+    if hot_switched {
+        engine_log(&format!(
+            "auto monitor: {reason} is on output {fg_monitor}, capture was on {current}; hot-switching native DXGI capture"
+        ));
+        return;
+    }
+    // Legacy ddagrab path: restart the capture session (the ring splices
+    // over it); only game switches or opted-in follow reach here.
     engine_log(&format!(
         "auto monitor: {reason} is on output {fg_monitor}, capture was on {current}; restarting capture there"
     ));
@@ -2111,7 +2179,18 @@ mod tests {
         let mut state = MonitorFollowState::default();
         // Initial session: only the desktop/YouTube browser on monitor 2.
         assert_eq!(
-            monitor_lock_decision(&mut state, true, false, false, false, Some(2), 2, 0, 0),
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                false,
+                false,
+                false,
+                Some(2),
+                2,
+                0,
+                0
+            ),
             None
         );
         // User starts/clicks a game on monitor 1: short 400 ms debounce,
@@ -2120,6 +2199,7 @@ mod tests {
             monitor_lock_decision(
                 &mut state,
                 true,
+                false,
                 false,
                 false,
                 true,
@@ -2136,6 +2216,7 @@ mod tests {
                 true,
                 false,
                 false,
+                false,
                 true,
                 Some(1),
                 2,
@@ -2150,6 +2231,7 @@ mod tests {
                 true,
                 false,
                 false,
+                false,
                 true,
                 Some(1),
                 2,
@@ -2162,19 +2244,30 @@ mod tests {
     }
 
     #[test]
-    fn game_lock_ignores_alt_tab_to_browser_discord_gemini_or_cutdown() {
+    fn legacy_ddagrab_game_lock_ignores_clicked_discord_on_other_monitor() {
         let mut state = MonitorFollowState::default();
-        // Game on monitor 1 is captured there, so the lock is set.
+        // Legacy ddagrab path: game on monitor 1 is captured there.
         assert_eq!(
-            monitor_lock_decision(&mut state, true, true, false, true, Some(1), 1, 0, 0),
+            monitor_lock_decision(&mut state, true, true, false, false, true, Some(1), 1, 0, 0),
             None
         );
         assert_eq!(state.locked_game_monitor(), Some(1));
-        // Alt-Tab to YT/Discord/Gemini on monitor 2, even with the old
-        // follow option enabled: capture must stay on the game monitor.
+        // Clicking Discord/YT/Gemini on monitor 2 must not move capture
+        // (a restart would leave a gap in the replay ring).
         for now_us in [1_000_000, 4_000_000, 10_000_000, 20_000_000] {
             assert_eq!(
-                monitor_lock_decision(&mut state, true, true, false, false, Some(2), 1, now_us, 0),
+                monitor_lock_decision(
+                    &mut state,
+                    true,
+                    true,
+                    false,
+                    false,
+                    false,
+                    Some(2),
+                    1,
+                    now_us,
+                    0
+                ),
                 None
             );
             assert_eq!(state.locked_game_monitor(), Some(1));
@@ -2185,6 +2278,7 @@ mod tests {
                 &mut state,
                 true,
                 true,
+                false,
                 true,
                 false,
                 Some(2),
@@ -2198,14 +2292,158 @@ mod tests {
     }
 
     #[test]
+    fn native_hot_switch_follows_clicked_discord_then_returns_to_game() {
+        let mut state = MonitorFollowState::default();
+        // Game on monitor 0: lock it. Battle.net (non-game) on the same
+        // monitor keeps capture there.
+        assert_eq!(
+            monitor_lock_decision(&mut state, true, false, true, false, true, Some(0), 0, 0, 0),
+            None
+        );
+        assert_eq!(state.locked_game_monitor(), Some(0));
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                true,
+                false,
+                false,
+                Some(0),
+                0,
+                1_000_000,
+                0
+            ),
+            None
+        );
+        assert_eq!(state.locked_game_monitor(), Some(0));
+
+        // Click Discord on monitor 1: temporary hot-switch after 2 s of
+        // uninterrupted focus, without overwriting the game lock.
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                true,
+                false,
+                false,
+                Some(1),
+                0,
+                10_000_000,
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                true,
+                false,
+                false,
+                Some(1),
+                0,
+                11_999_999,
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                true,
+                false,
+                false,
+                Some(1),
+                0,
+                12_000_000,
+                0
+            ),
+            Some(1)
+        );
+        assert_eq!(state.locked_game_monitor(), Some(0));
+
+        // Staying on Discord monitor 1 after the temporary switch does
+        // not schedule another move.
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                true,
+                false,
+                false,
+                Some(1),
+                1,
+                13_000_000,
+                12_000_000
+            ),
+            None
+        );
+
+        // Returning to the game on monitor 0 switches back in 400 ms.
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                true,
+                false,
+                true,
+                Some(0),
+                1,
+                20_000_000,
+                12_000_000
+            ),
+            None
+        );
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                true,
+                false,
+                true,
+                Some(0),
+                1,
+                20_399_999,
+                12_000_000
+            ),
+            None
+        );
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                true,
+                false,
+                true,
+                Some(0),
+                1,
+                20_400_000,
+                12_000_000
+            ),
+            Some(0)
+        );
+        assert_eq!(state.locked_game_monitor(), Some(0));
+    }
+
+    #[test]
     fn game_switch_bypasses_non_game_follow_throttle() {
         let mut state = MonitorFollowState::default();
-        // Non-game follow switches to monitor 1 at t = 5 s.
+        // Legacy non-game follow switches to monitor 1 at t = 5 s.
         assert_eq!(
             monitor_lock_decision(
                 &mut state,
                 true,
                 true,
+                false,
                 false,
                 false,
                 Some(1),
@@ -2220,6 +2458,7 @@ mod tests {
                 &mut state,
                 true,
                 true,
+                false,
                 false,
                 false,
                 Some(1),
@@ -2239,6 +2478,7 @@ mod tests {
                 true,
                 true,
                 false,
+                false,
                 true,
                 Some(0),
                 current,
@@ -2252,6 +2492,7 @@ mod tests {
                 &mut state,
                 true,
                 true,
+                false,
                 false,
                 true,
                 Some(0),
@@ -2269,7 +2510,18 @@ mod tests {
         let mut state = MonitorFollowState::default();
         for now_us in [0, 1_000_000, 4_000_000, 10_000_000] {
             assert_eq!(
-                monitor_lock_decision(&mut state, true, true, true, false, Some(2), 0, now_us, 0),
+                monitor_lock_decision(
+                    &mut state,
+                    true,
+                    true,
+                    true,
+                    true,
+                    false,
+                    Some(2),
+                    0,
+                    now_us,
+                    0
+                ),
                 None
             );
         }
@@ -2279,12 +2531,23 @@ mod tests {
     #[test]
     fn non_game_focus_never_moves_capture_with_follow_off() {
         let mut state = MonitorFollowState::default();
-        // Default (follow off): even a non-game window that remains on
-        // monitor 1 for longer than the debounce must never request a
-        // restart — only a game can move capture.
+        // Legacy default (follow off): even a non-game window that
+        // remains on monitor 1 must never request a restart — only a
+        // game can move capture.
         for now_us in [0, 1_000_000, 2_000_000, 3_000_000, 10_000_000] {
             assert_eq!(
-                monitor_lock_decision(&mut state, true, false, false, false, Some(1), 0, now_us, 0),
+                monitor_lock_decision(
+                    &mut state,
+                    true,
+                    false,
+                    false,
+                    false,
+                    false,
+                    Some(1),
+                    0,
+                    now_us,
+                    0
+                ),
                 None
             );
         }
@@ -2294,7 +2557,18 @@ mod tests {
     fn monitor_follow_requires_three_continuous_seconds() {
         let mut state = MonitorFollowState::default();
         let decide = |state: &mut MonitorFollowState, now_us| {
-            monitor_lock_decision(state, true, true, false, false, Some(1), 0, now_us, 0)
+            monitor_lock_decision(
+                state,
+                true,
+                true,
+                false,
+                false,
+                false,
+                Some(1),
+                0,
+                now_us,
+                0,
+            )
         };
         assert_eq!(decide(&mut state, 0), None);
         assert_eq!(decide(&mut state, 1_000_000), None);
@@ -2307,7 +2581,18 @@ mod tests {
     fn monitor_follow_debounce_resets_when_focus_leaves() {
         let mut state = MonitorFollowState::default();
         assert_eq!(
-            monitor_lock_decision(&mut state, true, true, false, false, Some(1), 0, 0, 0),
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                false,
+                false,
+                Some(1),
+                0,
+                0,
+                0
+            ),
             None
         );
         assert_eq!(
@@ -2315,6 +2600,7 @@ mod tests {
                 &mut state,
                 true,
                 true,
+                false,
                 false,
                 false,
                 Some(1),
@@ -2333,6 +2619,7 @@ mod tests {
                 true,
                 false,
                 false,
+                false,
                 Some(0),
                 0,
                 2_500_000,
@@ -2345,6 +2632,7 @@ mod tests {
                 &mut state,
                 true,
                 true,
+                false,
                 false,
                 false,
                 Some(1),
@@ -2361,6 +2649,7 @@ mod tests {
                 true,
                 false,
                 false,
+                false,
                 Some(1),
                 0,
                 5_999_999,
@@ -2373,6 +2662,7 @@ mod tests {
                 &mut state,
                 true,
                 true,
+                false,
                 false,
                 false,
                 Some(1),
@@ -2397,6 +2687,7 @@ mod tests {
                 &mut state,
                 true,
                 true,
+                false,
                 false,
                 false,
                 Some(fg),

@@ -55,22 +55,34 @@ boundary). Clips are filed under the game/app that was in the foreground
   game executable, a process in the `include` list, or a fullscreen /
   borderless window covering its monitor — browsers, Discord, Gemini,
   launchers and CutGut's own window are explicitly never games). A game
-  appearing on another monitor switches capture there after a short
+  game appearing on another monitor switches capture there after a short
   400 ms debounce and bypasses the 15 s non-game throttle; this also
   handles an initial desktop/browser session on monitor 2 followed by a
-  game launched on monitor 1. Once locked to the game's monitor,
-  Alt-Tabbing to a browser/Discord/Gemini/CutGut window on another
-  monitor does not move capture. The opt-in follow option still follows
-  non-game focus when no game lock is set: a window must remain on the
-  same different monitor continuously for 3 seconds before capture
-  restarts there, with a 15 s switch throttle; brief Alt-Tabs cancel the
-  debounce and CutGut's own windows never count as a reason to move. A
-  specific monitor choice never moves. The foreground monitor is resolved
-  in DXGI output numbering (the numbering `ddagrab` and the settings
-  picker use) by matching the GDI device name (`\\.\DISPLAYn`), not
-  by enumeration position, whose order differs between GDI and DXGI.
-  CutGut's own window is also excluded from the foreground label history,
-  so clips are never named `cutgut-gui` / `cutgut_game`.
+  game launched on monitor 1. The game monitor is remembered separately
+  from temporary moves: with the native DXGI backend, clicking/focusing
+  a non-game window on another monitor (Discord/browser/etc.) temporarily
+  hot-switches the DXGI output after 2 s of uninterrupted foreground
+  focus without touching `game_lock_monitor` or restarting FFmpeg; going
+  back to the game on its locked monitor switches back after 400 ms. The
+  hot-switch releases only `IDXGIOutputDuplication`, keeps the same D3D11
+  device, QPC frame clock and FFmpeg `pipe:0` `-video_size` (a different
+  monitor resolution is nearest-neighbour scaled/letterboxed into the
+  fixed output frame; logs `DXGI: switching output X -> Y` and
+  `DXGI: output switch recovered`). The legacy `ddagrab` path keeps the
+  previous behavior: once game-locked, Alt-Tabbing to a browser/Discord/
+  Gemini/CutGut window on another monitor does not move capture, so no
+  restart gaps are created by clicking Discord. The opt-in follow option
+  still follows non-game focus when no game lock is set in legacy mode:
+  a window must remain on the same different monitor continuously for
+  3 seconds before capture restarts there, with a 15 s switch throttle;
+  brief Alt-Tabs cancel the debounce and CutGut's own windows never count
+  as a reason to move. A specific monitor choice never moves. The
+  foreground monitor is resolved in DXGI output numbering (the numbering
+  `ddagrab` and the settings picker use) by matching the GDI device name
+  (`\\.\DISPLAYn`), not by enumeration position, whose order differs
+  between GDI and DXGI. CutGut's own window is also excluded from the
+  foreground label history, so clips are never named `cutgut-gui` /
+  `cutgut_game`.
 - **Audio:** WASAPI event-driven capture threads accumulate one-second
   s16le PCM blocks in RAM (each stamped with the wall-clock time of its
   first sample), never into the video process and never onto disk. Every

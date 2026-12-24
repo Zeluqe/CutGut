@@ -103,6 +103,11 @@ const MONITOR_FOLLOW_DEBOUNCE_US: i64 = 3_000_000;
 /// its monitor: 400 ms (checked by the 250 ms monitor poll, so the
 /// effective switch lands within ~0.5 s).
 const GAME_MONITOR_DEBOUNCE_US: i64 = 400_000;
+/// A clicked/focused non-game window on another monitor becomes a
+/// temporary capture target in native DXGI mode after this long; the
+/// game lock stays untouched so returning to the game switches back in
+/// 400 ms. Never applied in the legacy `ddagrab` path.
+const TEMP_MONITOR_DEBOUNCE_US: i64 = 2_000_000;
 /// The opt-in follow path polls lightly so the debounce is real time,
 /// rather than being quantized by the 5 s housekeeping pass. Auto mode
 /// now always runs this light poll for game-aware monitor locking.
@@ -1437,7 +1442,7 @@ fn _receiver_marker(_rx: Receiver<Action>) {}
 mod tests {
     use super::{
         GAME_MONITOR_DEBOUNCE_US, HOUSEKEEPING_INTERVAL_MS, MONITOR_FOLLOW_DEBOUNCE_US,
-        MONITOR_FOLLOW_POLL_MS, MONITOR_SWITCH_THROTTLE_US,
+        MONITOR_FOLLOW_POLL_MS, MONITOR_SWITCH_THROTTLE_US, TEMP_MONITOR_DEBOUNCE_US,
     };
 
     #[test]
@@ -1450,6 +1455,7 @@ mod tests {
         assert_eq!(HOUSEKEEPING_INTERVAL_MS, 5_000);
         assert_eq!(MONITOR_FOLLOW_DEBOUNCE_US, 3_000_000);
         assert_eq!(GAME_MONITOR_DEBOUNCE_US, 400_000);
+        assert_eq!(TEMP_MONITOR_DEBOUNCE_US, 2_000_000);
         assert_eq!(MONITOR_FOLLOW_POLL_MS, 250);
         assert_eq!(MONITOR_SWITCH_THROTTLE_US, 15_000_000);
     }

@@ -21,7 +21,7 @@
 
 use std::io::Write;
 use std::process::ChildStdin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -131,18 +131,100 @@ enum FrameOutcome {
     Error(String),
 }
 
+/// Nearest-neighbour BGRA scaling with letterboxing into the fixed output
+/// frame size. Used only when a hot-switched output has a different
+/// resolution than the session's initial monitor; the FFmpeg rawvideo
+/// `-video_size` must stay constant for the whole process lifetime.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LetterboxMap {
+    src_w: usize,
+    src_h: usize,
+    dst_w: usize,
+    dst_h: usize,
+    x_off: usize,
+    y_off: usize,
+    x_map: Vec<usize>,
+    y_map: Vec<usize>,
+}
+
+impl LetterboxMap {
+    fn new(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Self {
+        let sw = u64::from(src_w.max(1));
+        let sh = u64::from(src_h.max(1));
+        let dw = u64::from(dst_w.max(1));
+        let dh = u64::from(dst_h.max(1));
+        // Fit preserving aspect ratio, then centre (letterbox/pillarbox).
+        let (scaled_w, scaled_h) = if sw * dh >= dw * sh {
+            let scaled_h = ((dw * sh + sw / 2) / sw).clamp(1, dh);
+            (dw, scaled_h)
+        } else {
+            let scaled_w = ((dh * sw + sh / 2) / sh).clamp(1, dw);
+            (scaled_w, dh)
+        };
+        let x_off = ((dw - scaled_w) / 2) as usize;
+        let y_off = ((dh - scaled_h) / 2) as usize;
+        let x_map: Vec<usize> = (0..scaled_w)
+            .map(|x| ((x * sw) / scaled_w).min(sw - 1) as usize)
+            .collect();
+        let y_map: Vec<usize> = (0..scaled_h)
+            .map(|y| ((y * sh) / scaled_h).min(sh - 1) as usize)
+            .collect();
+        Self {
+            src_w: sw as usize,
+            src_h: sh as usize,
+            dst_w: dw as usize,
+            dst_h: dh as usize,
+            x_off,
+            y_off,
+            x_map,
+            y_map,
+        }
+    }
+
+    fn scale_into(&self, src: &[u8], dst: &mut [u8]) {
+        dst.fill(0);
+        let src_stride = self.src_w * 4;
+        let dst_stride = self.dst_w * 4;
+        for (row_index, &sy) in self.y_map.iter().enumerate() {
+            let dst_y = self.y_off + row_index;
+            let dst_row = dst_y * dst_stride + self.x_off * 4;
+            let src_row = sy * src_stride;
+            for (column_index, &sx) in self.x_map.iter().enumerate() {
+                let d = dst_row + column_index * 4;
+                let s = src_row + sx * 4;
+                dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+            }
+        }
+    }
+}
+
+/// Takes a pending output index from the capture control slot, ignoring
+/// the empty sentinel and requests for the output already being captured.
+fn take_switch_request(control: &AtomicU32, current_output: u32) -> Option<u32> {
+    let requested = control.swap(u32::MAX, Ordering::SeqCst);
+    (requested != u32::MAX && requested != current_output).then_some(requested)
+}
+
 /// Native Desktop Duplication capture state. The D3D11 device, immediate
-/// context and staging texture live for the whole session; only
-/// `duplication` is dropped and recreated on `ACCESS_LOST`.
+/// context and fixed output frame size live for the whole session; only
+/// `duplication` (and the source-sized staging texture) are recreated on
+/// `ACCESS_LOST` or an output hot-switch.
 pub(super) struct DxgiCapture {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: Option<IDXGIOutputDuplication>,
     output_idx: u32,
+    /// Fixed output frame dimensions sent to FFmpeg (`-video_size`).
     width: u32,
     height: u32,
+    /// Dimensions of the currently duplicated monitor (may differ from
+    /// `width`/`height` after a hot-switch to a different-resolution screen).
+    source_width: u32,
+    source_height: u32,
     staging: ID3D11Texture2D,
     last_frame: Vec<u8>,
+    source_frame: Vec<u8>,
+    scaler: Option<LetterboxMap>,
     has_frame: bool,
 }
 
@@ -182,8 +264,12 @@ impl DxgiCapture {
             output_idx,
             width,
             height,
+            source_width: width,
+            source_height: height,
             staging,
             last_frame: vec![0u8; frame_bytes],
+            source_frame: Vec::new(),
+            scaler: None,
             has_frame: false,
         })
     }
@@ -196,28 +282,51 @@ impl DxgiCapture {
         self.height
     }
 
-    /// Recreates only `IDXGIOutputDuplication`. The D3D11 device, context
-    /// and staging texture are intentionally kept alive across recovery.
-    fn try_recover(&mut self) -> Result<(), String> {
+    /// Releases only the old `IDXGIOutputDuplication`, then creates a new
+    /// duplication for `target` on the same D3D11 device. The fixed output
+    /// frame dimensions (`width`/`height`) stay unchanged; a different
+    /// source resolution is letterboxed/scaled into them on readback.
+    fn install_output(&mut self, target: u32) -> Result<(), String> {
         self.duplication = None;
-        let output = device_output(&self.device, self.output_idx)?;
-        let desc = unsafe { output.GetDesc() }
-            .map_err(|error| format!("IDXGIOutput::GetDesc failed: {error}"))?;
-        let width = (desc.DesktopCoordinates.right - desc.DesktopCoordinates.left) as u32;
-        let height = (desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top) as u32;
-        if width != self.width || height != self.height {
-            return Err(format!(
-                "output resolution changed from {}x{} to {width}x{height}",
+        let (source_width, source_height) = output_dimensions(&self.device, target)?;
+        let duplication = create_duplication(&self.device, target)?;
+        let staging = create_staging_texture(&self.device, source_width, source_height)?;
+        self.output_idx = target;
+        self.source_width = source_width;
+        self.source_height = source_height;
+        self.staging = staging;
+        self.scaler = if source_width == self.width && source_height == self.height {
+            None
+        } else {
+            engine_log(&format!(
+                "DXGI: output {target} is {source_width}x{source_height}, scaling/letterboxing into fixed {}x{}",
                 self.width, self.height
             ));
-        }
-        let output1: IDXGIOutput1 = output
-            .cast()
-            .map_err(|error| format!("IDXGIOutput1 cast failed: {error}"))?;
-        let duplication = unsafe { output1.DuplicateOutput(&self.device) }
-            .map_err(|error| format!("DuplicateOutput failed: {error}"))?;
+            Some(LetterboxMap::new(
+                source_width,
+                source_height,
+                self.width,
+                self.height,
+            ))
+        };
         self.duplication = Some(duplication);
         Ok(())
+    }
+
+    /// Recreates only `IDXGIOutputDuplication` for the current output.
+    /// The D3D11 device, context and fixed output timeline are kept alive.
+    fn try_recover(&mut self) -> Result<(), String> {
+        self.install_output(self.output_idx)
+    }
+
+    /// Hot-switch to another output without touching FFmpeg or the QPC
+    /// frame clock. Returns an error (leaving `duplication` empty so the
+    /// last frame keeps being repeated and the switch can be retried).
+    fn try_switch_output(&mut self, target: u32) -> Result<(), String> {
+        if target == self.output_idx && self.duplication.is_some() {
+            return Ok(());
+        }
+        self.install_output(target)
     }
 
     fn poll_frame(&mut self) -> FrameOutcome {
@@ -264,10 +373,10 @@ impl DxgiCapture {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: desc is a valid out-slot for GetDesc.
         unsafe { source.GetDesc(&mut desc) };
-        if desc.Width != self.width || desc.Height != self.height {
+        if desc.Width != self.source_width || desc.Height != self.source_height {
             return Err(format!(
                 "desktop frame size {}x{} does not match {}x{}",
-                desc.Width, desc.Height, self.width, self.height
+                desc.Width, desc.Height, self.source_width, self.source_height
             ));
         }
         // SAFETY: both textures are 2D BGRA8 with matching dimensions;
@@ -285,21 +394,42 @@ impl DxgiCapture {
                 .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
         }
         .map_err(|error| format!("Map staging texture failed: {error}"))?;
-        let row_bytes = self.width as usize * 4;
+        let row_bytes = self.source_width as usize * 4;
         let pitch = mapped.RowPitch as usize;
         let copy_result = if mapped.pData.is_null() || pitch < row_bytes {
             Err("staging texture map returned an invalid pointer/pitch".to_string())
         } else {
-            // SAFETY: mapped.pData points to `height` rows of `pitch`
-            // bytes; row_bytes <= pitch and last_frame is exactly
-            // width * height * 4 bytes.
-            unsafe {
-                let source = mapped.pData as *const u8;
-                for row in 0..self.height as usize {
-                    let source_row = std::slice::from_raw_parts(source.add(row * pitch), row_bytes);
-                    let destination_start = row * row_bytes;
-                    self.last_frame[destination_start..destination_start + row_bytes]
-                        .copy_from_slice(source_row);
+            if let Some(scaler) = self.scaler.as_ref() {
+                let needed = self.source_width as usize * self.source_height as usize * 4;
+                if self.source_frame.len() != needed {
+                    self.source_frame.resize(needed, 0);
+                }
+                // SAFETY: mapped.pData points to source_height rows of
+                // pitch bytes; source_frame is sized for the full source.
+                unsafe {
+                    let source = mapped.pData as *const u8;
+                    for row in 0..self.source_height as usize {
+                        let source_row =
+                            std::slice::from_raw_parts(source.add(row * pitch), row_bytes);
+                        let destination_start = row * row_bytes;
+                        self.source_frame[destination_start..destination_start + row_bytes]
+                            .copy_from_slice(source_row);
+                    }
+                }
+                scaler.scale_into(&self.source_frame, &mut self.last_frame);
+            } else {
+                // SAFETY: mapped.pData points to `height` rows of `pitch`
+                // bytes; row_bytes <= pitch and last_frame is exactly
+                // width * height * 4 bytes (source == output size here).
+                unsafe {
+                    let source = mapped.pData as *const u8;
+                    for row in 0..self.height as usize {
+                        let source_row =
+                            std::slice::from_raw_parts(source.add(row * pitch), row_bytes);
+                        let destination_start = row * row_bytes;
+                        self.last_frame[destination_start..destination_start + row_bytes]
+                            .copy_from_slice(source_row);
+                    }
                 }
             }
             Ok(())
@@ -309,7 +439,13 @@ impl DxgiCapture {
         copy_result
     }
 
-    fn stream(mut self, mut stdin: ChildStdin, fps: u32, stop: Arc<AtomicBool>) {
+    fn stream(
+        mut self,
+        mut stdin: ChildStdin,
+        fps: u32,
+        stop: Arc<AtomicBool>,
+        target_output: Arc<AtomicU32>,
+    ) {
         let _timer = crate::player::TimerResolution::raise();
         let frequency = qpc_frequency();
         let start = qpc_now();
@@ -318,6 +454,9 @@ impl DxgiCapture {
         let mut recovery_backoff_index: usize = 0;
         let mut next_retry_qpc = 0i64;
         let mut in_recovery = false;
+        let mut pending_switch: Option<u32> = None;
+        let mut switch_backoff_index: usize = 0;
+        let mut switch_next_retry_qpc = 0i64;
 
         loop {
             if stop.load(Ordering::SeqCst) {
@@ -329,7 +468,49 @@ impl DxgiCapture {
             }
             let now = qpc_now();
 
-            if self.duplication.is_none() {
+            // Control channel: hot-switch output without restarting FFmpeg
+            // or resetting the QPC frame timeline.
+            if let Some(target) = take_switch_request(&target_output, self.output_idx) {
+                engine_log(&format!(
+                    "DXGI: switching output {} -> {target}",
+                    self.output_idx
+                ));
+                // Release only the old duplication; the D3D11 device,
+                // context, fixed frame buffer and QPC clock stay alive.
+                self.duplication = None;
+                pending_switch = Some(target);
+                switch_backoff_index = 0;
+                switch_next_retry_qpc = now;
+                in_recovery = false;
+                recovery_backoff_index = 0;
+            }
+
+            if let Some(target) = pending_switch {
+                if now >= switch_next_retry_qpc {
+                    match self.try_switch_output(target) {
+                        Ok(()) => {
+                            engine_log("DXGI: output switch recovered");
+                            pending_switch = None;
+                            switch_backoff_index = 0;
+                            in_recovery = false;
+                            recovery_backoff_index = 0;
+                        }
+                        Err(error) => {
+                            if switch_backoff_index == 0 {
+                                engine_log(&format!(
+                                    "DXGI: output switch pending ({error}); repeating last frame"
+                                ));
+                            }
+                            switch_backoff_index =
+                                (switch_backoff_index + 1).min(RECOVERY_BACKOFF_MS.len() - 1);
+                            switch_next_retry_qpc = now
+                                + ms_to_ticks(RECOVERY_BACKOFF_MS[switch_backoff_index], frequency);
+                        }
+                    }
+                }
+            }
+
+            if pending_switch.is_none() && self.duplication.is_none() {
                 if !in_recovery {
                     in_recovery = true;
                     recovery_backoff_index = 0;
@@ -464,26 +645,37 @@ fn create_staging_texture(
 /// after FFmpeg has been reaped (the thread owns FFmpeg's stdin).
 pub(super) struct CaptureThread {
     stop: Arc<AtomicBool>,
+    target_output: Arc<AtomicU32>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl CaptureThread {
     pub(super) fn start(capture: DxgiCapture, stdin: ChildStdin, fps: u32) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
+        let target_output = Arc::new(AtomicU32::new(u32::MAX));
         let thread_stop = Arc::clone(&stop);
+        let thread_target = Arc::clone(&target_output);
         let handle = std::thread::Builder::new()
             .name("cutgut-dxgi-capture".into())
             .spawn(move || {
                 // D3D11/DXGI calls on this thread; the COM apartment is
                 // MTA and balances with CoUninitialize on exit.
                 let _com = super::ComApartment::init("dxgi capture");
-                capture.stream(stdin, fps, thread_stop);
+                capture.stream(stdin, fps, thread_stop, thread_target);
             })
             .map_err(|error| format!("could not spawn DXGI capture thread: {error}"))?;
         Ok(Self {
             stop,
+            target_output,
             handle: Some(handle),
         })
+    }
+
+    /// Requests a hot-switch to another DXGI output. The capture thread
+    /// releases only the duplication, keeps FFmpeg and the QPC timeline
+    /// alive, and repeats the last valid frame while switching.
+    pub(super) fn request_output_switch(&self, output_idx: u32) {
+        self.target_output.store(output_idx, Ordering::SeqCst);
     }
 
     pub(super) fn signal_stop(&self) {
@@ -539,6 +731,49 @@ mod tests {
         // start + 2 s regardless of how many ACCESS_LOST events happened.
         assert_eq!(frame_deadline(start, 120, freq, 60), start + 2 * freq);
         assert!(frame_deadline(start, 61, freq, 60) > frame_deadline(start, 60, freq, 60));
+    }
+
+    #[test]
+    fn hot_switch_control_slot_takes_pending_target_once() {
+        let control = AtomicU32::new(u32::MAX);
+        assert_eq!(take_switch_request(&control, 0), None);
+        control.store(1, Ordering::SeqCst);
+        assert_eq!(take_switch_request(&control, 0), Some(1));
+        // Consumed: the next loop tick sees no pending request.
+        assert_eq!(take_switch_request(&control, 0), None);
+        // Requesting the already captured output is a no-op.
+        control.store(0, Ordering::SeqCst);
+        assert_eq!(take_switch_request(&control, 0), None);
+    }
+
+    #[test]
+    fn letterbox_scaling_keeps_fixed_output_size() {
+        // 4x2 source into 4x4 fixed output: letterboxed to 4x2 in the
+        // middle, black bars above/below, still exactly 4x4x4 bytes.
+        let map = LetterboxMap::new(4, 2, 4, 4);
+        let src: Vec<u8> = (0..(4 * 2 * 4)).map(|byte| byte as u8).collect();
+        let mut dst = vec![0xAAu8; 4 * 4 * 4];
+        map.scale_into(&src, &mut dst);
+        assert_eq!(dst.len(), 4 * 4 * 4);
+        assert!(dst[..16].iter().all(|&byte| byte == 0));
+        assert!(dst[48..].iter().all(|&byte| byte == 0));
+        assert_eq!(&dst[16..32], &src[..16]);
+        assert_eq!(&dst[32..48], &src[16..32]);
+
+        // Same aspect ratio fills the whole output with nearest mapping.
+        let fill = LetterboxMap::new(2, 2, 4, 4);
+        let small: Vec<u8> = (0..(2 * 2 * 4)).map(|byte| byte as u8).collect();
+        let mut out = vec![0u8; 4 * 4 * 4];
+        fill.scale_into(&small, &mut out);
+        assert_eq!(&out[..4], &small[..4]);
+        assert_eq!(&out[12..16], &small[4..8]);
+        // Nearest neighbour duplicates each source row twice.
+        assert_eq!(&out[16..20], &small[..4]);
+        assert_eq!(&out[28..32], &small[4..8]);
+        assert_eq!(&out[32..36], &small[8..12]);
+        assert_eq!(&out[44..48], &small[12..16]);
+        assert_eq!(&out[48..52], &small[8..12]);
+        assert_eq!(&out[60..64], &small[12..16]);
     }
 
     #[test]
