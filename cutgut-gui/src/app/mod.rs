@@ -35,6 +35,7 @@ pub(crate) mod system;
 #[cfg(test)]
 mod tests;
 mod ui_chrome;
+mod window_resize;
 use export::{Cleanup, EncodeState};
 #[allow(unused_imports)]
 // CleanupRequest/OriginalFile are used by the inline tests via super::
@@ -1216,6 +1217,9 @@ impl eframe::App for CutGutApp {
         if self.encoding.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+        // Last so the border resize cursor wins over widget hover cursors
+        // and a press in the 6 px border strip starts the OS resize drag.
+        window_resize::handle(ctx);
     }
 }
 

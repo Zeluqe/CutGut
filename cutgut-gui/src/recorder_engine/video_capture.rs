@@ -1,7 +1,7 @@
 //! Video capture supervision for the recorder: process/monitor identity
 //! helpers, the capture job object, orphan sweeping, the `ddagrab`
-//! ffmpeg launch and death watcher, monitor following, and session
-//! teardown.
+//! fallback ffmpeg launch and death watcher, native DXGI capture selection,
+//! monitor following, and session teardown.
 
 use super::*;
 use windows::Win32::System::Threading::GetExitCodeProcess;
@@ -138,7 +138,12 @@ pub(super) fn sweep_orphan_captures(ring_dir: &Path) {
                 if !handle.is_null() {
                     if let Some(command) = process_command_line(handle) {
                         let normalized = command.replace('\\', "/").to_lowercase();
-                        if normalized.contains("ddagrab") && normalized.contains(&needle) {
+                        // Native DXGI capture feeds `-f rawvideo` into the same
+                        // capture ffmpeg; match both input spellings, always
+                        // together with this ring's ownership marker.
+                        if (normalized.contains("ddagrab") || normalized.contains("rawvideo"))
+                            && normalized.contains(&needle)
+                        {
                             warn(format!(
                                 "killing orphaned capture ffmpeg pid={pid} from a previous recorder"
                             ));
@@ -392,20 +397,174 @@ pub(super) fn dxgi_output_resolution(idx: u32) -> Option<(u32, u32)> {
     ))
 }
 
-/// DXGI output index of the monitor the foreground window is on — the
-/// same numbering `ddagrab`'s `output_idx` uses, matched by device
-/// name (`\\.\DISPLAYn` is identical in GDI and DXGI) rather than by
+/// Normalized process key used by game detection: lowercase, `.exe`
+/// stripped. `include` entries may be typed as `Chrome.exe` or `chrome`.
+fn normalized_process_key(name: &str) -> String {
+    let lower = name.trim().to_ascii_lowercase();
+    lower
+        .strip_suffix(".exe")
+        .unwrap_or(&lower)
+        .trim()
+        .to_string()
+}
+
+/// Browsers, chat/companion apps, CutGut itself and launchers/shells:
+/// they can cover a monitor (fullscreen video, maximized browser, Big
+/// Picture) without being the game we want to capture. Explicitly never
+/// a game, even when the user put one of them in `include`.
+const NON_GAME_PROCESSES: &[&str] = &[
+    // Browsers: YouTube, Gemini PWA, etc.
+    "chrome",
+    "google chrome",
+    "msedge",
+    "microsoft edge",
+    "firefox",
+    "opera",
+    "brave",
+    "vivaldi",
+    "chromium",
+    "arc",
+    "iexplore",
+    "waterfox",
+    "librewolf",
+    "zen",
+    // Chat / companion apps.
+    "discord",
+    "discordptb",
+    "discordcanary",
+    "gemini",
+    // CutGut's own windows/processes.
+    "cutgut-gui",
+    "cutgut_gui",
+    "cutgut_game",
+    "cutgut",
+    // Shell/desktop and game launchers that can go fullscreen.
+    "explorer",
+    "applicationframehost",
+    "searchhost",
+    "startmenuexperiencehost",
+    "shellexperiencehost",
+    "textinputhost",
+    "steam",
+    "steamwebhelper",
+    "epicgameslauncher",
+    "battle.net",
+    "battle.net launcher",
+    "riotclientux",
+    "riotclientservices",
+    "galaxyclient",
+    "goggalaxy",
+];
+
+/// Known game executables (lowercase stems, no `.exe`). A process from
+/// this list counts as a game even when its window is not fullscreen
+/// (e.g. Overwatch in borderless windowed or a small launcher window).
+const KNOWN_GAME_PROCESSES: &[&str] = &[
+    "overwatch",
+    "overwatch 2",
+    "valorant",
+    "valorant-win64-shipping",
+    "cs2",
+    "counter-strike 2",
+    "minecraft",
+    "javaw",
+    "minecraftlauncher",
+    "aimlabs",
+    "aim lab",
+    "among us",
+    "paladins",
+    "r5apex",
+    "apex",
+    "apexlegends",
+    "fortnite",
+    "fortniteclient-win64-shipping",
+    "fortnitelauncher",
+    "cyberpunk2077",
+    "eldenring",
+    "ffxiv",
+    "ffxiv_dx11",
+    "gta5",
+    "gta3_de",
+    "gtavc_de",
+    "gta_sa_de",
+    "league of legends",
+    "leagueclient",
+    "roblox",
+    "robloxplayerbeta",
+    "witcher3",
+    "wow",
+    "wowclassic",
+    "dota2",
+    "dota",
+    "hl2",
+    "how to fish",
+    "aska",
+    "rv there yet",
+    "shift at midnight",
+];
+
+fn is_non_game_process(key: &str) -> bool {
+    super::is_own_app_label(key) || NON_GAME_PROCESSES.contains(&key)
+}
+
+/// Whether a foreground window belongs to a game for monitor locking.
+///
+/// A process from the known-game table or the user's `include` list
+/// counts as a game; so does a window covering its monitor (fullscreen
+/// or borderless). Browsers, Discord, Gemini, CutGut's own window and
+/// launchers are explicitly excluded even if they are fullscreen or
+/// listed in `include`. Pure, so the rules are unit-testable.
+fn foreground_process_is_game(stem: &str, covers_monitor: bool, include_apps: &[String]) -> bool {
+    let key = normalized_process_key(stem);
+    if key.is_empty() {
+        // Unknown/protected process name: only a full-monitor window is
+        // a positive signal (the desktop and shell have readable names).
+        return covers_monitor;
+    }
+    if is_non_game_process(&key) {
+        return false;
+    }
+    if KNOWN_GAME_PROCESSES.contains(&key.as_str()) {
+        return true;
+    }
+    if include_apps
+        .iter()
+        .any(|entry| normalized_process_key(entry) == key)
+    {
+        return true;
+    }
+    covers_monitor
+}
+
+/// Window rectangle covers the monitor (fullscreen/borderless). A small
+/// tolerance absorbs Windows' invisible maximized-window borders.
+fn rect_covers_monitor(window: (i32, i32, i32, i32), monitor: (i32, i32, i32, i32)) -> bool {
+    const TOLERANCE: i32 = 8;
+    let (wl, wt, wr, wb) = window;
+    let (ml, mt, mr, mb) = monitor;
+    wr > wl
+        && wb > wt
+        && mr > ml
+        && mb > mt
+        && wl <= ml + TOLERANCE
+        && wt <= mt + TOLERANCE
+        && wr >= mr - TOLERANCE
+        && wb >= mb - TOLERANCE
+}
+
+/// DXGI output index of the monitor containing `hwnd` — the same
+/// numbering `ddagrab`'s `output_idx` uses, matched by device name
+/// (`\\.\DISPLAYn` is identical in GDI and DXGI) rather than by
 /// enumeration position, whose order differs between the two APIs.
-/// `None` when there is no foreground window to ask.
-fn foreground_monitor_idx() -> Option<u32> {
-    // SAFETY: hwnd is null-checked first; MONITORINFOEXW.cbSize is preset;
-    // the EnumDisplayMonitors callback receives &mut Vec<usize> (stack,
+/// `None` when there is no window to ask.
+fn monitor_idx_for_window(hwnd: *mut c_void) -> Option<u32> {
+    if hwnd.is_null() {
+        return None;
+    }
+    // SAFETY: hwnd is non-null; MONITORINFOEXW.cbSize is preset; the
+    // EnumDisplayMonitors callback receives &mut Vec<usize> (stack,
     // below) that outlives the call.
     unsafe {
-        let hwnd = GetForegroundWindow();
-        if hwnd.is_null() {
-            return None;
-        }
         let hmonitor = MonitorFromWindow(hwnd, 2 /* MONITOR_DEFAULTTONEAREST */);
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
@@ -440,6 +599,84 @@ fn foreground_monitor_idx() -> Option<u32> {
             .position(|&m| m == target)
             .map(|index| index as u32)
     }
+}
+
+/// DXGI output index of the monitor the foreground window is on.
+fn foreground_monitor_idx() -> Option<u32> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    monitor_idx_for_window(hwnd)
+}
+
+/// Whether the foreground window covers its monitor (fullscreen or
+/// borderless). `false` when there is no foreground window or the
+/// rectangle/monitor cannot be queried.
+fn foreground_window_covers_monitor() -> bool {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return false;
+    }
+    // SAFETY: hwnd is the live foreground window; GetMonitorInfoW fills
+    // info and GetWindowRect fills rect.
+    unsafe {
+        let hmonitor = MonitorFromWindow(hwnd, 2 /* MONITOR_DEFAULTTONEAREST */);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if !GetMonitorInfoW(
+            HMONITOR(hmonitor),
+            &mut info as *mut MONITORINFOEXW as *mut MONITORINFO,
+        )
+        .as_bool()
+        {
+            return false;
+        }
+        let mut rect = WindowRect::default();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return false;
+        }
+        let monitor = info.monitorInfo.rcMonitor;
+        rect_covers_monitor(
+            (rect.left, rect.top, rect.right, rect.bottom),
+            (monitor.left, monitor.top, monitor.right, monitor.bottom),
+        )
+    }
+}
+
+fn process_stem_lower(pid: u32) -> String {
+    process_name(pid)
+        .map(|name| normalized_process_key(&name))
+        .unwrap_or_default()
+}
+
+fn own_process_stem() -> String {
+    process_stem_lower(std::process::id())
+}
+
+fn foreground_is_own_process(pid: u32, stem_lower: &str, own_stem: &str) -> bool {
+    pid == 0
+        || pid == std::process::id()
+        || super::is_own_app_label(stem_lower)
+        || (!own_stem.is_empty() && stem_lower == own_stem)
+}
+
+/// DXGI output index of the monitor of the foreground game, if the
+/// foreground window currently is a game. Used at session start so a
+/// game already in front (or released from games-only gating) anchors
+/// capture on its own monitor without waiting for a restart cycle.
+pub(super) fn foreground_game_monitor(include_apps: &[String]) -> Option<u32> {
+    let pid = foreground_pid();
+    if pid == 0 {
+        return None;
+    }
+    let own_stem = own_process_stem();
+    let stem = process_stem_lower(pid);
+    if foreground_is_own_process(pid, &stem, &own_stem) {
+        return None;
+    }
+    let covers_monitor = foreground_window_covers_monitor();
+    if !foreground_process_is_game(&stem, covers_monitor, include_apps) {
+        return None;
+    }
+    foreground_monitor_idx()
 }
 
 pub(super) fn resolve_monitor(config: &RecorderConfig) -> u32 {
@@ -1307,12 +1544,16 @@ pub(super) fn spawn_capture_watcher(
     });
 }
 
-/// State for the opt-in auto-monitor follow debounce. A candidate is
-/// valid only while the same non-CutGut foreground window remains on the
-/// same different monitor and the capture session has not changed monitors.
+/// State for auto-monitor locking. A candidate is valid only while the
+/// same foreground window remains on the same different monitor and the
+/// capture session has not changed monitors. `game_lock_monitor` pins
+/// capture to the monitor of the game once a game was seen there; a
+/// non-game Alt-Tab (browser/Discord/Gemini/editor on another monitor)
+/// must not move capture away.
 #[derive(Debug, Default)]
 pub(super) struct MonitorFollowState {
     candidate: Option<MonitorFollowCandidate>,
+    game_lock_monitor: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -1320,32 +1561,103 @@ struct MonitorFollowCandidate {
     current_monitor: u32,
     target_monitor: u32,
     since_us: i64,
+    is_game: bool,
 }
 
 impl MonitorFollowState {
+    /// Clears only the transient debounce candidate; the game monitor
+    /// lock survives session restarts (switching to the game's monitor
+    /// tears down and respawns capture on the same engine record).
     pub(super) fn clear(&mut self) {
         self.candidate = None;
     }
+
+    pub(super) fn locked_game_monitor(&self) -> Option<u32> {
+        self.game_lock_monitor
+    }
 }
 
-/// Returns the monitor to switch to only after `fg_monitor` has stayed
-/// continuously in the foreground for the 3 s debounce. `auto` also
-/// includes the user's follow opt-in; false is the default locked mode.
-/// The existing 15 s throttle remains a secondary guard after a switch.
-fn monitor_follow_decision(
+/// Game-aware auto-monitor decision.
+///
+/// * A foreground game on another monitor switches after the short
+///   `GAME_MONITOR_DEBOUNCE_US` (400 ms), bypassing the 15 s non-game
+///   throttle, and locks capture on the game's monitor.
+/// * A foreground game on the current monitor simply (re)establishes the
+///   lock — this also re-locks after a session restart.
+/// * With a game lock set, a non-game foreground window (browser on
+///   YouTube, Discord, Gemini, CutGut's editor) on any monitor never
+///   moves capture.
+/// * Without a game lock, `follow_focus` keeps the old opt-in non-game
+///   follow: 3 s continuous debounce plus the 15 s throttle.
+/// * CutGut's own window is always ignored.
+#[allow(clippy::too_many_arguments)]
+fn monitor_lock_decision(
     state: &mut MonitorFollowState,
     auto: bool,
+    follow_focus: bool,
     foreground_is_own_window: bool,
+    foreground_is_game: bool,
     foreground_monitor: Option<u32>,
     current_monitor: u32,
     now_us: i64,
     last_switch_us: i64,
 ) -> Option<u32> {
+    if !auto {
+        state.clear();
+        return None;
+    }
     let Some(fg_monitor) = foreground_monitor else {
         state.clear();
         return None;
     };
-    if !auto || foreground_is_own_window || fg_monitor == current_monitor {
+    if foreground_is_own_window {
+        state.clear();
+        return None;
+    }
+
+    if foreground_is_game {
+        if fg_monitor == current_monitor {
+            state.game_lock_monitor = Some(fg_monitor);
+            state.clear();
+            return None;
+        }
+        let candidate_matches = state.candidate.as_ref().is_some_and(|candidate| {
+            candidate.current_monitor == current_monitor
+                && candidate.target_monitor == fg_monitor
+                && candidate.is_game
+                && now_us >= candidate.since_us
+        });
+        if !candidate_matches {
+            state.candidate = Some(MonitorFollowCandidate {
+                current_monitor,
+                target_monitor: fg_monitor,
+                since_us: now_us,
+                is_game: true,
+            });
+            return None;
+        }
+        let since_us = state
+            .candidate
+            .as_ref()
+            .map(|candidate| candidate.since_us)
+            .unwrap_or(now_us);
+        // Game switches deliberately ignore the 15 s non-game throttle.
+        if now_us.saturating_sub(since_us) >= GAME_MONITOR_DEBOUNCE_US {
+            state.clear();
+            state.game_lock_monitor = Some(fg_monitor);
+            return Some(fg_monitor);
+        }
+        return None;
+    }
+
+    // Non-game foreground while a game monitor is locked: stay on the
+    // game's monitor (Alt-Tab to browser/Discord/Gemini/editor elsewhere).
+    if state.game_lock_monitor.is_some() {
+        state.clear();
+        return None;
+    }
+
+    if !follow_focus || fg_monitor == current_monitor {
         state.clear();
         return None;
     }
@@ -1353,6 +1665,7 @@ fn monitor_follow_decision(
     let candidate_matches = state.candidate.as_ref().is_some_and(|candidate| {
         candidate.current_monitor == current_monitor
             && candidate.target_monitor == fg_monitor
+            && !candidate.is_game
             && now_us >= candidate.since_us
     });
     if !candidate_matches {
@@ -1360,6 +1673,7 @@ fn monitor_follow_decision(
             current_monitor,
             target_monitor: fg_monitor,
             since_us: now_us,
+            is_game: false,
         });
         return None;
     }
@@ -1382,17 +1696,23 @@ fn monitor_follow_decision(
 }
 
 pub(super) fn maybe_follow_monitor(shared: &Shared) {
-    let (auto, current, has_child) = {
+    let (auto, follow_focus, current, has_child, include_apps) = {
         let guard = shared.engine.lock().unwrap();
         match &*guard {
             Some(engine) => (
-                engine.config.monitor_idx == u32::MAX && engine.config.monitor_follow_focus,
+                engine.config.monitor_idx == u32::MAX,
+                engine.config.monitor_follow_focus,
                 engine.monitor_idx,
                 engine.ffmpeg_child.is_some(),
+                engine.config.audio_include_apps.clone(),
             ),
             None => return,
         }
     };
+    if !auto {
+        shared.monitor_follow.lock().unwrap().clear();
+        return;
+    }
     // A gated games-only session has no capture to move yet; following
     // now would only churn restarts before the first game appears.
     if !has_child {
@@ -1400,28 +1720,21 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
         return;
     }
     let fg_pid = foreground_pid();
-    let stem_of = |pid: u32| {
-        process_name(pid)
-            .map(|name| {
-                name.strip_suffix(".exe")
-                    .unwrap_or(&name)
-                    .trim()
-                    .to_ascii_lowercase()
-            })
-            .unwrap_or_default()
-    };
-    let own_stem = stem_of(std::process::id());
-    let foreground_is_own_window = fg_pid == 0
-        || fg_pid == std::process::id()
-        || (!own_stem.is_empty() && stem_of(fg_pid) == own_stem);
+    let own_stem = own_process_stem();
+    let fg_stem = process_stem_lower(fg_pid);
+    let foreground_is_own_window = foreground_is_own_process(fg_pid, &fg_stem, &own_stem);
     let fg_monitor = foreground_monitor_idx();
+    let foreground_is_game = !foreground_is_own_window
+        && foreground_process_is_game(&fg_stem, foreground_window_covers_monitor(), &include_apps);
     let now_us = unix_micros_now();
     let target = {
         let mut state = shared.monitor_follow.lock().unwrap();
-        monitor_follow_decision(
+        monitor_lock_decision(
             &mut state,
             auto,
+            follow_focus,
             foreground_is_own_window,
+            foreground_is_game,
             fg_monitor,
             current,
             now_us,
@@ -1434,14 +1747,20 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
     shared
         .last_monitor_switch_us
         .store(now_us, Ordering::SeqCst);
+    let reason = if foreground_is_game {
+        "game"
+    } else {
+        "foreground"
+    };
     engine_log(&format!(
-        "auto monitor: foreground is on output {fg_monitor}, capture was on {current}; restarting capture there"
+        "auto monitor: {reason} is on output {fg_monitor}, capture was on {current}; restarting capture there"
     ));
     post_action(Action::RestartCapture);
 }
 
-/// Polls only the opt-in follow path. Housekeeping remains at its cheap
-/// 5 s cadence; this thread makes the 3 s debounce actual elapsed time.
+/// Polls the auto-monitor path. Housekeeping remains at its cheap 5 s
+/// cadence; this thread makes the 400 ms game / 3 s non-game debounce
+/// actual elapsed time.
 pub(super) fn spawn_monitor_follow(shared: Arc<Shared>, session_stop: usize) {
     std::thread::spawn(move || {
         loop {
@@ -1467,17 +1786,21 @@ pub(super) fn teardown_session(shared: &Shared) {
     // Audio threads are deliberately NOT touched here: they belong to
     // the process-lifetime manager and survive capture-session
     // respawns (only stop_engine ends them).
-    let (session_stop, stdin, child) = {
+    let (session_stop, stdin, child, mut native) = {
         let mut guard = shared.engine.lock().unwrap();
         match guard.as_mut() {
             Some(engine) => (
                 std::mem::replace(&mut engine.session_stop, 0),
                 engine.ffmpeg_stdin.take(),
                 engine.ffmpeg_child.take(),
+                engine.native_capture.take(),
             ),
-            None => (0, None, None),
+            None => (0, None, None, None),
         }
     };
+    if let Some(native) = native.as_ref() {
+        native.signal_stop();
+    }
     if session_stop != 0 {
         // SAFETY: mem::replace above moved ownership here, so this signal
         // and the close below happen exactly once per session.
@@ -1500,6 +1823,11 @@ pub(super) fn teardown_session(shared: &Shared) {
         }
         let _ = child.wait();
     }
+    // The native DXGI feeder owns FFmpeg's stdin; join it only after the
+    // child is gone so a blocked pipe write cannot hold teardown open.
+    if let Some(mut native) = native.take() {
+        native.join();
+    }
     if session_stop != 0 {
         unsafe {
             let _ = CloseHandle(HANDLE(session_stop as *mut c_void));
@@ -1510,9 +1838,9 @@ pub(super) fn teardown_session(shared: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::{
-        dxgi_index_for_device, is_desktop_label, monitor_follow_decision, prune_to_byte_cap,
-        Fmp4Parser, IdleAction, IdleTracker, MonitorFollowState, TsBundler, VideoBundle,
-        TS_PACKET_BYTES,
+        dxgi_index_for_device, foreground_process_is_game, is_desktop_label, monitor_lock_decision,
+        prune_to_byte_cap, rect_covers_monitor, Fmp4Parser, IdleAction, IdleTracker,
+        MonitorFollowState, TsBundler, VideoBundle, TS_PACKET_BYTES,
     };
     use std::collections::VecDeque;
     use std::sync::Arc;
@@ -1739,13 +2067,224 @@ mod tests {
     }
 
     #[test]
-    fn monitor_follow_default_lock_ignores_alt_tab_to_other_monitor() {
+    fn game_detection_excludes_browsers_discord_gemini_and_cutdown() {
+        let include = vec![
+            "cutgut-gui".to_string(),
+            "Chrome.exe".to_string(),
+            "MyGame".to_string(),
+        ];
+        // Fullscreen browsers/chat/own window are never games, even when
+        // they are in the user's include list.
+        assert!(!foreground_process_is_game("Chrome.exe", true, &include));
+        assert!(!foreground_process_is_game("msedge", true, &[]));
+        assert!(!foreground_process_is_game("firefox", true, &[]));
+        assert!(!foreground_process_is_game("discord", true, &[]));
+        assert!(!foreground_process_is_game("Gemini", true, &[]));
+        assert!(!foreground_process_is_game("cutgut-gui", true, &include));
+        assert!(!foreground_process_is_game("cutgut_game", true, &[]));
+        // Known games count even without fullscreen; include entries
+        // count unless they are one of the non-game exclusions above.
+        assert!(foreground_process_is_game("Overwatch.exe", false, &[]));
+        assert!(foreground_process_is_game("MyGame", false, &include));
+        assert!(foreground_process_is_game("UnknownGame", true, &[]));
+        assert!(!foreground_process_is_game("UnknownApp", false, &[]));
+    }
+
+    #[test]
+    fn fullscreen_window_coverage_tolerates_maximized_borders() {
+        assert!(rect_covers_monitor((0, 0, 1920, 1080), (0, 0, 1920, 1080)));
+        // A maximized window extends slightly outside the monitor.
+        assert!(rect_covers_monitor(
+            (-8, -8, 1928, 1088),
+            (0, 0, 1920, 1080)
+        ));
+        assert!(!rect_covers_monitor((0, 0, 1280, 720), (0, 0, 1920, 1080)));
+        // A window on the other monitor does not cover this one.
+        assert!(!rect_covers_monitor(
+            (1920, 0, 3840, 1080),
+            (0, 0, 1920, 1080)
+        ));
+    }
+
+    #[test]
+    fn browser_on_monitor_2_then_game_on_monitor_1_switches() {
         let mut state = MonitorFollowState::default();
-        // Default is follow-off: even a window that remains on monitor 1
-        // for longer than the debounce must never request a restart.
+        // Initial session: only the desktop/YouTube browser on monitor 2.
+        assert_eq!(
+            monitor_lock_decision(&mut state, true, false, false, false, Some(2), 2, 0, 0),
+            None
+        );
+        // User starts/clicks a game on monitor 1: short 400 ms debounce,
+        // then capture moves there and locks.
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                false,
+                true,
+                Some(1),
+                2,
+                1_000_000,
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                false,
+                true,
+                Some(1),
+                2,
+                1_399_999,
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                false,
+                false,
+                true,
+                Some(1),
+                2,
+                1_400_000,
+                0
+            ),
+            Some(1)
+        );
+        assert_eq!(state.locked_game_monitor(), Some(1));
+    }
+
+    #[test]
+    fn game_lock_ignores_alt_tab_to_browser_discord_gemini_or_cutdown() {
+        let mut state = MonitorFollowState::default();
+        // Game on monitor 1 is captured there, so the lock is set.
+        assert_eq!(
+            monitor_lock_decision(&mut state, true, true, false, true, Some(1), 1, 0, 0),
+            None
+        );
+        assert_eq!(state.locked_game_monitor(), Some(1));
+        // Alt-Tab to YT/Discord/Gemini on monitor 2, even with the old
+        // follow option enabled: capture must stay on the game monitor.
+        for now_us in [1_000_000, 4_000_000, 10_000_000, 20_000_000] {
+            assert_eq!(
+                monitor_lock_decision(&mut state, true, true, false, false, Some(2), 1, now_us, 0),
+                None
+            );
+            assert_eq!(state.locked_game_monitor(), Some(1));
+        }
+        // CutGut's own window on monitor 2 is ignored as well.
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                true,
+                false,
+                Some(2),
+                1,
+                21_000_000,
+                0
+            ),
+            None
+        );
+        assert_eq!(state.locked_game_monitor(), Some(1));
+    }
+
+    #[test]
+    fn game_switch_bypasses_non_game_follow_throttle() {
+        let mut state = MonitorFollowState::default();
+        // Non-game follow switches to monitor 1 at t = 5 s.
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                false,
+                Some(1),
+                0,
+                2_000_000,
+                0
+            ),
+            None
+        );
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                false,
+                Some(1),
+                0,
+                5_000_000,
+                0
+            ),
+            Some(1)
+        );
+        let current = 1;
+        let last_switch_us = 5_000_000;
+        // A game on monitor 0 appears 500 ms later: the 15 s throttle
+        // from the non-game switch must not hold it back.
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                true,
+                Some(0),
+                current,
+                5_500_000,
+                last_switch_us
+            ),
+            None
+        );
+        assert_eq!(
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                true,
+                Some(0),
+                current,
+                5_900_000,
+                last_switch_us
+            ),
+            Some(0)
+        );
+        assert_eq!(state.locked_game_monitor(), Some(0));
+    }
+
+    #[test]
+    fn cutgut_own_window_never_moves_capture() {
+        let mut state = MonitorFollowState::default();
+        for now_us in [0, 1_000_000, 4_000_000, 10_000_000] {
+            assert_eq!(
+                monitor_lock_decision(&mut state, true, true, true, false, Some(2), 0, now_us, 0),
+                None
+            );
+        }
+        assert_eq!(state.locked_game_monitor(), None);
+    }
+
+    #[test]
+    fn non_game_focus_never_moves_capture_with_follow_off() {
+        let mut state = MonitorFollowState::default();
+        // Default (follow off): even a non-game window that remains on
+        // monitor 1 for longer than the debounce must never request a
+        // restart — only a game can move capture.
         for now_us in [0, 1_000_000, 2_000_000, 3_000_000, 10_000_000] {
             assert_eq!(
-                monitor_follow_decision(&mut state, false, false, Some(1), 0, now_us, 0,),
+                monitor_lock_decision(&mut state, true, false, false, false, Some(1), 0, now_us, 0),
                 None
             );
         }
@@ -1755,7 +2294,7 @@ mod tests {
     fn monitor_follow_requires_three_continuous_seconds() {
         let mut state = MonitorFollowState::default();
         let decide = |state: &mut MonitorFollowState, now_us| {
-            monitor_follow_decision(state, true, false, Some(1), 0, now_us, 0)
+            monitor_lock_decision(state, true, true, false, false, Some(1), 0, now_us, 0)
         };
         assert_eq!(decide(&mut state, 0), None);
         assert_eq!(decide(&mut state, 1_000_000), None);
@@ -1768,29 +2307,79 @@ mod tests {
     fn monitor_follow_debounce_resets_when_focus_leaves() {
         let mut state = MonitorFollowState::default();
         assert_eq!(
-            monitor_follow_decision(&mut state, true, false, Some(1), 0, 0, 0),
+            monitor_lock_decision(&mut state, true, true, false, false, Some(1), 0, 0, 0),
             None
         );
         assert_eq!(
-            monitor_follow_decision(&mut state, true, false, Some(1), 0, 2_000_000, 0),
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                false,
+                Some(1),
+                0,
+                2_000_000,
+                0
+            ),
             None
         );
         // Returning to the captured monitor cancels the candidate. The
         // next visit to monitor 1 starts a fresh 3 s interval.
         assert_eq!(
-            monitor_follow_decision(&mut state, true, false, Some(0), 0, 2_500_000, 0),
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                false,
+                Some(0),
+                0,
+                2_500_000,
+                0
+            ),
             None
         );
         assert_eq!(
-            monitor_follow_decision(&mut state, true, false, Some(1), 0, 3_000_000, 0),
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                false,
+                Some(1),
+                0,
+                3_000_000,
+                0
+            ),
             None
         );
         assert_eq!(
-            monitor_follow_decision(&mut state, true, false, Some(1), 0, 5_999_999, 0),
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                false,
+                Some(1),
+                0,
+                5_999_999,
+                0
+            ),
             None
         );
         assert_eq!(
-            monitor_follow_decision(&mut state, true, false, Some(1), 0, 6_000_000, 0),
+            monitor_lock_decision(
+                &mut state,
+                true,
+                true,
+                false,
+                false,
+                Some(1),
+                0,
+                6_000_000,
+                0
+            ),
             Some(1)
         );
     }
@@ -1804,9 +2393,11 @@ mod tests {
         for now_s in (100..=130).step_by(5) {
             let fg = if now_s < 120 { 1 } else { 0 };
             let now_us = now_s * 1_000_000;
-            if let Some(target) = monitor_follow_decision(
+            if let Some(target) = monitor_lock_decision(
                 &mut state,
                 true,
+                true,
+                false,
                 false,
                 Some(fg),
                 current,

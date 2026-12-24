@@ -49,18 +49,28 @@ boundary). Clips are filed under the game/app that was in the foreground
   seals the bundler's unsealed tail (< 0.5 s of TS packets) on a clean
   stop — so the last fraction of a second before an alt-tab is never
   cut from the clip.
-- **Auto monitor lock and optional follow.** With the monitor setting on
-  *auto*, capture stays on the initial buffer monitor by default, including
-  across capture restarts. Enable the follow option to opt into moving with
-  the foreground window: a window must remain on the same different monitor
-  continuously for 3 seconds before capture restarts there (the ring splices
-  over the restart like any respawn). Brief Alt-Tabs cancel the debounce.
-  Switches are also throttled (15 s) so alt-tab hopping cannot churn
-  restarts, and CutGut's own windows never count as a reason to move.
-  A specific monitor choice never moves. The foreground monitor is resolved
+- **Game-aware auto monitor lock and optional follow.** With the monitor
+  setting on *auto*, capture starts on the initial foreground monitor and
+  then locks onto the monitor of the first foreground **game** (a known
+  game executable, a process in the `include` list, or a fullscreen /
+  borderless window covering its monitor — browsers, Discord, Gemini,
+  launchers and CutGut's own window are explicitly never games). A game
+  appearing on another monitor switches capture there after a short
+  400 ms debounce and bypasses the 15 s non-game throttle; this also
+  handles an initial desktop/browser session on monitor 2 followed by a
+  game launched on monitor 1. Once locked to the game's monitor,
+  Alt-Tabbing to a browser/Discord/Gemini/CutGut window on another
+  monitor does not move capture. The opt-in follow option still follows
+  non-game focus when no game lock is set: a window must remain on the
+  same different monitor continuously for 3 seconds before capture
+  restarts there, with a 15 s switch throttle; brief Alt-Tabs cancel the
+  debounce and CutGut's own windows never count as a reason to move. A
+  specific monitor choice never moves. The foreground monitor is resolved
   in DXGI output numbering (the numbering `ddagrab` and the settings
   picker use) by matching the GDI device name (`\\.\DISPLAYn`), not
   by enumeration position, whose order differs between GDI and DXGI.
+  CutGut's own window is also excluded from the foreground label history,
+  so clips are never named `cutgut-gui` / `cutgut_game`.
 - **Audio:** WASAPI event-driven capture threads accumulate one-second
   s16le PCM blocks in RAM (each stamped with the wall-clock time of its
   first sample), never into the video process and never onto disk. Every
@@ -280,6 +290,22 @@ testing).
 - With `dup_frames=1`, a completely static desktop still produces frames at
   the configured FPS (duplicated pictures), so the replay buffer fills evenly
   whether the screen changes or not.
+- **Experimental native DXGI capture (Etap 2 prototype).** Set
+  `CUTGUT_CAPTURE_BACKEND=dxgi` (also accepts `native`) before launching
+  CutGut to replace the `ddagrab` input with `dxgi_capture`: a Rust thread
+  owns `ID3D11Device` + `IDXGIOutputDuplication` for the selected
+  `output_idx`, copies each acquired frame into its own staging texture
+  **before** `ReleaseFrame()`, and writes raw BGRA frames to FFmpeg's
+  stdin (`-f rawvideo -pixel_format bgra -video_size WxH -framerate N -i
+  pipe:0`). On `DXGI_ERROR_ACCESS_LOST` only the duplication object is
+  released (not the D3D11 device) and recreated with 50 / 100 / 200 / 500 ms
+  backoff while the last valid frame is repeated at the target FPS and the
+  QPC frame clock stays anchored, so Alt-Tab no longer kills/restarts the
+  capture FFmpeg and clips do not log `restart gap(s) skipped` from those
+  events. Logs: `DXGI: ACCESS_LOST detected`, `DXGI: duplication recovered`.
+  Unset the variable or set `CUTGUT_CAPTURE_BACKEND=ddagrab` to compare
+  against the existing zero-copy `ddagrab` path; if native initialization
+  fails the session logs a warning and falls back to `ddagrab` automatically.
 
 ## Orphaned capture processes
 
@@ -294,8 +320,8 @@ Three layers prevent that:
   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` where the OS allows setting it,
   so they die with the recorder even on force-kill;
 - at startup the recorder sweeps for leftover capture FFmpeg processes
-  (ffmpeg image whose command line contains `ddagrab` and this ring's
-  path — carried as the `recorder_ring_dir=` global-metadata marker,
+  (ffmpeg image whose command line contains `ddagrab` or `rawvideo` and this
+  ring's path — carried as the `recorder_ring_dir=` global-metadata marker,
   since the stream itself now goes to a pipe) from previous
   incarnations and terminates them before clearing the ring;
 - clip assembly drops bundles whose session header (`ftyp`+`moov`)
@@ -324,3 +350,10 @@ Three layers prevent that:
   assembly FFmpeg must sit at below-normal priority (16384) while the
   capture FFmpeg stays at normal (32), and an `assemble-*` scratch dir
   appears only for a multi-session AV1/HEVC splice.
+- Native DXGI backend smoke: launch with `CUTGUT_CAPTURE_BACKEND=dxgi`, check
+  the recorder log for `capture backend: native DXGI Desktop Duplication` and
+  the ffmpeg command line with `-f rawvideo` / `pipe:0`, play Overwatch for
+  FPS/1% lows comparison, then run 30 Alt-Tabs and verify the log shows
+  `DXGI: ACCESS_LOST detected` followed by `DXGI: duplication recovered`
+  without the capture FFmpeg being respawned (no `restart gap(s) skipped` in
+  the clip assembly log for those events).

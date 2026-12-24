@@ -595,12 +595,14 @@ impl KeyboardEditor {
                 });
             },
         );
-        if drag.double_clicked() {
-            let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-        } else if drag.drag_started() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        if super::window_resize::pointer_resize_direction(ui.ctx()).is_none() {
+            if drag.double_clicked() {
+                let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if drag.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
         }
     }
 

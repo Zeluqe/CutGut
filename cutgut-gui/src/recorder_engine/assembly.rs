@@ -589,9 +589,15 @@ fn clip_label_from_samples(
         }
     }
 
+    // The label history must never name a clip after CutGut's own
+    // window (focusing the editor to press the hotkey): those samples
+    // are dropped so the previous game/app keeps owning that time.
     let mut ordered: Vec<&ForegroundSample> = samples
         .iter()
-        .filter(|sample| !sample.label.trim().is_empty())
+        .filter(|sample| {
+            let label = sample.label.trim();
+            !label.is_empty() && !super::is_own_app_label(label)
+        })
         .collect();
     ordered.sort_by_key(|sample| sample.at_us);
     let mut totals: Vec<(String, i64)> = Vec::new();
@@ -734,7 +740,7 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
     let union_end_us = windows.last().map(|w| w.1).unwrap_or(end_us);
 
     let foreground_samples = shared.foreground_samples.lock().unwrap().clone();
-    let fallback_label = if start_label.trim().is_empty() {
+    let fallback_label = if start_label.trim().is_empty() || super::is_own_app_label(&start_label) {
         "Desktop"
     } else {
         start_label.as_str()
@@ -1200,6 +1206,46 @@ mod tests {
         assert_eq!(
             clip_label_from_samples(&samples, &windows, "Gemini"),
             "javaw"
+        );
+    }
+
+    #[test]
+    fn clip_label_ignores_cutdown_gui_foreground_samples() {
+        let samples = vec![
+            ForegroundSample {
+                at_us: 0,
+                pid: 10,
+                label: "Overwatch".into(),
+            },
+            ForegroundSample {
+                at_us: 30_000_000,
+                pid: 20,
+                label: "cutgut-gui".into(),
+            },
+            ForegroundSample {
+                at_us: 50_000_000,
+                pid: 30,
+                label: "Gemini".into(),
+            },
+        ];
+        let windows = [(0, 60_000_000)];
+        // CutGut's own window owns 20 s here, but must be dropped from
+        // the candidate set: Overwatch keeps that span (50 s total) and
+        // wins over Gemini's 10 s.
+        assert_eq!(
+            clip_label_from_samples(&samples, &windows, "cutgut-gui"),
+            "Overwatch"
+        );
+        // If every observation is CutGut's own window, fall back to the
+        // sanitized fallback instead of naming the clip cutgut-gui.
+        let own_only = vec![ForegroundSample {
+            at_us: 0,
+            pid: 20,
+            label: "cutgut-gui".into(),
+        }];
+        assert_eq!(
+            clip_label_from_samples(&own_only, &windows, "Desktop"),
+            "Desktop"
         );
     }
 

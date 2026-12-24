@@ -64,6 +64,7 @@ use windows_core::{Interface, GUID};
 
 mod assembly;
 mod audio_capture;
+mod dxgi_capture;
 mod video_capture;
 
 use assembly::assemble_clip;
@@ -72,8 +73,8 @@ pub use audio_capture::{
 };
 use audio_capture::{stop_all_audio_tracks, sync_audio_tracks, AudioManager};
 use video_capture::{
-    create_capture_job, dxgi_output_resolution, foreground_is_desktop, foreground_label,
-    prune_to_byte_cap, resolve_monitor, run_ffmpeg_probe, spawn_capture_ffmpeg,
+    create_capture_job, dxgi_output_resolution, foreground_game_monitor, foreground_is_desktop,
+    foreground_label, prune_to_byte_cap, resolve_monitor, run_ffmpeg_probe, spawn_capture_ffmpeg,
     spawn_capture_reader, spawn_capture_watcher, spawn_idle_detector, spawn_monitor_follow,
     sweep_orphan_captures, teardown_session, CaptureStderrState, MonitorFollowState,
     ProcessEntry32W, VideoBundle, RAM_BUFFER_MAX_BYTES,
@@ -91,14 +92,20 @@ const HOTKEY_ID: i32 = 1;
 /// twelve times a minute — nothing measurable next to the capture
 /// encoder, and no per-frame work at all, so it cannot cost game FPS.
 const HOUSEKEEPING_INTERVAL_MS: u32 = 5_000;
-/// Minimum time between auto-monitor capture switches. This remains a
-/// secondary guard against restart churn after a completed switch.
+/// Minimum time between auto-monitor capture switches for non-game
+/// follow (the game-aware path has its own short debounce and bypasses
+/// this throttle when a game takes the foreground).
 const MONITOR_SWITCH_THROTTLE_US: i64 = 15_000_000;
 /// A foreground window must remain on the same different monitor for
-/// this long before an opted-in follow switch is allowed.
+/// this long before an opted-in non-game follow switch is allowed.
 const MONITOR_FOLLOW_DEBOUNCE_US: i64 = 3_000_000;
-/// The opt-in follow path polls lightly so a 3 s debounce is real time,
-/// rather than being quantized by the 5 s housekeeping pass.
+/// A game window only needs a short debounce before capture switches to
+/// its monitor: 400 ms (checked by the 250 ms monitor poll, so the
+/// effective switch lands within ~0.5 s).
+const GAME_MONITOR_DEBOUNCE_US: i64 = 400_000;
+/// The opt-in follow path polls lightly so the debounce is real time,
+/// rather than being quantized by the 5 s housekeeping pass. Auto mode
+/// now always runs this light poll for game-aware monitor locking.
 const MONITOR_FOLLOW_POLL_MS: u32 = 250;
 
 static ACTION_TX: OnceLock<Sender<Action>> = OnceLock::new();
@@ -315,6 +322,7 @@ unsafe extern "system" {
     fn UnregisterHotKey(hwnd: *mut c_void, id: i32) -> i32;
     fn GetForegroundWindow() -> *mut c_void;
     fn GetWindowThreadProcessId(hwnd: *mut c_void, pid: *mut u32) -> u32;
+    fn GetWindowRect(hwnd: *mut c_void, rect: *mut WindowRect) -> i32;
     fn MonitorFromWindow(hwnd: *mut c_void, flags: u32) -> *mut c_void;
     fn EnumDisplayMonitors(
         dc: *mut c_void,
@@ -323,6 +331,15 @@ unsafe extern "system" {
         param: isize,
     ) -> i32;
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct WindowRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
 }
 
 #[repr(C)]
@@ -393,6 +410,9 @@ struct Engine {
     /// depends on, orphaning a still-running ffmpeg.
     ffmpeg_child: Option<std::process::Child>,
     ffmpeg_handle: usize,
+    /// Experimental native DXGI Desktop Duplication feeder thread; it
+    /// owns FFmpeg's stdin when the `dxgi` capture backend is active.
+    native_capture: Option<dxgi_capture::CaptureThread>,
     first_segment_at: Option<SystemTime>,
     /// Per-session stop event: signalled by teardown so this session's
     /// housekeeping/watcher threads wind down independently. (Audio
@@ -502,13 +522,23 @@ fn engine_log(message: &str) {
     crate::log::write("recorder", message);
 }
 
+/// Names of CutGut's own windows/processes. They are never a clip label
+/// candidate (pressing the hotkey by focusing the editor must not name
+/// the clip `cutgut-gui` / `cutgut_game`) and never count as a game for
+/// monitor locking.
+fn is_own_app_label(label: &str) -> bool {
+    let lower = label.trim().to_ascii_lowercase();
+    let key = lower.strip_suffix(".exe").unwrap_or(&lower).trim();
+    matches!(key, "cutgut-gui" | "cutgut_gui" | "cutgut_game" | "cutgut")
+}
+
 /// Records a foreground change point for clip labeling. CutGut's own window
 /// and empty process names are ignored: returning to the editor must not
 /// replace the application that was actually being recorded. Only changes
 /// are stored; the last observation remains valid until the next one.
 fn record_foreground_sample(shared: &Shared, at_us: i64, keep_us: i64) {
     let (pid, label) = foreground_label();
-    if pid == std::process::id() || label.trim().is_empty() {
+    if pid == std::process::id() || label.trim().is_empty() || is_own_app_label(&label) {
         return;
     }
     let mut samples = shared.foreground_samples.lock().unwrap();
@@ -562,13 +592,25 @@ fn start_engine_inner(shared: Arc<Shared>) {
             None => return,
         }
     };
-    // Keep the requested auto sentinel in the stored config, but resolve
-    // it only for the first session. With follow disabled (the default),
-    // later capture restarts retain the monitor of the initial buffer;
-    // otherwise an unrelated restart could move capture after an Alt-Tab.
+    // Keep the requested auto sentinel in the stored config. In auto mode
+    // the game-aware lock decides the target: an explicit game lock wins,
+    // otherwise a game currently in the foreground wins (even before the
+    // monitor thread ran, e.g. after a gated games-only release), then the
+    // previous session's monitor when follow is off, or the foreground
+    // monitor when follow is on. This keeps Alt-Tabs to a browser on the
+    // other monitor from moving capture, while a game launch does.
     let requested_monitor = config.monitor_idx;
-    if requested_monitor == u32::MAX && !config.monitor_follow_focus && has_previous_session {
-        config.monitor_idx = previous_monitor;
+    if requested_monitor == u32::MAX {
+        let locked_game_monitor = shared.monitor_follow.lock().unwrap().locked_game_monitor();
+        let game_monitor =
+            locked_game_monitor.or_else(|| foreground_game_monitor(&config.audio_include_apps));
+        if has_previous_session && !config.monitor_follow_focus {
+            config.monitor_idx = game_monitor.unwrap_or(previous_monitor);
+        } else if let Some(monitor) = game_monitor {
+            config.monitor_idx = monitor;
+        } else {
+            config.monitor_idx = resolve_monitor(&config);
+        }
     } else {
         config.monitor_idx = resolve_monitor(&config);
     }
@@ -706,12 +748,44 @@ fn start_engine_inner(shared: Arc<Shared>) {
             "capture scaling: monitor {native_resolution:?} -> buffer target {width}x{height}"
         ));
     }
-    let args = clipcap::capture_args_scaled(&resolved, &codec, scale_to);
+    let mut args = clipcap::capture_args_scaled(&resolved, &codec, scale_to);
+    let mut native_capture: Option<dxgi_capture::DxgiCapture> = None;
+    if !gated {
+        match dxgi_capture::capture_backend_from_env() {
+            dxgi_capture::CaptureBackend::Ddagrabb => {
+                engine_log("capture backend: ddagrab (ffmpeg fallback)");
+            }
+            dxgi_capture::CaptureBackend::Dxgi => {
+                match dxgi_capture::DxgiCapture::new(resolved.monitor_idx) {
+                    Ok(capture) => {
+                        engine_log(&format!(
+                            "capture backend: native DXGI Desktop Duplication (output_idx={})",
+                            resolved.monitor_idx
+                        ));
+                        args = clipcap::capture_args_rawvideo_scaled(
+                            &resolved,
+                            &codec,
+                            capture.width(),
+                            capture.height(),
+                            scale_to,
+                        );
+                        native_capture = Some(capture);
+                    }
+                    Err(error) => {
+                        warn(format!(
+                            "native DXGI capture unavailable ({error}); falling back to ddagrab"
+                        ));
+                    }
+                }
+            }
+        }
+    }
     engine_log(&format!(
         "ffmpeg capture: {} {}",
         config.ffmpeg_path,
         args.join(" ")
     ));
+    let mut native_thread: Option<dxgi_capture::CaptureThread> = None;
     let (ffmpeg_child, ffmpeg_stdin, ffmpeg_handle) = if gated {
         engine_log("only in games: desktop in foreground, capture session waiting");
         (None, None, 0)
@@ -723,7 +797,33 @@ fn start_engine_inner(shared: Arc<Shared>) {
         };
         shared.spawned_at_unix.store(unix_now(), Ordering::SeqCst);
         shared.respawn_delay_ms.store(3_000, Ordering::SeqCst);
-        let ffmpeg_stdin = child.stdin.take();
+        let ffmpeg_stdin = if let Some(capture) = native_capture.take() {
+            match child.stdin.take() {
+                Some(stdin) => match dxgi_capture::CaptureThread::start(
+                    capture,
+                    stdin,
+                    resolved.effective_fps(),
+                ) {
+                    Ok(thread) => {
+                        native_thread = Some(thread);
+                        None
+                    }
+                    Err(error) => {
+                        warn(format!(
+                            "native DXGI capture thread failed to start ({error}); \
+                             next session falls back to ddagrab"
+                        ));
+                        None
+                    }
+                },
+                None => {
+                    warn("native DXGI capture: capture ffmpeg stdin unavailable");
+                    None
+                }
+            }
+        } else {
+            child.stdin.take()
+        };
         let ffmpeg_handle = {
             use std::os::windows::io::AsRawHandle;
             child.as_raw_handle() as usize
@@ -909,9 +1009,10 @@ fn start_engine_inner(shared: Arc<Shared>) {
         }
     });
 
-    // Follow is opt-in and has its own light polling cadence. The default
-    // locked mode does not spawn this thread or query the foreground monitor.
-    if requested_monitor == u32::MAX && resolved.monitor_follow_focus {
+    // Auto mode always runs the light monitor poll: game-aware locking
+    // switches to a game's monitor and then stays there across Alt-Tabs.
+    // Opting into monitor_follow_focus additionally follows non-game focus.
+    if requested_monitor == u32::MAX {
         spawn_monitor_follow(Arc::clone(&shared), session_stop);
     }
 
@@ -922,12 +1023,13 @@ fn start_engine_inner(shared: Arc<Shared>) {
             engine.ffmpeg_stdin = ffmpeg_stdin;
             engine.ffmpeg_child = ffmpeg_child;
             engine.ffmpeg_handle = ffmpeg_handle;
+            engine.native_capture = native_thread.take();
             engine.first_segment_at = Some(SystemTime::now());
             let mut stored = resolved.clone();
             stored.monitor_idx = requested_monitor;
             engine.config = stored;
             engine.monitor_idx = resolved.monitor_idx;
-            engine.label_at_start = if fg_label.is_empty() {
+            engine.label_at_start = if fg_label.is_empty() || is_own_app_label(&fg_label) {
                 "Desktop".into()
             } else {
                 fg_label
@@ -1105,6 +1207,7 @@ pub fn run(config_path: &Path) -> i32 {
             ffmpeg_stdin: None,
             ffmpeg_child: None,
             ffmpeg_handle: 0,
+            native_capture: None,
             first_segment_at: None,
             session_stop: 0,
             monitor_idx: 0,
@@ -1333,18 +1436,20 @@ fn _receiver_marker(_rx: Receiver<Action>) {}
 #[cfg(test)]
 mod tests {
     use super::{
-        HOUSEKEEPING_INTERVAL_MS, MONITOR_FOLLOW_DEBOUNCE_US, MONITOR_FOLLOW_POLL_MS,
-        MONITOR_SWITCH_THROTTLE_US,
+        GAME_MONITOR_DEBOUNCE_US, HOUSEKEEPING_INTERVAL_MS, MONITOR_FOLLOW_DEBOUNCE_US,
+        MONITOR_FOLLOW_POLL_MS, MONITOR_SWITCH_THROTTLE_US,
     };
 
     #[test]
     fn housekeeping_cadence_stays_cheap() {
         // Perf contract: default housekeeping blocks between passes and
-        // wakes only a few times a minute. Only the opt-in follow path has
-        // a light polling thread; pin its debounce and the switch throttle
-        // so a future edit cannot silently turn either into a hot loop.
+        // wakes only a few times a minute. Only the auto-monitor path has
+        // a light polling thread; pin its debounce, game debounce and the
+        // switch throttle so a future edit cannot silently turn either
+        // into a hot loop.
         assert_eq!(HOUSEKEEPING_INTERVAL_MS, 5_000);
         assert_eq!(MONITOR_FOLLOW_DEBOUNCE_US, 3_000_000);
+        assert_eq!(GAME_MONITOR_DEBOUNCE_US, 400_000);
         assert_eq!(MONITOR_FOLLOW_POLL_MS, 250);
         assert_eq!(MONITOR_SWITCH_THROTTLE_US, 15_000_000);
     }

@@ -473,51 +473,10 @@ pub fn capture_args(config: &RecorderConfig, codec: &str) -> Vec<String> {
     capture_args_scaled(config, codec, None)
 }
 
-/// `capture_args` with an optional coded-size normalization: when the
-/// session's monitor differs from the replay buffer's target
-/// resolution (see `capture_resolution_plan`), frames scale to the
-/// target before encoding so every bundle in the buffer carries the
-/// same coded size and assembly can always stream-copy. Scaling runs
-/// on the CPU (`hwdownload` + `scale`) — it only happens on sessions
-/// captured from a non-target monitor, and it works with every
-/// encoder ffmpeg build, unlike the GPU `scale_d3d11` filter.
-pub fn capture_args_scaled(
-    config: &RecorderConfig,
-    codec: &str,
-    scale_to: Option<(u32, u32)>,
-) -> Vec<String> {
-    let fps = config.effective_fps();
-    let mut args = vec![
-        "-hide_banner".into(),
-        "-loglevel".into(),
-        "warning".into(),
-        "-y".into(),
-        "-f".into(),
-        "lavfi".into(),
-        "-i".into(),
-        format!(
-            "ddagrab=output_idx={}:framerate={}:draw_mouse=1:dup_frames=1",
-            config.monitor_idx, fps
-        ),
-    ];
-    // Hardware encoders consume the d3d11 frames straight from Desktop
-    // Duplication (zero copies). The CPU fallback has to download first;
-    // hwdownload can only produce the surface format (bgra for ddagrab
-    // frames), so it downloads to bgra and converts on the CPU.
-    let video_filter = match scale_to {
-        Some((width, height)) => format!(
-            "[0:v]hwdownload,format=bgra,scale={width}:{height}:flags=bilinear,format=nv12[v]"
-        ),
-        None if codec == "libx264" => "[0:v]hwdownload,format=bgra,format=nv12[v]".to_string(),
-        None => "[0:v]format=d3d11[v]".to_string(),
-    };
-    args.extend([
-        "-filter_complex".into(),
-        video_filter,
-        "-map".into(),
-        "[v]".into(),
-    ]);
-    args.extend(encoder_args(codec, config.effective_bitrate_mbps(), fps));
+/// Shared tail of every capture command: encoder arguments were already
+/// appended by the caller, now add the deep muxing queue and the output
+/// container/pipe description (MPEG-TS for H.264, fragmented MP4 for AV1).
+fn finish_capture_args(mut args: Vec<String>, config: &RecorderConfig, codec: &str) -> Vec<String> {
     // Keep a deep muxing queue so the muxer does not stall the encoder
     // when the reader thread is momentarily behind. This is an output
     // option, not an input queue option rejected by FFmpeg 9.1 for ddagrab.
@@ -567,6 +526,100 @@ pub fn capture_args_scaled(
         "pipe:1".into(),
     ]);
     args
+}
+
+/// `capture_args` with an optional coded-size normalization: when the
+/// session's monitor differs from the replay buffer's target
+/// resolution (see `capture_resolution_plan`), frames scale to the
+/// target before encoding so every bundle in the buffer carries the
+/// same coded size and assembly can always stream-copy. Scaling runs
+/// on the CPU (`hwdownload` + `scale`) — it only happens on sessions
+/// captured from a non-target monitor, and it works with every
+/// encoder ffmpeg build, unlike the GPU `scale_d3d11` filter.
+pub fn capture_args_scaled(
+    config: &RecorderConfig,
+    codec: &str,
+    scale_to: Option<(u32, u32)>,
+) -> Vec<String> {
+    let fps = config.effective_fps();
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-y".into(),
+        "-f".into(),
+        "lavfi".into(),
+        "-i".into(),
+        format!(
+            "ddagrab=output_idx={}:framerate={}:draw_mouse=1:dup_frames=1",
+            config.monitor_idx, fps
+        ),
+    ];
+    // Hardware encoders consume the d3d11 frames straight from Desktop
+    // Duplication (zero copies). The CPU fallback has to download first;
+    // hwdownload can only produce the surface format (bgra for ddagrab
+    // frames), so it downloads to bgra and converts on the CPU.
+    let video_filter = match scale_to {
+        Some((width, height)) => format!(
+            "[0:v]hwdownload,format=bgra,scale={width}:{height}:flags=bilinear,format=nv12[v]"
+        ),
+        None if codec == "libx264" => "[0:v]hwdownload,format=bgra,format=nv12[v]".to_string(),
+        None => "[0:v]format=d3d11[v]".to_string(),
+    };
+    args.extend([
+        "-filter_complex".into(),
+        video_filter,
+        "-map".into(),
+        "[v]".into(),
+    ]);
+    args.extend(encoder_args(codec, config.effective_bitrate_mbps(), fps));
+    finish_capture_args(args, config, codec)
+}
+
+/// Experimental native DXGI capture path: `dxgi_capture` writes raw BGRA
+/// frames (the desktop format returned by Desktop Duplication) to this
+/// process's stdin (`pipe:0`), while FFmpeg converts to NV12 and encodes
+/// exactly like the `ddagrab` path. Keeping the raw input on a pipe means
+/// an Alt-Tab `DXGI_ERROR_ACCESS_LOST` is recovered inside the capture
+/// thread without restarting FFmpeg — no session gap in the ring.
+pub fn capture_args_rawvideo_scaled(
+    config: &RecorderConfig,
+    codec: &str,
+    width: u32,
+    height: u32,
+    scale_to: Option<(u32, u32)>,
+) -> Vec<String> {
+    let fps = config.effective_fps();
+    let mut args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-y".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pixel_format".into(),
+        "bgra".into(),
+        "-video_size".into(),
+        format!("{width}x{height}"),
+        "-framerate".into(),
+        fps.to_string(),
+        "-i".into(),
+        "pipe:0".into(),
+    ];
+    let video_filter = match scale_to {
+        Some((width, height)) => {
+            format!("[0:v]scale={width}:{height}:flags=bilinear,format=nv12[v]")
+        }
+        None => "[0:v]format=nv12[v]".to_string(),
+    };
+    args.extend([
+        "-filter_complex".into(),
+        video_filter,
+        "-map".into(),
+        "[v]".into(),
+    ]);
+    args.extend(encoder_args(codec, config.effective_bitrate_mbps(), fps));
+    finish_capture_args(args, config, codec)
 }
 
 /// Whether a resolved encoder produces AV1 (ring container differs: TS
@@ -1663,6 +1716,30 @@ mod tests {
         assert!(!joined.contains("cutgutrec"), "{joined}");
         assert!(!joined.contains("-c:a"), "{joined}");
         assert!(!joined.contains(":a:0"), "{joined}");
+    }
+
+    #[test]
+    fn capture_args_native_rawvideo_uses_pipe0_bgra() {
+        let cfg = config();
+        let joined = capture_args_rawvideo_scaled(&cfg, "h264_nvenc", 2560, 1440, None).join(" ");
+        assert!(joined.contains("-f rawvideo"), "{joined}");
+        assert!(joined.contains("-pixel_format bgra"), "{joined}");
+        assert!(joined.contains("-video_size 2560x1440"), "{joined}");
+        assert!(joined.contains("-framerate 60"), "{joined}");
+        assert!(joined.contains("-i pipe:0"), "{joined}");
+        assert!(joined.contains("[0:v]format=nv12[v]"), "{joined}");
+        assert!(joined.contains("h264_nvenc"), "{joined}");
+        assert!(joined.contains("-f mpegts"), "{joined}");
+        assert!(joined.contains("pipe:1"), "{joined}");
+        assert!(joined.contains("recorder_ring_dir=C:/ring"), "{joined}");
+        // The scaled variant brings back scale before NV12 conversion.
+        let scaled =
+            capture_args_rawvideo_scaled(&cfg, "h264_nvenc", 1920, 1080, Some((2560, 1440)))
+                .join(" ");
+        assert!(
+            scaled.contains("[0:v]scale=2560:1440:flags=bilinear,format=nv12[v]"),
+            "{scaled}"
+        );
     }
 
     #[test]
