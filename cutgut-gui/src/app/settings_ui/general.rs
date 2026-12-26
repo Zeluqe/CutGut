@@ -14,6 +14,8 @@ use crate::app::ToastKind;
 use cutgut::clipcap::RecordingContainer;
 use cutgut::plan::SizeUnit;
 
+const CONTROL_WIDTH: f32 = 172.0;
+
 impl CutGutApp {
     pub(super) fn general_settings(
         &mut self,
@@ -732,10 +734,17 @@ impl CutGutApp {
         let mut refresh_mics = false;
         glass_card_key(ui, card, "recorder", flash, |ui| {
             ui.set_min_width(ui.available_width());
+            ui.set_max_width(600.0);
             section_heading(ui, t(lang, "recorder_clips"));
             let status = match self.recorder.state() {
+                RecorderState::Disabled if self.recorder_restart_pending => {
+                    t(lang, "recorder_restarting").to_string()
+                }
                 RecorderState::Disabled => t(lang, "recorder_off").to_string(),
                 RecorderState::Starting => t(lang, "recorder_starting").to_string(),
+                RecorderState::Stopping if self.recorder_restart_pending => {
+                    t(lang, "recorder_restarting").to_string()
+                }
                 RecorderState::Stopping => t(lang, "recorder_stopping").to_string(),
                 RecorderState::Running {
                     encoder,
@@ -893,7 +902,7 @@ impl CutGutApp {
                 });
                 settings_row(ui, t(lang, "recorder_fps"), |ui| {
                     let current = self.settings.recorder.fps.to_string();
-                    widgets::settings_combo(ui, "recorder_fps", &current, 172.0, |ui| {
+                    widgets::settings_combo(ui, "recorder_fps", &current, CONTROL_WIDTH, |ui| {
                         for fps in [30u32, 60, 120] {
                             let selected = self.settings.recorder.fps == fps;
                             let label = fps.to_string();
@@ -909,30 +918,64 @@ impl CutGutApp {
                     });
                 });
                 settings_row(ui, t(lang, "recorder_monitor"), |ui| {
+                    #[cfg(windows)]
+                    let options: Vec<(String, i32)> = {
+                        let detected = self.monitor_options.get_or_insert_with(|| {
+                            crate::recorder_engine::dxgi_output_device_names()
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, name)| {
+                                    let label = if name.trim().is_empty() {
+                                        format!("DXGI output {}", index + 1)
+                                    } else {
+                                        name
+                                    };
+                                    (label, index as i32)
+                                })
+                                .collect()
+                        });
+                        std::iter::once((t(lang, "recorder_monitor_auto").to_string(), -1))
+                            .chain(detected.iter().cloned())
+                            .collect()
+                    };
+                    #[cfg(not(windows))]
+                    let options = vec![(t(lang, "recorder_monitor_auto").to_string(), -1)];
                     let current = if self.settings.recorder.monitor < 0 {
                         t(lang, "recorder_monitor_auto").to_string()
                     } else {
-                        (self.settings.recorder.monitor + 1).to_string()
+                        options
+                            .iter()
+                            .find(|(_, value)| *value == self.settings.recorder.monitor)
+                            .map(|(label, _)| label.clone())
+                            .unwrap_or_else(|| {
+                                format!(
+                                    "DXGI output {} ({})",
+                                    self.settings.recorder.monitor + 1,
+                                    t(lang, "recorder_monitor_unavailable")
+                                )
+                            })
                     };
-                    widgets::settings_combo(ui, "recorder_monitor", &current, 172.0, |ui| {
-                        let options: [(String, i32); 4] = [
-                            (t(lang, "recorder_monitor_auto").to_string(), -1),
-                            ("1".to_string(), 0),
-                            ("2".to_string(), 1),
-                            ("3".to_string(), 2),
-                        ];
-                        for (label, value) in options {
-                            let selected = self.settings.recorder.monitor == value;
-                            if widgets::menu_row_sized(ui, None, &label, selected, None, 22.0, 7.0)
+                    widgets::settings_combo(
+                        ui,
+                        "recorder_monitor",
+                        &current,
+                        CONTROL_WIDTH,
+                        |ui| {
+                            for (label, value) in options {
+                                let selected = self.settings.recorder.monitor == value;
+                                if widgets::menu_row_sized(
+                                    ui, None, &label, selected, None, 22.0, 7.0,
+                                )
                                 .clicked()
-                                && !selected
-                            {
-                                self.settings.recorder.monitor = value;
-                                changed = true;
-                                restart = true;
+                                    && !selected
+                                {
+                                    self.settings.recorder.monitor = value;
+                                    changed = true;
+                                    restart = true;
+                                }
                             }
-                        }
-                    });
+                        },
+                    );
                 });
                 if cfg!(windows) && self.settings.recorder.monitor < 0 {
                     // Auto is an option, not a fixed behaviour: game-aware
@@ -1006,31 +1049,37 @@ impl CutGutApp {
                                 _ => "recorder_audio_both",
                             },
                         );
-                        widgets::settings_combo(ui, "recorder_audio_mode", current, 198.0, |ui| {
-                            for (mode, label) in [
-                                (0u8, "recorder_audio_both"),
-                                (2u8, "recorder_audio_apps"),
-                                (1u8, "recorder_audio_system"),
-                            ] {
-                                let selected = self.settings.recorder.audio_mode == mode;
-                                if widgets::menu_row_sized(
-                                    ui,
-                                    None,
-                                    t(lang, label),
-                                    selected,
-                                    None,
-                                    22.0,
-                                    7.0,
-                                )
-                                .clicked()
-                                    && !selected
-                                {
-                                    self.settings.recorder.audio_mode = mode;
-                                    changed = true;
-                                    restart = true;
+                        widgets::settings_combo(
+                            ui,
+                            "recorder_audio_mode",
+                            current,
+                            CONTROL_WIDTH,
+                            |ui| {
+                                for (mode, label) in [
+                                    (0u8, "recorder_audio_both"),
+                                    (2u8, "recorder_audio_apps"),
+                                    (1u8, "recorder_audio_system"),
+                                ] {
+                                    let selected = self.settings.recorder.audio_mode == mode;
+                                    if widgets::menu_row_sized(
+                                        ui,
+                                        None,
+                                        t(lang, label),
+                                        selected,
+                                        None,
+                                        22.0,
+                                        7.0,
+                                    )
+                                    .clicked()
+                                        && !selected
+                                    {
+                                        self.settings.recorder.audio_mode = mode;
+                                        changed = true;
+                                        restart = true;
+                                    }
                                 }
-                            }
-                        });
+                            },
+                        );
                     },
                 );
                 if self.settings.recorder.audio_mode != 1 {
@@ -1262,7 +1311,7 @@ impl CutGutApp {
                             ui,
                             "recorder_mic_device",
                             &mic_current,
-                            236.0,
+                            CONTROL_WIDTH,
                             |ui| {
                                 let options: Vec<(String, String, String)> = std::iter::once((
                                     String::new(),
@@ -1338,6 +1387,83 @@ impl CutGutApp {
                 ui.add_space(14.0);
                 group_heading(ui, t(lang, "recorder_group_video"));
                 ui.add_space(6.0);
+                if cfg!(windows) {
+                    let sdk_available = cutgut::ffmpeg_sdk::locate_ffmpeg_sdk().is_some();
+                    let hardware_selected = self.settings.recorder.capture_backend == "dxgi_hw";
+                    settings_row(ui, t(lang, "recorder_capture_backend"), |ui| {
+                        let current = if hardware_selected {
+                            t(lang, "capture_backend_dxgi_hw")
+                        } else {
+                            t(lang, "capture_backend_ddagrab")
+                        };
+                        widgets::settings_combo(
+                            ui,
+                            "capture_backend",
+                            current,
+                            CONTROL_WIDTH,
+                            |ui| {
+                                if widgets::menu_row_sized(
+                                    ui,
+                                    None,
+                                    t(lang, "capture_backend_ddagrab"),
+                                    !hardware_selected,
+                                    None,
+                                    22.0,
+                                    7.0,
+                                )
+                                .clicked()
+                                    && hardware_selected
+                                {
+                                    self.settings.recorder.capture_backend = "ddagrab".into();
+                                    changed = true;
+                                    restart = true;
+                                }
+                                ui.add_enabled_ui(sdk_available, |ui| {
+                                    let response = widgets::menu_row_sized(
+                                        ui,
+                                        None,
+                                        t(lang, "capture_backend_dxgi_hw"),
+                                        hardware_selected,
+                                        None,
+                                        22.0,
+                                        7.0,
+                                    );
+                                    if response.clicked() && !hardware_selected {
+                                        self.settings.recorder.capture_backend = "dxgi_hw".into();
+                                        changed = true;
+                                        restart = true;
+                                    }
+                                    if !sdk_available {
+                                        response.on_disabled_hover_text(t(
+                                            lang,
+                                            "capture_backend_sdk_missing",
+                                        ));
+                                    }
+                                });
+                            },
+                        );
+                        let info = format!(
+                            "{}\n\n{}",
+                            t(lang, "capture_backend_ddagrab_info"),
+                            t(lang, "capture_backend_dxgi_hw_info")
+                        );
+                        widgets::info_button(
+                            ui,
+                            &palette,
+                            palette.accent,
+                            widgets::SETTINGS_CONTROL_HEIGHT,
+                            &info,
+                        );
+                    });
+                    if hardware_selected && !sdk_available {
+                        ui.label(
+                            RichText::new(t(lang, "capture_backend_sdk_missing"))
+                                .size(11.5)
+                                .color(palette.muted),
+                        );
+                    }
+                    ui.add_space(8.0);
+                }
                 settings_row(ui, t(lang, "recorder_encoder"), |ui| {
                     let current = match self.settings.recorder.encoder {
                         1 => "NVENC",
@@ -1351,7 +1477,7 @@ impl CutGutApp {
                     } else {
                         current
                     };
-                    widgets::settings_combo(ui, "recorder_encoder", current, 172.0, |ui| {
+                    widgets::settings_combo(ui, "recorder_encoder", current, CONTROL_WIDTH, |ui| {
                         let options: [(&str, u8); 5] = [
                             ("recorder_encoder_auto", 0),
                             ("NVENC", 1),
@@ -1403,7 +1529,7 @@ impl CutGutApp {
                             "recorder_format_av1"
                         },
                     );
-                    widgets::settings_combo(ui, "recorder_format", current, 172.0, |ui| {
+                    widgets::settings_combo(ui, "recorder_format", current, CONTROL_WIDTH, |ui| {
                         let options: [(&str, u8); 2] =
                             [("recorder_format_av1", 1), ("recorder_format_h264", 0)];
                         for (label_key, value) in options {
@@ -1433,7 +1559,7 @@ impl CutGutApp {
                         ui,
                         "recorder_container",
                         container.label(),
-                        172.0,
+                        CONTROL_WIDTH,
                         |ui| {
                             for value in RecordingContainer::ALL {
                                 let selected = container == value;

@@ -868,6 +868,7 @@ fn group_heading(ui: &mut egui::Ui, label: &str) {
 /// unrelated settings read as one column instead of a stack of forms.
 fn settings_row<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.horizontal(|ui| {
+        ui.set_min_height(widgets::SETTINGS_CONTROL_HEIGHT);
         ui.label(label);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui))
             .inner
