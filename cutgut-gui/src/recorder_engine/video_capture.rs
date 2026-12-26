@@ -349,7 +349,7 @@ fn dxgi_index_for_device(device: &str, dxgi_devices: &[String]) -> Option<u32> {
 /// settings monitor picker) uses. Enumerated fresh on each call: a
 /// factory plus output walk costs about a millisecond, and this runs
 /// at session starts and on the 5 s housekeeping tick at most.
-fn dxgi_output_device_names() -> Vec<String> {
+pub(crate) fn dxgi_output_device_names() -> Vec<String> {
     let mut names = Vec::new();
     // SAFETY: factory/adapter/outputs are COM smart pointers owned by this
     // fn and dropped at return; DeviceName is read within its array bounds.
@@ -1775,6 +1775,35 @@ pub(super) fn maybe_follow_monitor(shared: &Shared) {
     let foreground_is_game = !foreground_is_own_window
         && foreground_process_is_game(&fg_stem, foreground_window_covers_monitor());
     let now_us = unix_micros_now();
+    // If native DXGI capture is active and foreground returns to the currently captured output while a switch is pending, cancel the pending switch.
+    let should_cancel = {
+        let mut guard = shared.engine.lock().unwrap();
+        match guard.as_mut() {
+            Some(engine) => {
+                native_hot_switch && fg_monitor == Some(current) && engine.native_capture.is_some()
+            }
+            None => false,
+        }
+    };
+    if should_cancel {
+        let cancelled = {
+            let guard = shared.engine.lock().unwrap();
+            guard
+                .as_ref()
+                .and_then(|engine| engine.native_capture.as_ref())
+                .is_some_and(|native| native.cancel_pending_output_switch(current))
+        };
+        if cancelled {
+            engine_log(&format!(
+                "auto monitor: foreground returned to current output {}; cancelling pending switch",
+                current
+            ));
+            shared
+                .last_monitor_switch_us
+                .store(now_us, Ordering::SeqCst);
+        }
+        return;
+    }
     let target = {
         let mut state = shared.monitor_follow.lock().unwrap();
         monitor_lock_decision(

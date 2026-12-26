@@ -115,6 +115,7 @@ impl RecorderService {
             video_format: recorder.format_name().to_string(),
             container: recorder.container,
             bitrate_mbps: recorder.bitrate_mbps,
+            capture_backend: recorder.capture_backend.clone(),
             audio_mode: recorder.audio_mode_name().to_string(),
             audio_auto_detect: recorder.audio_auto_detect,
             audio_threshold_db: recorder.audio_threshold_db.clamp(-60.0, 0.0),
@@ -124,6 +125,17 @@ impl RecorderService {
             microphone_id: recorder.microphone_id.clone(),
             microphone_label: recorder.microphone_label.clone(),
             include_discord: recorder.include_discord,
+            // One-shot editing of a practically quiet recording is opt-in: the
+            // current GUI leaves it off, with the explicit environment opt-in
+            // intended for listening/evaluation before a UI setting is introduced.
+            assembly_loudnorm: matches!(
+                std::env::var("CUTGUT_ASSEMBLY_LOUDNORM")
+                    .ok()
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("1" | "true" | "yes" | "on")
+            ),
             clips_dir: recorder.clips_dir.clone(),
             organize_by_app: recorder.organize_by_app,
             ring_dir: crate::settings::config_dir()

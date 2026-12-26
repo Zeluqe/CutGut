@@ -3,6 +3,7 @@
 pub mod cli_text;
 pub mod clipcap;
 pub mod ffmpeg;
+pub mod ffmpeg_sdk;
 pub mod i18n;
 pub mod media;
 pub mod plan;

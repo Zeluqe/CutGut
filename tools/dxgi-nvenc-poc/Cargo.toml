@@ -1,0 +1,28 @@
+[package]
+name = "dxgi-nvenc-poc"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Deliberately independent from the production CutGut workspace.
+[workspace]
+
+[dependencies]
+ffmpeg-sys-next = { version = "=9.1.1", default-features = false, features = ["avcodec", "avformat"] }
+libc = "0.2"
+windows = { version = "=0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-core = "=0.62.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

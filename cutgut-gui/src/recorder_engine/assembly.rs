@@ -569,6 +569,91 @@ fn write_manifest_atomic(path: &Path, text: &str) -> std::io::Result<()> {
         .map_err(|error| error.error)
 }
 
+struct AudioAnalysisSource {
+    track_index: usize,
+    role: String,
+    blocks: Arc<Vec<clipcap::PcmBlock>>,
+    windows: Vec<(i64, i64)>,
+    sample_rate: u32,
+    channels: u16,
+}
+
+/// Measure one track sequentially, after the RAM snapshot and before the
+/// single AAC encode. `run_mux` applies the same below-normal CPU and I/O
+/// priorities as normal assembly. No PCM is analyzed on a capture thread.
+fn normalize_analyzed_track(
+    ffmpeg_path: &str,
+    source: AudioAnalysisSource,
+) -> Option<(usize, String)> {
+    let pipe = match PipeServer::create("audio-loudnorm", source.windows.len() as u128) {
+        Ok(pipe) => pipe,
+        Err(error) => {
+            engine_log(&format!(
+                "audio loudnorm {} skipped: measurement pipe: {error}",
+                source.role
+            ));
+            return None;
+        }
+    };
+    let args = clipcap::loudnorm_probe_args(
+        &PathBuf::from(pipe.path.clone()),
+        source.sample_rate,
+        source.channels,
+        &source.role,
+    );
+    let blocks_for_feed = Arc::clone(&source.blocks);
+    let windows_for_feed = source.windows.clone();
+    let outcome = run_mux(
+        ffmpeg_path,
+        &args,
+        vec![(
+            pipe,
+            Box::new(move |out| {
+                clipcap::render_pcm_blocks_windows(
+                    &blocks_for_feed,
+                    &windows_for_feed,
+                    source.sample_rate,
+                    source.channels,
+                    &mut *out,
+                )
+                .map_err(|error| format!("render audio normalization: {error}"))
+            }),
+        )],
+        None,
+    );
+    if outcome.error.is_some()
+        || outcome.writer_error.is_some()
+        || !outcome.status.is_some_and(|status| status.success())
+    {
+        engine_log(&format!(
+            "audio loudnorm {} skipped: measurement failed: {}{}",
+            source.role,
+            outcome.stderr_tail,
+            outcome.error.unwrap_or_default()
+        ));
+        return None;
+    }
+    let Some(measured) = clipcap::parse_loudnorm_output(&outcome.stderr_tail) else {
+        engine_log(&format!(
+            "audio loudnorm {} skipped: silent/unmeasurable input (requires > -60 LUFS)",
+            source.role
+        ));
+        return None;
+    };
+    engine_log(&format!(
+        "audio loudnorm {}: input_I={:.2} LUFS, input_TP={:.2} dBTP, input_LRA={:.2} LU; target_I={} LUFS",
+        source.role,
+        measured.input_i,
+        measured.input_tp,
+        measured.input_lra,
+        clipcap::loudnorm_target(&source.role)
+    ));
+    Some((
+        source.track_index,
+        clipcap::loudnorm_filter(&source.role, &measured, source.sample_rate),
+    ))
+}
+
 /// Chooses the application with the longest total foreground time inside
 /// the actual clip windows. A sample remains active until the next sample;
 /// the fallback covers time before the first observation and clips with no
@@ -896,6 +981,7 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
     // stream-copied.
     let mut raw_tracks: Vec<RawAudioTrack> = Vec::new();
     let mut rendered_roles: Vec<(String, String)> = Vec::new();
+    let mut analysis_sources: Vec<AudioAnalysisSource> = Vec::new();
     for (role, track_label) in &tracks {
         // Keep only Arc handles while holding the manager/deque locks. The
         // owned PCM copy is made after the guard is released, so assembly
@@ -924,13 +1010,25 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
             title: track_label.clone(),
         });
         rendered_roles.push((role.clone(), track_label.clone()));
+        let blocks = Arc::new(blocks);
+        if config.assembly_loudnorm {
+            analysis_sources.push(AudioAnalysisSource {
+                track_index: raw_tracks.len() - 1,
+                role: role.clone(),
+                blocks: Arc::clone(&blocks),
+                windows: windows.clone(),
+                sample_rate,
+                channels,
+            });
+        }
         let windows_for_feed = windows.clone();
         let role_for_feed = role.clone();
+        let blocks_for_feed = Arc::clone(&blocks);
         jobs.push((
             pipe,
             Box::new(move |out| {
                 clipcap::render_pcm_blocks_windows(
-                    &blocks,
+                    &blocks_for_feed,
                     &windows_for_feed,
                     sample_rate,
                     channels,
@@ -950,7 +1048,12 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
         .map(|bundle| (bundle.width, bundle.height))
         .collect();
     let mixed_target = clipcap::mixed_resolution_target(&picked_dims);
-    let args = match mixed_target {
+    let mut audio_filters: Vec<(usize, String)> = analysis_sources
+        .into_iter()
+        .filter_map(|source| normalize_analyzed_track(&config.ffmpeg_path, source))
+        .collect();
+    audio_filters.sort_by_key(|(index, _)| *index);
+    let mut args = match mixed_target {
         Some((width, height)) => {
             engine_log(&format!(
                 "clip spans resolutions {picked_dims:?}; re-encoding scaled to {width}x{height}"
@@ -978,8 +1081,10 @@ pub(super) fn assemble_clip(shared: Arc<Shared>) {
             config.container,
         ),
     };
+    clipcap::append_loudnorm_args(&mut args, &audio_filters);
     engine_log(&format!(
-        "clip window {union_start_us}..{union_end_us} us ({} audio track(s), {gaps} restart gap(s) skipped, below-normal-priority pipe-fed mux); {}",
+        "clip window {union_start_us}..{union_end_us} us ({} audio track(s), {gaps} restart gap(s) skipped, below-normal-priority pipe-fed mux, loudnorm filters {}); {}",
+        audio_filters.len(),
         raw_tracks.len(),
         args.join(" ")
     ));

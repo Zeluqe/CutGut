@@ -1152,8 +1152,11 @@ impl CutGutApp {
         if self.recorder.is_active() || matches!(self.recorder.state(), RecorderState::Stopping) {
             self.recorder_restart_pending = true;
             self.recorder.stop(&ctx);
+            self.show_toast(t(self.lang, "recorder_restarting").to_string());
         } else if let Err(error) = self.recorder.start(&self.settings, &ctx) {
             self.show_toast_kind(ToastKind::Error, error);
+        } else {
+            self.show_toast(t(self.lang, "recorder_restarting").to_string());
         }
     }
 

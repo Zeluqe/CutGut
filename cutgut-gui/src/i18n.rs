@@ -2881,6 +2881,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Starting recorder…"
             }
         }
+        "recorder_restarting" => {
+            if pl {
+                "Restartuję bufor..."
+            } else {
+                "Restarting replay buffer…"
+            }
+        }
         "recorder_stopping" => {
             if pl {
                 "Zatrzymywanie…"
@@ -3213,6 +3220,13 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Clip format"
             }
         }
+        "recorder_monitor_unavailable" => {
+            if pl {
+                "niedostępny"
+            } else {
+                "unavailable"
+            }
+        }
         "recorder_format_av1" => {
             if pl {
                 "AV1 (mniejsze pliki)"
@@ -3428,6 +3442,42 @@ pub fn t(lang: Lang, key: &str) -> &str {
                 "Bufor"
             } else {
                 "Buffer"
+            }
+        }
+        "recorder_capture_backend" => {
+            if pl {
+                "Backend przechwytywania"
+            } else {
+                "Capture backend"
+            }
+        }
+        "capture_backend_ddagrab" => {
+            if pl {
+                "ddagrab (domyślny)"
+            } else {
+                "ddagrab (default)"
+            }
+        }
+        "capture_backend_dxgi_hw" => "DXGI HW (exp.)",
+        "capture_backend_ddagrab_info" => {
+            if pl {
+                "ddagrab: standardowe przechwytywanie przez FFmpeg (obsługuje AV1/H.264). Może się restartować przy Alt-Tab w grach Exclusive Fullscreen."
+            } else {
+                "ddagrab: standard capture through FFmpeg (supports AV1/H.264). May restart on Alt-Tab in Exclusive Fullscreen games."
+            }
+        }
+        "capture_backend_dxgi_hw_info" => {
+            if pl {
+                "DXGI HW (eksperyment): sprzętowe przechwytywanie GPU-to-GPU z małym obciążeniem CPU; lepiej znosi Alt-Tab. Obsługuje H.264 i AV1 (NVENC). Wymaga FFmpeg SDK."
+            } else {
+                "DXGI HW (experimental): GPU-to-GPU hardware capture with low CPU overhead and improved Alt-Tab recovery. Supports H.264 and AV1 (NVENC). Requires FFmpeg SDK."
+            }
+        }
+        "capture_backend_sdk_missing" => {
+            if pl {
+                "Nie znaleziono FFmpeg SDK."
+            } else {
+                "FFmpeg SDK not found."
             }
         }
         "recorder_group_audio" => "Audio",

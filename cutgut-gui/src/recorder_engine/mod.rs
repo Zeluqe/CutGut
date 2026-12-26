@@ -65,7 +65,10 @@ use windows_core::{Interface, GUID};
 mod assembly;
 mod audio_capture;
 mod dxgi_capture;
+mod dxgi_hw;
+mod native_thread;
 mod video_capture;
+pub(crate) use video_capture::dxgi_output_device_names;
 
 use assembly::assemble_clip;
 pub use audio_capture::{
@@ -417,7 +420,7 @@ struct Engine {
     ffmpeg_handle: usize,
     /// Experimental native DXGI Desktop Duplication feeder thread; it
     /// owns FFmpeg's stdin when the `dxgi` capture backend is active.
-    native_capture: Option<dxgi_capture::CaptureThread>,
+    native_capture: Option<native_thread::NativeCaptureThread>,
     first_segment_at: Option<SystemTime>,
     /// Per-session stop event: signalled by teardown so this session's
     /// housekeeping/watcher threads wind down independently. (Audio
@@ -753,18 +756,50 @@ fn start_engine_inner(shared: Arc<Shared>) {
         ));
     }
     let mut args = clipcap::capture_args_scaled(&resolved, &codec, scale_to);
-    let mut native_capture: Option<dxgi_capture::DxgiCapture> = None;
+    let mut native_capture: Option<native_thread::NativeCapture> = None;
     if !gated {
-        match dxgi_capture::capture_backend_from_env() {
+        match dxgi_capture::capture_backend_from_config(&config.capture_backend) {
             dxgi_capture::CaptureBackend::Ddagrabb => {
                 engine_log("capture backend: ddagrab (ffmpeg fallback)");
             }
+            dxgi_capture::CaptureBackend::DxgiHw => {
+                if !matches!(codec.as_str(), "h264_nvenc" | "av1_nvenc") {
+                    warn(format!(
+                        "dxgi_hw supports only h264_nvenc or av1_nvenc (resolved {codec}); falling back to ddagrab"
+                    ));
+                } else {
+                    match dxgi_hw::DxgiHwCapture::new(
+                        resolved.monitor_idx,
+                        coded_width,
+                        coded_height,
+                        resolved.effective_fps(),
+                        resolved.effective_bitrate_mbps(),
+                        &codec,
+                    ) {
+                        Ok(capture) => {
+                            engine_log(&format!(
+                                "capture backend: dxgi_hw (D3D11→NV12→{codec}→NUT; output_idx={})",
+                                resolved.monitor_idx
+                            ));
+                            args = clipcap::capture_args_nut_remux(&resolved, &codec);
+                            native_capture = Some(native_thread::NativeCapture::Hardware(capture));
+                        }
+                        Err(error) => {
+                            warn(format!(
+                                "native dxgi_hw capture unavailable ({error}); falling back to ddagrab"
+                            ));
+                        }
+                    }
+                }
+            }
             dxgi_capture::CaptureBackend::Dxgi => {
-                match dxgi_capture::DxgiCapture::new(resolved.monitor_idx) {
+                match dxgi_capture::DxgiCapture::new(resolved.monitor_idx, resolved.effective_fps())
+                {
                     Ok(capture) => {
                         engine_log(&format!(
-                            "capture backend: native DXGI Desktop Duplication (output_idx={})",
-                            resolved.monitor_idx
+                            "capture backend: native DXGI Desktop Duplication (output_idx={}, pixel_format={})",
+                            resolved.monitor_idx,
+                            capture.pixel_format()
                         ));
                         args = clipcap::capture_args_rawvideo_scaled(
                             &resolved,
@@ -772,8 +807,9 @@ fn start_engine_inner(shared: Arc<Shared>) {
                             capture.width(),
                             capture.height(),
                             scale_to,
+                            capture.pixel_format(),
                         );
-                        native_capture = Some(capture);
+                        native_capture = Some(native_thread::NativeCapture::Readback(capture));
                     }
                     Err(error) => {
                         warn(format!(
@@ -789,7 +825,7 @@ fn start_engine_inner(shared: Arc<Shared>) {
         config.ffmpeg_path,
         args.join(" ")
     ));
-    let mut native_thread: Option<dxgi_capture::CaptureThread> = None;
+    let mut native_thread: Option<native_thread::NativeCaptureThread> = None;
     let (ffmpeg_child, ffmpeg_stdin, ffmpeg_handle) = if gated {
         engine_log("only in games: desktop in foreground, capture session waiting");
         (None, None, 0)
@@ -803,7 +839,7 @@ fn start_engine_inner(shared: Arc<Shared>) {
         shared.respawn_delay_ms.store(3_000, Ordering::SeqCst);
         let ffmpeg_stdin = if let Some(capture) = native_capture.take() {
             match child.stdin.take() {
-                Some(stdin) => match dxgi_capture::CaptureThread::start(
+                Some(stdin) => match native_thread::NativeCaptureThread::start(
                     capture,
                     stdin,
                     resolved.effective_fps(),

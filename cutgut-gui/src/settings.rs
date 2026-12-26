@@ -128,6 +128,8 @@ pub struct RecorderSettings {
     /// what the recorder actually opens).
     pub microphone_label: String,
     pub include_discord: bool,
+    /// `ddagrab` by default, or `dxgi_hw` for the explicit experimental option.
+    pub capture_backend: String,
     /// 0 auto, 1 nvenc, 2 amf, 3 qsv, 4 cpu.
     pub encoder: u8,
     /// 0 = H.264, 1 = AV1 (roughly half the clip size at equal quality).
@@ -185,6 +187,7 @@ impl Default for RecorderSettings {
             microphone_id: String::new(),
             microphone_label: String::new(),
             include_discord: true,
+            capture_backend: "ddagrab".into(),
             encoder: 0,
             format: 1,
             container: RecordingContainer::Mkv,
@@ -300,6 +303,13 @@ impl RecorderSettings {
             "recorder_mic_id" => self.microphone_id = value.trim().to_string(),
             "recorder_mic_label" => self.microphone_label = value.trim().to_string(),
             "recorder_discord" => self.include_discord = parse_bool(value, true),
+            "recorder_capture_backend" => {
+                self.capture_backend = if value.eq_ignore_ascii_case("dxgi_hw") {
+                    "dxgi_hw".into()
+                } else {
+                    "ddagrab".into()
+                };
+            }
             "recorder_encoder" => {
                 if let Ok(encoder) = value.parse::<u8>() {
                     self.encoder = encoder.min(4);
@@ -358,7 +368,7 @@ impl RecorderSettings {
 
     fn encode(&self) -> String {
         format!(
-            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_container={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\nrecorder_clip_storage_limit_gb={}\nrecorder_clip_storage_limit_action={}\nrecorder_clip_storage_limit_enabled={}\n",
+            "recorder_enabled={}\nrecorder_seconds={}\nrecorder_fps={}\nrecorder_monitor={}\nrecorder_monitor_follow={}\nrecorder_audio_mode={}\nrecorder_audio_auto={}\nrecorder_audio_threshold={:.1}\nrecorder_audio_include={}\nrecorder_audio_exclude={}\nrecorder_mic={}\nrecorder_mic_id={}\nrecorder_mic_label={}\nrecorder_discord={}\nrecorder_capture_backend={}\nrecorder_encoder={}\nrecorder_format={}\nrecorder_container={}\nrecorder_bitrate={}\nrecorder_hotkey={}\nrecorder_clips_dir={}\nrecorder_organize_by_app={}\nrecorder_only_in_games={}\nrecorder_pause_on_idle={}\nrecorder_clip_storage_limit_gb={}\nrecorder_clip_storage_limit_action={}\nrecorder_clip_storage_limit_enabled={}\n",
             self.enabled,
             self.clip_seconds,
             self.fps,
@@ -373,6 +383,7 @@ impl RecorderSettings {
             self.microphone_id,
             self.microphone_label,
             self.include_discord,
+            self.capture_backend,
             self.encoder,
             self.format,
             self.container.code(),
@@ -1209,6 +1220,7 @@ background_blur=99
                 microphone_id: "{0.0.1.00000000}.{user-chosen-mic}".to_string(),
                 microphone_label: "Yeti X (USB)".to_string(),
                 include_discord: false,
+                capture_backend: "dxgi_hw".into(),
                 encoder: 1,
                 format: 0,
                 container: RecordingContainer::Mp4,
@@ -1286,6 +1298,14 @@ background_blur=99
         idle.read("recorder_pause_on_idle", "1");
         assert!(idle.pause_on_idle);
         assert!(idle.encode().contains("recorder_pause_on_idle=true"));
+        assert_eq!(fresh.recorder.capture_backend, "ddagrab");
+        assert_eq!(Settings::parse("").recorder.capture_backend, "ddagrab");
+        assert!(settings
+            .encode()
+            .contains("recorder_capture_backend=dxgi_hw"));
+        let mut legacy_backend = RecorderSettings::default();
+        legacy_backend.read("recorder_capture_backend", "unknown");
+        assert_eq!(legacy_backend.capture_backend, "ddagrab");
         assert_eq!(fresh.recorder.clip_seconds, 60);
         assert_eq!(fresh.recorder.fps, 60);
         // Invalid values are ignored/clamped instead of breaking the feature.

@@ -111,6 +111,9 @@ pub struct RecorderConfig {
     pub container: RecordingContainer,
     /// 0 = auto (depends on fps, 1080p: 12/20/35 Mb/s for 30/60/120).
     pub bitrate_mbps: u32,
+    /// `ddagrab` (default) or the opt-in `dxgi_hw` backend.
+    #[serde(default = "default_capture_backend")]
+    pub capture_backend: String,
     /// "both" (per-app tracks plus the system safety track) | "apps"
     /// (per-app tracks only) | "system" (output-device loopback only).
     pub audio_mode: String,
@@ -141,6 +144,10 @@ pub struct RecorderConfig {
     #[serde(default)]
     pub microphone_label: String,
     pub include_discord: bool,
+    /// Optional audio processing performed only while assembling a clip.
+    /// Capture-time PCM and video paths are never normalized.
+    #[serde(default)]
+    pub assembly_loudnorm: bool,
     pub clips_dir: String,
     /// Save clips into a per-game/app subfolder of `clips_dir`
     /// (`<clips_dir>\<Game>\…`), like NVIDIA's replay buffer.
@@ -155,6 +162,10 @@ pub struct RecorderConfig {
     /// the application is not running.
     pub game_pid: u32,
     pub discord_pid: u32,
+}
+
+pub fn default_capture_backend() -> String {
+    "ddagrab".to_owned()
 }
 
 impl RecorderConfig {
@@ -576,11 +587,11 @@ pub fn capture_args_scaled(
     finish_capture_args(args, config, codec)
 }
 
-/// Experimental native DXGI capture path: `dxgi_capture` writes raw BGRA
-/// frames (the desktop format returned by Desktop Duplication) to this
-/// process's stdin (`pipe:0`), while FFmpeg converts to NV12 and encodes
-/// exactly like the `ddagrab` path. Keeping the raw input on a pipe means
-/// an Alt-Tab `DXGI_ERROR_ACCESS_LOST` is recovered inside the capture
+/// Experimental native DXGI capture path: `dxgi_capture` writes raw frames
+/// to this process's stdin (`pipe:0`) — `nv12` when the GPU video processor
+/// conversion succeeded, otherwise the original `bgra` fallback. FFmpeg then
+/// encodes exactly like the `ddagrab` path. Keeping the raw input on a pipe
+/// means an Alt-Tab `DXGI_ERROR_ACCESS_LOST` is recovered inside the capture
 /// thread without restarting FFmpeg — no session gap in the ring.
 pub fn capture_args_rawvideo_scaled(
     config: &RecorderConfig,
@@ -588,6 +599,7 @@ pub fn capture_args_rawvideo_scaled(
     width: u32,
     height: u32,
     scale_to: Option<(u32, u32)>,
+    pixel_format: &str,
 ) -> Vec<String> {
     let fps = config.effective_fps();
     let mut args = vec![
@@ -598,7 +610,7 @@ pub fn capture_args_rawvideo_scaled(
         "-f".into(),
         "rawvideo".into(),
         "-pixel_format".into(),
-        "bgra".into(),
+        pixel_format.into(),
         "-video_size".into(),
         format!("{width}x{height}"),
         "-framerate".into(),
@@ -619,6 +631,28 @@ pub fn capture_args_rawvideo_scaled(
         "[v]".into(),
     ]);
     args.extend(encoder_args(codec, config.effective_bitrate_mbps(), fps));
+    finish_capture_args(args, config, codec)
+}
+
+/// Optional dxgi_hw path: the recorder feeds timestamped NUT packets to an
+/// already running ffmpeg process. Video is stream-copied into the existing
+/// fragmented-MP4 ring for AV1 (MPEG-TS would make AV1 opaque private data)
+/// or the MPEG-TS ring for H.264. No pixels enter RAM; PTS/DTS comes from NUT.
+pub fn capture_args_nut_remux(config: &RecorderConfig, codec: &str) -> Vec<String> {
+    let args = vec![
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-y".into(),
+        "-f".into(),
+        "nut".into(),
+        "-i".into(),
+        "pipe:0".into(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-c:v".into(),
+        "copy".into(),
+    ];
     finish_capture_args(args, config, codec)
 }
 
@@ -892,6 +926,147 @@ pub fn segment_windows(
         windows.push((start, end));
     }
     windows
+}
+
+/// EBU R128 target for one audio role, used only by post-assembly analysis
+/// and filtering. Per-app game tracks and the system fallback are game audio.
+pub fn loudnorm_target(role: &str) -> i32 {
+    match role {
+        "microphone" => -16,
+        "discord" => -18,
+        _ => -20,
+    }
+}
+
+/// Measurements printed by an isolated `loudnorm` analysis pass. A quiet,
+/// corrupt or unquantifiable input is deliberately not normalized.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoudnormMeasurement {
+    pub input_i: f64,
+    pub input_tp: f64,
+    pub input_lra: f64,
+    pub input_thresh: f64,
+    pub offset: f64,
+}
+
+const QUIET_TRACK_LUFS: f64 = -60.0;
+
+pub fn parse_loudnorm_output(stderr: &str) -> Option<LoudnormMeasurement> {
+    let start = stderr.rfind('{')?;
+    let end = stderr.rfind('}')?;
+    if end < start {
+        return None;
+    }
+    let root: serde_json::Value = serde_json::from_str(&stderr[start..=end]).ok()?;
+    let number = |key: &str| {
+        let value = root.get(key)?;
+        if value.is_f64() || value.is_i64() || value.is_u64() {
+            value.as_f64()
+        } else {
+            value.as_str()?.parse::<f64>().ok()
+        }
+    };
+    let measured = LoudnormMeasurement {
+        input_i: number("input_i")?,
+        input_tp: number("input_tp")?,
+        input_lra: number("input_lra")?,
+        input_thresh: number("input_thresh")?,
+        offset: number("target_offset")?,
+    };
+    // `-inf` means no useful signal or a digital-silence track. Keeping the
+    // original is safer than using an invalid/infinite gain on noise.
+    (measured.input_i > QUIET_TRACK_LUFS
+        && measured.input_i.is_finite()
+        && measured.input_tp.is_finite()
+        && measured.input_lra.is_finite()
+        && measured.input_thresh.is_finite()
+        && measured.offset.is_finite())
+    .then_some(measured)
+}
+
+/// One measurement-only FFmpeg invocation, run at below-normal priority by
+/// the assembly caller. Metrics go to stderr as JSON; no file is created.
+pub fn loudnorm_probe_args(
+    input: &Path,
+    sample_rate: u32,
+    channels: u16,
+    role: &str,
+) -> Vec<String> {
+    vec![
+        "-hide_banner".into(),
+        "-nostats".into(),
+        "-loglevel".into(),
+        "info".into(),
+        "-f".into(),
+        "s16le".into(),
+        "-ar".into(),
+        sample_rate.to_string(),
+        "-ac".into(),
+        channels.to_string(),
+        "-i".into(),
+        input.to_string_lossy().into_owned(),
+        "-map".into(),
+        "0:a:0".into(),
+        "-vn".into(),
+        "-af".into(),
+        format!(
+            "loudnorm=I={}:TP=-1.5:LRA=11:print_format=json",
+            loudnorm_target(role)
+        ),
+        "-f".into(),
+        "null".into(),
+        "-".into(),
+    ]
+}
+
+/// Apply the same per-role target in linear two-pass mode, limiting dynamics
+/// only as an additional safeguard rather than doing it for every track.
+/// FFmpeg may automatically fall back to dynamic normalization when the
+/// requested linear conditions cannot be met (for example LRA > 11 or the
+/// linear true-peak constraint). The resampler restores the original source rate after loudnorm's true-peak oversampling.
+pub fn loudnorm_filter(role: &str, measurement: &LoudnormMeasurement, sample_rate: u32) -> String {
+    format!(
+        "loudnorm=I={}:TP=-1.5:LRA=11:measured_I={:.2}:measured_TP={:.2}:measured_LRA={:.2}:measured_thresh={:.2}:offset={:.2}:linear=true,aresample={}",
+        loudnorm_target(role),
+        measurement.input_i,
+        measurement.input_tp,
+        measurement.input_lra,
+        measurement.input_thresh,
+        measurement.offset,
+        sample_rate.max(1)
+    )
+}
+
+/// Insert one labelled `filter_complex` chain per selected raw audio input.
+/// Indices use the audio-input order established by `clip_assemble_args`.
+/// Intermediate labels make role-to-track mapping unambiguous: FFmpeg must
+/// not let two per-stream `-af` options collapse into the same output.
+/// With no filters this leaves the old command byte-for-byte unchanged.
+pub fn append_loudnorm_args(args: &mut Vec<String>, filters: &[(usize, String)]) {
+    if filters.is_empty() {
+        return;
+    }
+    let Some(output) = args.pop() else {
+        return;
+    };
+    let mut graph = String::new();
+    for (index, filter) in filters {
+        let raw_input = index + 1; // input 0 is video, followed by raw PCM
+        let original_map = format!("{raw_input}:a:0");
+        let output_label = format!("[cg_norm_{index}]");
+        if let Some(map) = args
+            .iter_mut()
+            .find(|arg| arg.as_str() == original_map.as_str())
+        {
+            *map = output_label.clone();
+        }
+        if !graph.is_empty() {
+            graph.push(';');
+        }
+        graph.push_str(&format!("[{raw_input}:a:0]{filter}{output_label}"));
+    }
+    args.extend(["-filter_complex".into(), graph]);
+    args.push(output);
 }
 
 /// One rendered audio track on disk: headerless s16le samples that the
@@ -1321,6 +1496,8 @@ mod tests {
             microphone_id: String::new(),
             microphone_label: String::new(),
             include_discord: true,
+            assembly_loudnorm: false,
+            capture_backend: "ddagrab".into(),
             clips_dir: "C:/clips".into(),
             organize_by_app: true,
             ring_dir: "C:/ring".into(),
@@ -1721,7 +1898,8 @@ mod tests {
     #[test]
     fn capture_args_native_rawvideo_uses_pipe0_bgra() {
         let cfg = config();
-        let joined = capture_args_rawvideo_scaled(&cfg, "h264_nvenc", 2560, 1440, None).join(" ");
+        let joined =
+            capture_args_rawvideo_scaled(&cfg, "h264_nvenc", 2560, 1440, None, "bgra").join(" ");
         assert!(joined.contains("-f rawvideo"), "{joined}");
         assert!(joined.contains("-pixel_format bgra"), "{joined}");
         assert!(joined.contains("-video_size 2560x1440"), "{joined}");
@@ -1733,13 +1911,80 @@ mod tests {
         assert!(joined.contains("pipe:1"), "{joined}");
         assert!(joined.contains("recorder_ring_dir=C:/ring"), "{joined}");
         // The scaled variant brings back scale before NV12 conversion.
-        let scaled =
-            capture_args_rawvideo_scaled(&cfg, "h264_nvenc", 1920, 1080, Some((2560, 1440)))
-                .join(" ");
+        let scaled = capture_args_rawvideo_scaled(
+            &cfg,
+            "h264_nvenc",
+            1920,
+            1080,
+            Some((2560, 1440)),
+            "bgra",
+        )
+        .join(" ");
         assert!(
             scaled.contains("[0:v]scale=2560:1440:flags=bilinear,format=nv12[v]"),
             "{scaled}"
         );
+    }
+
+    #[test]
+    fn capture_args_native_rawvideo_uses_pipe0_nv12() {
+        let cfg = config();
+        let joined =
+            capture_args_rawvideo_scaled(&cfg, "h264_nvenc", 2560, 1440, None, "nv12").join(" ");
+        assert!(joined.contains("-f rawvideo"), "{joined}");
+        assert!(joined.contains("-pixel_format nv12"), "{joined}");
+        assert!(joined.contains("-video_size 2560x1440"), "{joined}");
+        assert!(joined.contains("-framerate 60"), "{joined}");
+        assert!(joined.contains("-i pipe:0"), "{joined}");
+        assert!(joined.contains("[0:v]format=nv12[v]"), "{joined}");
+        assert!(joined.contains("h264_nvenc"), "{joined}");
+        assert!(joined.contains("-f mpegts"), "{joined}");
+        assert!(joined.contains("pipe:1"), "{joined}");
+        assert!(joined.contains("recorder_ring_dir=C:/ring"), "{joined}");
+        // NV12 input still scales in FFmpeg when normalizing to a buffer target.
+        let scaled = capture_args_rawvideo_scaled(
+            &cfg,
+            "h264_nvenc",
+            1920,
+            1080,
+            Some((2560, 1440)),
+            "nv12",
+        )
+        .join(" ");
+        assert!(scaled.contains("-pixel_format nv12"), "{scaled}");
+        assert!(
+            scaled.contains("[0:v]scale=2560:1440:flags=bilinear,format=nv12[v]"),
+            "{scaled}"
+        );
+    }
+
+    #[test]
+    fn capture_args_nut_remux_copies_timestamps_without_reencoding() {
+        let joined = capture_args_nut_remux(&config(), "h264_nvenc").join(" ");
+        assert!(joined.contains("-f nut"), "{joined}");
+        assert!(joined.contains("-i pipe:0"), "{joined}");
+        assert!(joined.contains("-c:v copy"), "{joined}");
+        assert!(joined.contains("-f mpegts"), "{joined}");
+        assert!(joined.contains("pipe:1"), "{joined}");
+        assert!(joined.contains("recorder_ring_dir=C:/ring"), "{joined}");
+        assert!(!joined.contains("rawvideo"), "{joined}");
+        assert!(!joined.contains("-c:v h264_nvenc"), "{joined}");
+    }
+
+    #[test]
+    fn capture_args_nut_av1_uses_fragmented_mp4_for_the_ring() {
+        let joined = capture_args_nut_remux(&config(), "av1_nvenc").join(" ");
+        assert!(joined.contains("-f nut"), "{joined}");
+        assert!(joined.contains("-i pipe:0"), "{joined}");
+        assert!(joined.contains("-c:v copy"), "{joined}");
+        assert!(joined.contains("-f mp4"), "{joined}");
+        assert!(
+            joined.contains("-movflags frag_keyframe+empty_moov+default_base_moof"),
+            "{joined}"
+        );
+        assert!(joined.contains("pipe:1"), "{joined}");
+        assert!(!joined.contains("-f mpegts"), "{joined}");
+        assert!(!joined.contains("rawvideo"), "{joined}");
     }
 
     #[test]
@@ -2136,6 +2381,115 @@ mod tests {
         expected.extend(std::iter::repeat_n(12, 5));
         assert_eq!(samples, expected);
         assert!(!samples.contains(&0));
+    }
+
+    #[test]
+    fn loudnorm_targets_follow_roles_and_quiet_inputs_are_skipped() {
+        assert_eq!(loudnorm_target("microphone"), -16);
+        assert_eq!(loudnorm_target("discord"), -18);
+        for role in ["game", "system", "app-overwatch"] {
+            assert_eq!(loudnorm_target(role), -20);
+        }
+        let audible = r#"[Parsed_loudnorm] {
+            "input_i": "-38.20",
+            "input_tp": "-20.30",
+            "input_lra": "6.00",
+            "input_thresh": "-47.20",
+            "target_offset": "0.25"
+        }"#;
+        let measured = parse_loudnorm_output(audible).expect("finite audible measurement");
+        assert!(loudnorm_filter("microphone", &measured, 48_000).contains("I=-16:TP=-1.5:LRA=11"));
+        assert!(loudnorm_filter("discord", &measured, 48_000).contains("I=-18:TP=-1.5:LRA=11"));
+        let filter = loudnorm_filter("system", &measured, 48_000);
+        assert!(filter.contains("I=-20:TP=-1.5:LRA=11"));
+        assert!(filter.contains("measured_I=-38.20"));
+        assert!(filter.contains("linear=true,aresample=48000"));
+
+        let silent = r#"{
+            "input_i": "-inf", "input_tp": "-inf", "input_lra": "0.00",
+            "input_thresh": "-70.00", "target_offset": "inf"
+        }"#;
+        assert!(parse_loudnorm_output(silent).is_none());
+        let quiet = r#"{
+            "input_i": -60.0, "input_tp": -55.0, "input_lra": 1.0,
+            "input_thresh": -65.0, "target_offset": 0.0
+        }"#;
+        assert!(parse_loudnorm_output(quiet).is_none());
+    }
+
+    #[test]
+    fn optional_loudnorm_does_not_change_the_default_mux_command() {
+        assert!(!config().assembly_loudnorm);
+        let mut args = clip_assemble_args(Path::new("input"), Path::new("output"), "Game", &[]);
+        let original = args.clone();
+        append_loudnorm_args(&mut args, &[]);
+        assert_eq!(args, original);
+        append_loudnorm_args(&mut args, &[(1, "loudnorm=I=-16:TP=-1.5:LRA=11".into())]);
+        assert!(!args.iter().any(|arg| arg.starts_with("-af:a:")));
+        assert!(args.iter().any(|arg| arg.contains("[cg_norm_1]")));
+        assert_eq!(args.last().unwrap(), "output");
+    }
+
+    #[test]
+    fn loudnorm_graph_keeps_one_raw_input_and_output_per_role() {
+        let tracks = vec![
+            RawAudioTrack {
+                path: "mic.raw".into(),
+                sample_rate: 48_000,
+                channels: 1,
+                title: "Mic".into(),
+            },
+            RawAudioTrack {
+                path: "game.raw".into(),
+                sample_rate: 48_000,
+                channels: 2,
+                title: "Game".into(),
+            },
+            RawAudioTrack {
+                path: "discord.raw".into(),
+                sample_rate: 48_000,
+                channels: 2,
+                title: "Discord".into(),
+            },
+        ];
+        let mut args = clip_assemble_args(Path::new("input"), Path::new("output"), "Game", &tracks);
+        let original_len = args.len();
+        append_loudnorm_args(&mut args, &[(0, "L0".into()), (2, "L2".into())]);
+        let graph_index = args
+            .iter()
+            .position(|arg| arg == "-filter_complex")
+            .unwrap();
+        let graph = &args[graph_index + 1];
+        assert_eq!(graph, "[1:a:0]L0[cg_norm_0];[3:a:0]L2[cg_norm_2]");
+        assert!(args.iter().any(|arg| arg == "[cg_norm_0]"));
+        assert!(args.iter().any(|arg| arg == "[cg_norm_2]"));
+        assert!(args.iter().any(|arg| arg == "2:a:0"));
+        assert!(!args.iter().any(|arg| arg == "1:a:0"));
+        assert!(!args.iter().any(|arg| arg == "3:a:0"));
+        assert_eq!(args.last().unwrap(), "output");
+        assert_eq!(args.len(), original_len + 2);
+    }
+
+    #[test]
+    fn loudnorm_probe_is_a_separate_measurement_only_process() {
+        let args = loudnorm_probe_args(Path::new("\\.\\pipe\\track"), 48_000, 1, "discord");
+        let joined = args.join(" ");
+        assert!(joined.contains("loudnorm=I=-18:TP=-1.5:LRA=11:print_format=json"));
+        assert!(joined.contains("-f null -"));
+        assert!(!joined.contains("aac"));
+        let old_config = serde_json::to_value(config()).unwrap();
+        let mut legacy = old_config.clone();
+        legacy.as_object_mut().unwrap().remove("capture_backend");
+        let restored: RecorderConfig = serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored.capture_backend, "ddagrab");
+        assert_eq!(config().capture_backend, "ddagrab");
+        let mut old_config = old_config;
+        old_config
+            .as_object_mut()
+            .unwrap()
+            .remove("assembly_loudnorm");
+        let loaded: RecorderConfig = serde_json::from_value(old_config).unwrap();
+        assert!(!loaded.assembly_loudnorm);
     }
 
     #[test]
