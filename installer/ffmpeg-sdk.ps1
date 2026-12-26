@@ -21,8 +21,8 @@ if (-not $Destination) {
 }
 $Destination = [IO.Path]::GetFullPath($Destination)
 
-$url = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-lgpl-shared-9.1.zip'
-$expectedHash = '68A85F0C914BF141C19490C1DC31A27A1B8B8559037E59A0AFEA9143A3871EF7'
+$url = 'https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases/assets/940902470'
+$expectedHash = 'AC1B7772BB456195705EF62E22C28C51EEC14E97F06A2EF4C33B7AF1A5A81581'
 $requiredFiles = @(
     'include\libavcodec\avcodec.h',
     'include\libavformat\avformat.h',
@@ -51,7 +51,7 @@ if ($SourceDirectory) {
         }
     }
     if (-not (Test-Path $archive)) {
-        Invoke-WebRequest -Uri $url -OutFile $archive -UseBasicParsing
+        Invoke-WebRequest -Uri $url -Headers @{ Accept = 'application/octet-stream'; 'User-Agent' = 'CutGut-release' } -OutFile $archive -UseBasicParsing
     }
     if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $expectedHash) {
         throw "FFmpeg SDK checksum mismatch: $archive"
