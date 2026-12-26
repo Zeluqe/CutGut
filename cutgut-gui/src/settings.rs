@@ -128,7 +128,7 @@ pub struct RecorderSettings {
     /// what the recorder actually opens).
     pub microphone_label: String,
     pub include_discord: bool,
-    /// `ddagrab` by default, or `dxgi_hw` for the explicit experimental option.
+    /// `dxgi_hw` by default, with `ddagrab` as the automatic fallback.
     pub capture_backend: String,
     /// 0 auto, 1 nvenc, 2 amf, 3 qsv, 4 cpu.
     pub encoder: u8,
@@ -187,7 +187,7 @@ impl Default for RecorderSettings {
             microphone_id: String::new(),
             microphone_label: String::new(),
             include_discord: true,
-            capture_backend: "ddagrab".into(),
+            capture_backend: "dxgi_hw".into(),
             encoder: 0,
             format: 1,
             container: RecordingContainer::Mkv,
@@ -1298,8 +1298,8 @@ background_blur=99
         idle.read("recorder_pause_on_idle", "1");
         assert!(idle.pause_on_idle);
         assert!(idle.encode().contains("recorder_pause_on_idle=true"));
-        assert_eq!(fresh.recorder.capture_backend, "ddagrab");
-        assert_eq!(Settings::parse("").recorder.capture_backend, "ddagrab");
+        assert_eq!(fresh.recorder.capture_backend, "dxgi_hw");
+        assert_eq!(Settings::parse("").recorder.capture_backend, "dxgi_hw");
         assert!(settings
             .encode()
             .contains("recorder_capture_backend=dxgi_hw"));

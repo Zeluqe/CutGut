@@ -278,6 +278,7 @@ pub struct CutGutApp {
     /// open of the Clips page and on demand via its refresh button.
     mic_devices: Vec<crate::recorder_engine::CaptureDevice>,
     mic_devices_loaded: bool,
+    #[cfg(windows)]
     monitor_options: Option<Vec<(String, i32)>>,
     /// Live WASAPI session apps for the Clips audio include/exclude
     /// pickers; enumerated when a picker opens or refreshes.
@@ -479,6 +480,7 @@ impl CutGutApp {
             recorder_bound_hotkey: None,
             mic_devices: Vec::new(),
             mic_devices_loaded: false,
+            #[cfg(windows)]
             monitor_options: None,
             audio_apps_cache: Vec::new(),
             audio_include_picker_open: false,

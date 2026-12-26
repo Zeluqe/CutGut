@@ -111,7 +111,7 @@ pub struct RecorderConfig {
     pub container: RecordingContainer,
     /// 0 = auto (depends on fps, 1080p: 12/20/35 Mb/s for 30/60/120).
     pub bitrate_mbps: u32,
-    /// `ddagrab` (default) or the opt-in `dxgi_hw` backend.
+    /// Fresh CutGut settings default to `dxgi_hw`; older snapshots retain `ddagrab`.
     #[serde(default = "default_capture_backend")]
     pub capture_backend: String,
     /// "both" (per-app tracks plus the system safety track) | "apps"
@@ -1860,6 +1860,14 @@ mod tests {
         );
         assert!(joined.contains("-c:v av1_nvenc"), "{joined}");
         assert!(!joined.contains("copy"), "{joined}");
+    }
+
+    #[test]
+    fn legacy_snapshot_keeps_ddagrab_fallback() {
+        let mut parsed = serde_json::to_value(config()).unwrap();
+        parsed.as_object_mut().unwrap().remove("capture_backend");
+        let parsed: RecorderConfig = serde_json::from_value(parsed).unwrap();
+        assert_eq!(parsed.capture_backend, "ddagrab");
     }
 
     #[test]

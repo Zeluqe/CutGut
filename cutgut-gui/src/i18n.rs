@@ -3453,12 +3453,12 @@ pub fn t(lang: Lang, key: &str) -> &str {
         }
         "capture_backend_ddagrab" => {
             if pl {
-                "ddagrab (domyślny)"
+                "ddagrab (kompatybilność)"
             } else {
-                "ddagrab (default)"
+                "ddagrab (compat)"
             }
         }
-        "capture_backend_dxgi_hw" => "DXGI HW (exp.)",
+        "capture_backend_dxgi_hw" => "DXGI HW (default)",
         "capture_backend_ddagrab_info" => {
             if pl {
                 "ddagrab: standardowe przechwytywanie przez FFmpeg (obsługuje AV1/H.264). Może się restartować przy Alt-Tab w grach Exclusive Fullscreen."
@@ -3468,9 +3468,9 @@ pub fn t(lang: Lang, key: &str) -> &str {
         }
         "capture_backend_dxgi_hw_info" => {
             if pl {
-                "DXGI HW (eksperyment): sprzętowe przechwytywanie GPU-to-GPU z małym obciążeniem CPU; lepiej znosi Alt-Tab. Obsługuje H.264 i AV1 (NVENC). Wymaga FFmpeg SDK."
+                "DXGI HW: domyślne przechwytywanie GPU-to-GPU z małym obciążeniem CPU i lepszym odzyskiwaniem po Alt-Tab. Obsługuje H.264 i AV1 (NVENC). Wymaga NVIDIA i FFmpeg SDK. Jeśli start jest niemożliwy, CutGut automatycznie użyje ddagrab."
             } else {
-                "DXGI HW (experimental): GPU-to-GPU hardware capture with low CPU overhead and improved Alt-Tab recovery. Supports H.264 and AV1 (NVENC). Requires FFmpeg SDK."
+                "DXGI HW: default GPU-to-GPU capture with low CPU overhead and improved Alt-Tab recovery. Supports H.264 and AV1 (NVENC). Requires NVIDIA and FFmpeg SDK. If initialization fails, CutGut automatically falls back to ddagrab."
             }
         }
         "capture_backend_sdk_missing" => {

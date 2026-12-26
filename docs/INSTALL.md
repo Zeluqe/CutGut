@@ -10,7 +10,7 @@ Available for Windows 10/11, with a native Linux port for Wayland / KDE Plasma.
 
 Download them from the [latest release](https://github.com/Zeluqe/CutGut/releases/latest), or [build it from source](BUILDING.md).
 
-On Linux, the `v0.4.4` release includes a ready `CutGut-linux-x86_64.tar.gz` package; you can also build CutGut from source.
+On Linux, the `v0.4.5` release includes a ready `CutGut-linux-x86_64.tar.gz` package; you can also build CutGut from source.
 
 The setup is per-user and does not need administrator rights. It installs into
 `%LOCALAPPDATA%\Programs\CutGut`, adds a Start menu shortcut, optionally a desktop shortcut, and an

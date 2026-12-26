@@ -1,7 +1,8 @@
 use std::mem;
 use std::ptr;
 
-use super::ffmpeg::{Encoder, Frame};
+use super::super::dxgi_capture::{qpc_frequency, qpc_now};
+use super::ffmpeg::{Encoder, EncoderSettings, Frame};
 use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
@@ -393,6 +394,22 @@ impl DxgiHwCapture {
             height,
             fps,
         )?;
+        // Fail before starting FFmpeg if NVIDIA's hardware encoder cannot be
+        // initialized. The caller can then use its already-probed ddagrab
+        // encoder instead of displaying a late backend error mid-capture.
+        drop(Encoder::new(
+            &device,
+            &context,
+            EncoderSettings {
+                codec_name: codec_name.to_owned(),
+                width,
+                height,
+                fps,
+                bitrate_mbps,
+                qpc_start: qpc_now(),
+                qpc_frequency: qpc_frequency(),
+            },
+        )?);
         let duplication = create_duplication(&device, output_idx)?;
         Ok(Self {
             device,

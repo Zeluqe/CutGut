@@ -5,7 +5,8 @@
 .DESCRIPTION
     The installer is intentionally not signed. It installs into
     %LOCALAPPDATA%\Programs\CutGut, so it does not need administrator rights.
-    FFmpeg is not bundled; the app offers to download it on first launch.
+    FFmpeg CLI is not bundled; the app offers to download it on first launch.
+    The four shared DLLs used by dxgi_hw are included by ffmpeg-sdk.ps1.
 
 .EXAMPLE
     .\installer\build.ps1
@@ -15,6 +16,12 @@
 param(
     [switch]$SkipBuild
 )
+
+$sdkArgs = @{}
+if ($env:FFMPEG_DIR -and (Test-Path (Join-Path $env:FFMPEG_DIR 'include\libavcodec\avcodec.h'))) {
+    $sdkArgs.SourceDirectory = $env:FFMPEG_DIR
+}
+& (Join-Path $PSScriptRoot 'ffmpeg-sdk.ps1') @sdkArgs
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot

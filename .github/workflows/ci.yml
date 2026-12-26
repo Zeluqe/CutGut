@@ -40,6 +40,12 @@ jobs:
       - name: FFmpeg
         run: choco install ffmpeg -y --no-progress
 
+      - name: FFmpeg SDK for dxgi_hw
+        shell: pwsh
+        run: |
+          choco install llvm -y --no-progress
+          & ./installer/ffmpeg-sdk.ps1
+
       - name: Tests
         run: cargo test --workspace
 
@@ -142,6 +148,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      - name: FFmpeg SDK for dxgi_hw
+        run: |
+          choco install llvm -y --no-progress
+          & ./installer/ffmpeg-sdk.ps1
+
       - name: Build
         run: |
           cargo build --release --workspace
@@ -150,6 +161,8 @@ jobs:
           # keyline notice is already tracked in licenses/; copy the other
           # three sources into it for the portable and release archives.
           New-Item -ItemType Directory -Path licenses -Force | Out-Null
+          Copy-Item dist\ffmpeg-sdk\LICENSE.txt licenses\ffmpeg-sdk-LICENSE.txt -Force
+          Copy-Item dist\ffmpeg-sdk\SOURCE.txt licenses\ffmpeg-sdk-SOURCE.txt -Force
           Copy-Item LICENSE licenses\LICENSE -Force
           Copy-Item cutgut-gui\assets\Geist-OFL.txt licenses\Geist-OFL.txt -Force
           Copy-Item cutgut-gui\assets\games\SOURCES.md licenses\SOURCES.md -Force
@@ -157,7 +170,9 @@ jobs:
             'licenses\LICENSE',
             'licenses\Geist-OFL.txt',
             'licenses\keyline-icons-MIT.txt',
-            'licenses\SOURCES.md'
+            'licenses\SOURCES.md',
+            'licenses\ffmpeg-sdk-LICENSE.txt'
+            'licenses\ffmpeg-sdk-SOURCE.txt'
           )) {
             if (-not (Test-Path $notice)) { throw "Missing license notice: $notice" }
           }
@@ -173,7 +188,8 @@ jobs:
           # embedded), so the portable zip carries the assets folder
           # too; without it the app falls back to a flat canvas.
           Copy-Item -Recurse cutgut-gui\assets\backgrounds .\assets\backgrounds -Force
-          Compress-Archive -Path CutGut.exe, portable.txt, assets, licenses -DestinationPath CutGut-portable.zip -Force
+          Copy-Item -Recurse dist\ffmpeg-sdk .\ffmpeg-sdk -Force
+          Compress-Archive -Path CutGut.exe, portable.txt, assets, licenses, ffmpeg-sdk -DestinationPath CutGut-portable.zip -Force
           # Keep a standalone release artifact as well, so license notices are
           # available even to users who only download the CLI or Linux package.
           Compress-Archive -Path licenses -DestinationPath CutGut-licenses.zip -Force

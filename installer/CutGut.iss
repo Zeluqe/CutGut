@@ -9,7 +9,7 @@
 #define MyAppExeName "CutGut.exe"
 ; build.ps1 passes the version from cutgut-gui/Cargo.toml as /DAppVersion.
 #ifndef AppVersion
-#define AppVersion "0.4.4"
+#define AppVersion "0.4.5"
 #endif
 #define MyAppVersion AppVersion
 #define MyAppPublisher "Zeluqe"
@@ -62,6 +62,7 @@ Source: "..\cutgut-gui\assets\games\SOURCES.md"; DestDir: "{app}\licenses"; Dest
 ; stays lean. The app falls back to a flat canvas if this folder is
 ; missing, so a bare CutGut.exe still runs.
 Source: "..\cutgut-gui\assets\backgrounds\*"; DestDir: "{app}\assets\backgrounds"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\ffmpeg-sdk\*"; DestDir: "{app}\ffmpeg-sdk"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{autoprograms}\CutGut"; Filename: "{app}\{#MyAppExeName}"

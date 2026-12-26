@@ -55,9 +55,9 @@ use windows_core::{Interface, BOOL};
 
 use super::{engine_log, unix_micros_now};
 
-/// Environment variable selecting the capture backend. `dxgi` (or
-/// `native`) enables the experimental native Desktop Duplication path;
-/// anything else — including the default — keeps FFmpeg `ddagrab`.
+/// Optional test-only override of the persisted backend choice. `dxgi_hw` is
+/// the default for new configurations; `ddagrab` remains the compatibility
+/// choice and the automatic fallback.
 pub(super) const CAPTURE_BACKEND_ENV: &str = "CUTGUT_CAPTURE_BACKEND";
 
 /// Backoff before each recreation attempt of `IDXGIOutputDuplication`
